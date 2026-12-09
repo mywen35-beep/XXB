@@ -50,9 +50,9 @@ public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = Fishi
 public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold = 45, int TurnSpeed = 1400)
 {
     public const int DefaultSightingWindowMilliseconds = 800;
-    public const int DefaultSightingHitPercent = 70;
+    public const int DefaultSightingHitPercent = 50;
     /// <summary>寻路时找鱼的区域：左右拉满全屏宽，纵向保持中段条带。</summary>
-    public WindowRegion PatrolRegion { get; init; } = new(0, 211, WindowRegion.ReferenceWidth, 469);
+    public WindowRegion PatrolRegion { get; init; } = new(0, 150, WindowRegion.ReferenceWidth, 469);
     public WindowRegion GeneralRegion { get; init; } = WindowRegion.Full;
     /// <summary>巡线停手判据的观察窗口（ms）。</summary>
     public int SightingWindowMilliseconds { get; init; } = DefaultSightingWindowMilliseconds;
@@ -67,7 +67,7 @@ public sealed record StaminaVisionOptions
     public WindowRegion Region { get; init; } = new(1528, 833, 27, 46);
 }
 
-public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments = 9, int LooseSegments = 3, int SegmentPixels = 10)
+public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments = 12, int LooseSegments = 3, int SegmentPixels = 20)
 {
     public const int MinimumRedLineClickTimingMilliseconds = 10;
     public const int MaximumRedLineClickTimingMilliseconds = 1000;

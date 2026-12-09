@@ -424,13 +424,61 @@ internal static class Program
         string workDirectory)
     {
         var originalMoved = false;
+        RestartManagerSession? restartManager = null;
         var signalPath = Path.Combine(workDirectory, $"started-{startupToken}.ack");
         var failurePath = Path.Combine(workDirectory, $"started-{startupToken}.failed");
         File.Delete(signalPath);
         File.Delete(failurePath);
         try
         {
-            MoveDirectoryWithRetry(appDirectory, backupDirectory);
+            try
+            {
+                MoveDirectoryWithRetry(appDirectory, backupDirectory);
+            }
+            catch (IOException firstMoveFailure)
+            {
+                restartManager = RestartManagerSession.TryCreateForDirectory(
+                    appDirectory, out var affectedProcesses, out var restartManagerFailure);
+                var moveFailure = firstMoveFailure;
+                while (true)
+                {
+                    var choice = ShowLockedDirectoryDialog(
+                        appDirectory, moveFailure, affectedProcesses, restartManagerFailure);
+                    if (choice == DialogResult.Cancel)
+                    {
+                        StartApplication(appDirectory);
+                        return;
+                    }
+
+                    if (choice == DialogResult.Yes && restartManager is not null)
+                    {
+                        var shutdownResult = restartManager.RequestShutdown();
+                        restartManagerFailure = shutdownResult == 0
+                            ? null
+                            : $"Restart Manager 请求关闭程序失败（错误 {shutdownResult}）。";
+                    }
+
+                    try
+                    {
+                        MoveDirectoryWithRetry(appDirectory, backupDirectory);
+                        break;
+                    }
+                    catch (IOException retryFailure)
+                    {
+                        moveFailure = retryFailure;
+                        try
+                        {
+                            affectedProcesses = restartManager?.RefreshAffectedProcesses() ?? [];
+                        }
+                        catch (Exception error)
+                        {
+                            affectedProcesses = [];
+                            restartManagerFailure = error.Message;
+                        }
+                    }
+                }
+            }
+
             originalMoved = true;
             MoveDirectoryWithRetry(stageDirectory, appDirectory);
             var startInfo = new ProcessStartInfo
@@ -519,10 +567,78 @@ internal static class Program
                 $"新版本启动失败，旧版本已恢复并重新启动。{updateFailure.Message}",
                 updateFailure);
         }
+        finally
+        {
+            var restartFailure = restartManager?.TryRestartAffectedApplications();
+            restartManager?.Dispose();
+            if (restartFailure is not null)
+            {
+                MessageBox.Show(
+                    $"更新流程已结束，但 Windows 未能重新启动所有可恢复的占用程序。\n\n{restartFailure}",
+                    "XXB 更新提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
 
         TryDeleteDirectory(backupDirectory);
         if (!Directory.Exists(backupDirectory))
             TryDeleteDirectory(workDirectory);
+    }
+
+    private static DialogResult ShowLockedDirectoryDialog(
+        string appDirectory,
+        Exception moveFailure,
+        IReadOnlyList<RestartManagerSession.AffectedProcess> affectedProcesses,
+        string? restartManagerFailure)
+    {
+        var message = new StringBuilder()
+            .AppendLine("Windows 仍不允许替换程序目录。")
+            .AppendLine()
+            .AppendLine(moveFailure.GetBaseException().Message)
+            .AppendLine();
+
+        if (affectedProcesses.Count > 0)
+        {
+            message.AppendLine("Restart Manager 检测到正在使用程序文件的进程：");
+            foreach (var process in affectedProcesses.Take(12))
+                message.AppendLine($"- {process.Name} (PID {process.ProcessId})");
+            if (affectedProcesses.Count > 12)
+                message.AppendLine($"另有 {affectedProcesses.Count - 12} 个进程。");
+            message.AppendLine();
+            message.AppendLine("是：请求 Windows 关闭这些程序并重试");
+            message.AppendLine("请先保存未保存的工作；未注册自动重启的程序之后需要手动打开。");
+            message.AppendLine("否：我已手动关闭占用程序，立即重试");
+            message.AppendLine("取消：重新启动旧版并取消更新");
+            if (restartManagerFailure is not null)
+                message.AppendLine($"\nRestart Manager 诊断：{restartManagerFailure}");
+
+            return MessageBox.Show(
+                message.ToString(), "XXB 更新遇到文件占用",
+                MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+        }
+
+        message.AppendLine("Restart Manager 未能识别具体占用进程，可能是系统服务或安全软件。");
+        message.AppendLine($"占用目录：{appDirectory}");
+        message.AppendLine();
+        message.AppendLine("重试：关闭可能正在使用程序目录的软件后重试");
+        message.AppendLine("取消：重新启动旧版并取消更新");
+        if (restartManagerFailure is not null)
+            message.AppendLine($"\nRestart Manager 诊断：{restartManagerFailure}");
+
+        return MessageBox.Show(
+            message.ToString(), "XXB 更新遇到文件占用",
+            MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
+    }
+
+    private static void StartApplication(string appDirectory)
+    {
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.Combine(appDirectory, "XXB.exe"),
+            WorkingDirectory = appDirectory,
+            UseShellExecute = false
+        });
+        if (process is null)
+            throw new InvalidOperationException("Windows 未能重新启动旧版程序。");
     }
 
     private static void WaitForUpdatedStartup(string signalPath, string failurePath)

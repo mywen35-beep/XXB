@@ -20,7 +20,8 @@ public readonly record struct FishingFrame(FishingPoint? Fish, FishingPoint? Flo
 
 public sealed class FishingCycle(FishingOptions? settings = null)
 {
-    private const int InitialDown = 750;
+    /// <summary>进入调整视角、以及开始寻路前的视角下压量（鼠标单位，按 MouseScaleY 缩放前）。</summary>
+    public const int InitialDown = 750;
     private const int LostGraceMilliseconds = 1000;
     /// <summary>拖漂中鱼消失后的监测窗口：窗口内鱼重新出现就继续拖漂，超时才放弃本次抛竿。</summary>
     private const int DragLostMonitorMilliseconds = 1500;
@@ -237,7 +238,8 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 if (now - readySince >= TimeSpan.FromSeconds(options.RangeDwell))
                 {
                     Enter(FishingStage.Cast, now, FishingTransitionReason.CastAligned);
-                    return [new(ActionKind.PressLeft)];
+                    // 抛竿前先抬起再按下：残留的按下状态会被输入层的去重吞掉，游戏端表现为"根本没点"。
+                    return [new(ActionKind.ReleaseLeft), new(ActionKind.PressLeft)];
                 }
                 return [];
 

@@ -69,25 +69,33 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 };
                 migrateSettings = true;
             }
-            if (fishing?.Find is
-                { SightingWindowMilliseconds: PreviousDefaultSightingWindowMilliseconds,
-                    SightingHitPercent: PreviousDefaultSightingHitPercent } oldSighting)
-            {
-                fishing = fishing with
-                {
-                    Find = oldSighting with
-                    {
-                        SightingWindowMilliseconds = FindFishOptions.DefaultSightingWindowMilliseconds,
-                        SightingHitPercent = FindFishOptions.DefaultSightingHitPercent
-                    }
-                };
-                migrateSettings = true;
-            }
             if (fishing?.CastMotion is { Arrival: PreviousDefaultCastArrival } oldCast)
             {
                 fishing = fishing with
                 {
                     CastMotion = oldCast with { Arrival = FishingOptions.DefaultCastArrival }
+                };
+                migrateSettings = true;
+            }
+            // 两个新默认值只替换“仍等于旧默认值”的项，用户手动调过的不动。
+            if (fishing?.Find is { SightingHitPercent: PreviousDefaultSightingHitPercent } oldSighting)
+            {
+                fishing = fishing with
+                {
+                    Find = oldSighting with { SightingHitPercent = FindFishOptions.DefaultSightingHitPercent }
+                };
+                migrateSettings = true;
+            }
+            if (fishing?.Find is { } oldFind && oldFind.PatrolRegion.Normalize() == PreviousDefaultPatrolFindRegion)
+            {
+                fishing = fishing with { Find = oldFind with { PatrolRegion = new FindFishOptions().PatrolRegion } };
+                migrateSettings = true;
+            }
+            if (fishing?.Coastline is { MouseStepMilliseconds: PreviousDefaultMouseStepMilliseconds } oldCoast)
+            {
+                fishing = fishing with
+                {
+                    Coastline = oldCoast with { MouseStepMilliseconds = new CoastlineOptions().MouseStepMilliseconds }
                 };
                 migrateSettings = true;
             }

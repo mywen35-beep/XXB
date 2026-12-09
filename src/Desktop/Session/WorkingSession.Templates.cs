@@ -12,10 +12,14 @@ internal sealed partial class WorkingSession
     private static readonly WindowRegion BuiltinStaminaRegion = new(1528, 833, 27, 46);
     private static readonly WindowRegion PreviousBuiltinStaminaRegion = new(1561, 886, 41, 31);
     private const int PreviousDefaultBiteCaptureIntervalMilliseconds = 5;
-    private const int PreviousDefaultSightingWindowMilliseconds = 1000;
-    private const int PreviousDefaultSightingHitPercent = 80;
     private const int PreviousDefaultCastArrival = 50;
-    internal const int BuiltinPresetVersion = 7;
+    /// <summary>旧的「寻路时找鱼」纵向起点与旧的鼠标发送周期，仅用于把内置模板迁到新默认值。</summary>
+    private static readonly WindowRegion PreviousDefaultPatrolFindRegion =
+        new(0, 211, WindowRegion.ReferenceWidth, 469);
+    private const int PreviousDefaultMouseStepMilliseconds = 8;
+    /// <summary>停巡线命中率的上一个默认值（70%），仅用于把内置模板迁到新的 50%。</summary>
+    private const int PreviousDefaultSightingHitPercent = 70;
+    internal const int BuiltinPresetVersion = 9;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -30,8 +34,9 @@ internal sealed partial class WorkingSession
         {
             templates = MigrateBuiltinStaminaRegions(templates);
             templates = MigrateBuiltinBiteCaptureIntervals(templates);
-            templates = MigrateBuiltinSightingBars(templates);
             templates = MigrateBuiltinCastArrivals(templates);
+            templates = MigrateBuiltinFindRegionAndMouseStep(templates);
+            templates = MigrateBuiltinSightingHitPercent(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -78,8 +83,8 @@ internal sealed partial class WorkingSession
         var sea = lake with
         {
             PatrolMethod = PatrolMethod.Coastline,
-            Find = lake.Find with { PatrolRegion = new(0, 211, WindowRegion.ReferenceWidth, 469) },
-            ReelVision = lake.ReelVision with { TensionRegion = new(400, 300, 1131, 350), SegmentPixels = 4 },
+            Find = lake.Find with { PatrolRegion = new(0, 150, WindowRegion.ReferenceWidth, 469) },
+            ReelVision = lake.ReelVision with { TensionRegion = new(400, 300, 1131, 350) },
             Coastline = new(TargetX: 43, DockRight: 2.3, DockForward: 2.3, DockCooldown: 0,
                 TurnSpeed: 1400, MinimumTurnSpeed: 900)
         };
@@ -145,31 +150,6 @@ internal sealed partial class WorkingSession
             };
         }).ToArray();
 
-    private static FishingTemplateEntry[] MigrateBuiltinSightingBars(IReadOnlyList<FishingTemplateEntry> entries) =>
-        entries.Select(item =>
-        {
-            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
-                item.Preset is not { Options.Find: { } find } preset ||
-                find.SightingWindowMilliseconds != PreviousDefaultSightingWindowMilliseconds ||
-                find.SightingHitPercent != PreviousDefaultSightingHitPercent)
-                return item;
-
-            return item with
-            {
-                Preset = preset with
-                {
-                    Options = preset.Options with
-                    {
-                        Find = find with
-                        {
-                            SightingWindowMilliseconds = FindFishOptions.DefaultSightingWindowMilliseconds,
-                            SightingHitPercent = FindFishOptions.DefaultSightingHitPercent
-                        }
-                    }
-                }
-            };
-        }).ToArray();
-
     private static FishingTemplateEntry[] MigrateBuiltinCastArrivals(IReadOnlyList<FishingTemplateEntry> entries) =>
         entries.Select(item =>
         {
@@ -184,6 +164,56 @@ internal sealed partial class WorkingSession
                     Options = preset.Options with
                     {
                         CastMotion = cast with { Arrival = FishingOptions.DefaultCastArrival }
+                    }
+                }
+            };
+        }).ToArray();
+
+    /// <summary>
+    /// 内置模板的「寻路时找鱼」纵向起点与鼠标发送周期改用新默认值：
+    /// 只迁移仍然等于旧默认值的项，用户自己调过的值保持不动。
+    /// </summary>
+    private static FishingTemplateEntry[] MigrateBuiltinFindRegionAndMouseStep(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { } preset)
+                return item;
+
+            var options = preset.Options;
+            if (options.Find?.PatrolRegion.Normalize() == PreviousDefaultPatrolFindRegion)
+                options = options with
+                {
+                    Find = options.Find with { PatrolRegion = new FindFishOptions().PatrolRegion }
+                };
+
+            var coast = options.Coastline;
+            if (coast is { MouseStepMilliseconds: PreviousDefaultMouseStepMilliseconds })
+                options = options with
+                {
+                    Coastline = coast with { MouseStepMilliseconds = new CoastlineOptions().MouseStepMilliseconds }
+                };
+
+            return ReferenceEquals(options, preset.Options) ? item : item with { Preset = preset with { Options = options } };
+        }).ToArray();
+
+    /// <summary>内置模板的停巡线命中率默认值从 70% 调成 50%；只迁移仍是旧默认值的项。</summary>
+    private static FishingTemplateEntry[] MigrateBuiltinSightingHitPercent(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { Options.Find: { SightingHitPercent: PreviousDefaultSightingHitPercent } find } preset)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        Find = find with { SightingHitPercent = FindFishOptions.DefaultSightingHitPercent }
                     }
                 }
             };

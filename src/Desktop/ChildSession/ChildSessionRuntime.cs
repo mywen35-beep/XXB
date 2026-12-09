@@ -86,7 +86,7 @@ internal static class ChildSessionRuntime
     public static void Logoff(uint sessionId)
     {
         if (!WTSLogoffSession(nint.Zero, sessionId, false))
-            throw LastError($"无法注销子会话 {sessionId}");
+            throw LastError("无法注销桌面分身子会话");
     }
 
     public static IReadOnlyList<string> GetKeyboardClassFilters()

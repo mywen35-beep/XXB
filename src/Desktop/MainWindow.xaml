@@ -77,18 +77,18 @@
                                 </DataTrigger></Style.Triggers>
                             </Style></Button.Style>
                         </Button>
-                        <Button CommandParameter="DesktopTwin" Content="桌面分身" Tag="&#xE8A7;">
-                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
-                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="DesktopTwin">
-                                    <Setter Property="Selector.IsSelected" Value="True" />
-                                </DataTrigger></Style.Triggers>
-                            </Style></Button.Style>
-                        </Button>
                         <TextBlock Text="工具" Margin="11,18,0,5" FontSize="12" FontWeight="Normal"
                                    Foreground="{DynamicResource Muted}" Opacity="0.72" />
                         <Button CommandParameter="FlowerHybridization" Content="花朵杂交" Tag="&#xE90F;">
                             <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
                                 <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="FlowerHybridization">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
+                        <Button CommandParameter="DesktopTwin" Content="桌面分身" Tag="&#xE8A7;">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="DesktopTwin">
                                     <Setter Property="Selector.IsSelected" Value="True" />
                                 </DataTrigger></Style.Triggers>
                             </Style></Button.Style>

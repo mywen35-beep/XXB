@@ -37,6 +37,7 @@ public partial class MainWindow : WorkbenchWindow
             oldViewModel.ChildSessionWindowShowRequested -= OnChildSessionWindowShowRequested;
             oldViewModel.ChildSessionStopRequested -= OnChildSessionStopRequested;
             oldViewModel.ChildXxbLaunchRequested -= OnChildXxbLaunchRequested;
+            oldViewModel.ChildSessionGameLaunchRequested -= OnChildSessionGameLaunchRequested;
         }
         if (e.NewValue is WorkbenchViewModel viewModel)
         {
@@ -47,6 +48,7 @@ public partial class MainWindow : WorkbenchWindow
             viewModel.ChildSessionWindowShowRequested += OnChildSessionWindowShowRequested;
             viewModel.ChildSessionStopRequested += OnChildSessionStopRequested;
             viewModel.ChildXxbLaunchRequested += OnChildXxbLaunchRequested;
+            viewModel.ChildSessionGameLaunchRequested += OnChildSessionGameLaunchRequested;
             UpdatePageContent(viewModel);
             UpdatePreviewWindow(viewModel);
             RestoreModuleHotkeys(viewModel);
@@ -134,6 +136,26 @@ public partial class MainWindow : WorkbenchWindow
 
         var error = await childSessionWindow.LaunchXxbFromControlPageAsync();
         viewModel.CompleteChildXxbLaunch(error);
+    }
+
+    private async void OnChildSessionGameLaunchRequested(object? sender, EventArgs e)
+    {
+        if (sender is not WorkbenchViewModel viewModel)
+            return;
+
+        try
+        {
+            var error = await viewModel.LaunchChildSessionGameFromControlPageAsync();
+            viewModel.AddChildSessionLog(error ?? "已通过分身中的 XXB 请求启动游戏。");
+        }
+        catch (Exception error)
+        {
+            viewModel.AddChildSessionLog($"启动游戏失败：{error.GetBaseException().Message}");
+        }
+        finally
+        {
+            viewModel.CompleteChildSessionGameLaunch();
+        }
     }
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)

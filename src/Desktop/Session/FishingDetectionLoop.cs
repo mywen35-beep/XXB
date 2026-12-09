@@ -3,7 +3,6 @@ using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
 using XXB.Core.Runtime;
 using XXB.Windows.Inference;
-using XXB.Windows.Input;
 
 namespace XXB.Desktop.Session;
 
@@ -18,8 +17,6 @@ internal sealed record FishingDetectionRequest
     public bool DetectLine { get; init; }
     public bool DetectCoast { get; init; }
     public bool ListenForBite { get; init; }
-    /// <summary>巡线期间需要知道左 Shift 的物理状态：本线程每轮采样，供主循环补按与绕码头前确认松开。</summary>
-    public bool SprintPatrol { get; init; }
     public bool DetectNavigationTab { get; init; }
     public bool ShowPreview { get; init; }
     public float FishThreshold { get; init; }
@@ -54,8 +51,7 @@ internal sealed record FishingDetectionSnapshot(
     TimeSpan? BiteRecognitionElapsed,
     bool? NavigationTabVisible,
     TimeSpan NavigationTabCheckedAt,
-    string? ModelError,
-    bool SprintHeld = false);
+    string? ModelError);
 
 /// <summary>
 /// 独立的钓鱼检测线程：持续消费最新采集帧，完成鱼检测、白线/海岸分割、咬钩识别与 Tab OCR，
@@ -248,13 +244,15 @@ internal sealed class FishingDetectionLoop : IDisposable
         {
             navigationTabVisible = vision.DetectTool(frame);
             navigationTabCheckedAt = clock.Elapsed;
-            nextNavigationTabScan = navigationTabCheckedAt + TimeSpan.FromMilliseconds(500);
+            // 拉线阶段快扫（100ms），保证收杆结束回到找鱼时手上是最新鲜的结果；
+            // 其余阶段 500ms 一次，省开销。
+            var tabScanMilliseconds = current.Stage == FishingStage.Reel ? 100 : 500;
+            nextNavigationTabScan = navigationTabCheckedAt + TimeSpan.FromMilliseconds(tabScanMilliseconds);
         }
 
         return new FishingDetectionSnapshot(frame.Sequence, Stopwatch.GetTimestamp(), producedAt, frame,
             detections, lineTask.Result, coastTask.Result, observation, patrolPreview, current.SearchRegion,
-            line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt, modelError,
-            current.SprintPatrol && FishingInput.IsLeftShiftHeld());
+            line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt, modelError);
     }
 
     /// <summary>

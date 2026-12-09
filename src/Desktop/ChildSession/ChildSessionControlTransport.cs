@@ -1,5 +1,8 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Security;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Threading;
@@ -12,7 +15,8 @@ internal sealed record ChildControlRequest(
     string Command,
     string? ModuleId = null,
     bool? IsRunning = null,
-    string? TemplateName = null);
+    string? TemplateName = null,
+    string? ExecutablePath = null);
 internal sealed record ChildControlModuleState(string Id, string Name, bool IsRunning, string Phase);
 internal sealed record ChildControlLog(DateTime Time, string Level, string Source, string Message, long Sequence);
 internal sealed record ChildControlRecognitionCount(string Name, int Count);
@@ -145,8 +149,48 @@ internal sealed class ChildSessionControlServer : IDisposable
                 return viewModel.SelectedFishingTemplate == templateName
                     ? CreateResponse(true, null)
                     : CreateResponse(false, "分身未能应用所选钓鱼模板。");
+            case "launch-game":
+                return LaunchGame(request.ExecutablePath);
             default:
                 return CreateResponse(false, "不支持此控制请求。");
+        }
+    }
+
+    private ChildControlResponse LaunchGame(string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath))
+            return CreateResponse(false, "游戏路径无效，请重新选择游戏程序。");
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(executablePath);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return CreateResponse(false, $"游戏路径无效：{error.GetBaseException().Message}");
+        }
+
+        if (!File.Exists(fullPath))
+            return CreateResponse(false, "游戏程序不存在，请重新选择游戏路径。");
+
+        try
+        {
+            var startInfo = new ProcessStartInfo(fullPath)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory
+            };
+            using var process = Process.Start(startInfo);
+            return process is null
+                ? CreateResponse(false, "Windows 未能在分身桌面启动游戏。")
+                : CreateResponse(true, null);
+        }
+        catch (Exception error) when (
+            error is Win32Exception or IOException or UnauthorizedAccessException or
+                InvalidOperationException or ArgumentException or SecurityException)
+        {
+            return CreateResponse(false, $"无法在分身桌面启动游戏：{error.GetBaseException().Message}");
         }
     }
 
@@ -230,7 +274,7 @@ internal sealed class ChildSessionControlClient
         var response = JsonSerializer.Deserialize<ChildControlResponse>(message)
             ?? throw new InvalidDataException("分身控制通道返回了无效状态。");
         if (response.SessionId != sessionId)
-            throw new InvalidDataException("分身会话编号不匹配。");
+            throw new InvalidDataException("分身控制通道与当前会话不匹配。");
         if (!response.Succeeded)
             throw new ChildControlRequestRejectedException(response);
         return response;

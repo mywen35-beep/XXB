@@ -6,7 +6,7 @@ namespace XXB.Desktop.Views;
 
 internal partial class UpdateAvailableDialog : WorkbenchWindow
 {
-    internal UpdateService.UpdateDownloadSource? SelectedSource { get; private set; }
+    internal UpdateAction? SelectedAction { get; private set; }
 
     internal UpdateAvailableDialog(UpdateService.AvailableUpdate update, string? sourceWarning)
     {
@@ -15,37 +15,34 @@ internal partial class UpdateAvailableDialog : WorkbenchWindow
         ReleaseNotesText.Text = update.ReleaseNotes is { Length: > 0 } notes
             ? notes
             : "此版本没有可用的发行说明。";
-        GitCodeButton.IsEnabled = update.GitCode is not null;
-        GitHubButton.IsEnabled = update.GitHub is not null;
-        GitHubLinkText.Text = update.GitHubPackageUrl;
-        CopyLinkButton.IsEnabled = true;
-        SourceStatusText.Text = update.GitHub is null
-            ? sourceWarning ?? "GitHub 备用线路暂不可用，请稍后在设置页重试。"
-            : sourceWarning ?? "";
+        var hasAssets = update.GitCode is not null || update.GitHub is not null;
+        AutomaticUpdateButton.IsEnabled = hasAssets;
+        DownloadPortablePackageButton.IsEnabled = hasAssets;
+        SourceStatusText.Text = string.Join(
+            Environment.NewLine,
+            new[]
+            {
+                sourceWarning,
+                "两个操作都会优先尝试 GitCode，失败后自动切换 GitHub。",
+                "便携包会保存到当前 XXB 所在文件夹，不会自动解压。"
+            }.Where(message => !string.IsNullOrWhiteSpace(message)));
     }
 
-    private void ChooseGitCode(object sender, RoutedEventArgs e) =>
-        Choose(UpdateService.UpdateDownloadSource.GitCode);
+    private void ChooseAutomaticUpdate(object sender, RoutedEventArgs e) =>
+        Choose(UpdateAction.AutomaticUpdate);
 
-    private void ChooseGitHub(object sender, RoutedEventArgs e) =>
-        Choose(UpdateService.UpdateDownloadSource.GitHub);
+    private void ChoosePortablePackage(object sender, RoutedEventArgs e) =>
+        Choose(UpdateAction.DownloadPortablePackage);
 
-    private void Choose(UpdateService.UpdateDownloadSource source)
+    private void Choose(UpdateAction action)
     {
-        SelectedSource = source;
+        SelectedAction = action;
         DialogResult = true;
     }
 
-    private void CopyGitHubLink(object sender, RoutedEventArgs e)
+    internal enum UpdateAction
     {
-        try
-        {
-            Clipboard.SetText(GitHubLinkText.Text);
-            CopyStatusText.Text = "链接已复制。";
-        }
-        catch (Exception error)
-        {
-            CopyStatusText.Text = $"复制失败：{error.Message}";
-        }
+        AutomaticUpdate,
+        DownloadPortablePackage
     }
 }

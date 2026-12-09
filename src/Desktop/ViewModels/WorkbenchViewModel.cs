@@ -85,6 +85,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             () => !modelImportInProgress);
         TogglePreview = new UiCommand(_ => session.SetPreview(!session.PreviewVisible));
         OpenFishingTutorial = new UiCommand(_ => ShowFishingTutorial());
+        OpenDesktopTwinHelp = new UiCommand(_ => ShowDesktopTwinHelp());
         OpenGitHubRepository = new UiCommand(_ => OpenGitHubRepositoryPage());
         SelectChildSessionGame = new UiCommand(SelectChildSessionGamePath, () => !this.isChildSession);
         ConnectChildSession = new UiCommand(_ => ChildSessionConnectRequested?.Invoke(this, EventArgs.Empty),
@@ -206,7 +207,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             CoastTime("侧移", o => o.DockRight, (o, x) => o with { DockRight = x }, "A/D"),
             CoastTime("前进", o => o.DockForward, (o, x) => o with { DockForward = x }, "W"),
             CoastTime("动作结束后等待", o => o.DockCooldown, (o, x) => o with { DockCooldown = x }),
-            Field("触发确认帧数", 1, 60, o => o.Coastline.DockConfirm, (o, x) => o with { Coastline = o.Coastline with { DockConfirm = x } })
+            Field("触发确认帧数", 1, 60, o => o.Coastline.DockConfirm, (o, x) => o with { Coastline = o.Coastline with { DockConfirm = x } }),
+            Field("鼠标发送周期", 4, 200, o => o.Coastline.MouseStepMilliseconds,
+                (o, x) => o with { Coastline = o.Coastline with { MouseStepMilliseconds = x } }, "ms")
         ];
         InitializeVisionFields();
         InitializeFishingLayout();
@@ -220,6 +223,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public ICommand Navigate { get; }
     public UiCommand OpenLogDirectory { get; }
     public UiCommand OpenFishingTutorial { get; }
+    public UiCommand OpenDesktopTwinHelp { get; }
     public UiCommand OpenGitHubRepository { get; }
     public UiCommand SelectChildSessionGame { get; }
     public UiCommand ConnectChildSession { get; }
@@ -265,9 +269,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionStatus)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanConnectChildSession)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanShowChildSessionWindow)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLaunchChildSessionGame)));
         ConnectChildSession.Requery();
         ShowChildSessionWindow.Requery();
         StopChildSession.Requery();
+        LaunchChildSessionGame.Requery();
     }
 
     private void SelectChildSessionGamePath(object? parameter)
@@ -289,7 +295,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             canConnectChildSession = true;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionGamePath)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanConnectChildSession)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLaunchChildSessionGame)));
             ConnectChildSession.Requery();
+            LaunchChildSessionGame.Requery();
             AddChildSessionLog($"游戏路径已设置：{childSessionGamePath}");
         }
         catch (Exception error)
@@ -541,6 +549,15 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     private static void ShowFishingTutorial()
     {
         var dialog = new Views.FishingTutorialDialog
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        dialog.ShowDialog();
+    }
+
+    private static void ShowDesktopTwinHelp()
+    {
+        var dialog = new Views.DesktopTwinHelpDialog
         {
             Owner = Application.Current?.MainWindow
         };

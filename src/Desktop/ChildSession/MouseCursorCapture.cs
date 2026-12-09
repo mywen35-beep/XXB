@@ -8,6 +8,13 @@ internal readonly record struct MouseCaptureBounds(int Left, int Top, int Right,
     public bool IsValid => Right > Left && Bottom > Top;
 }
 
+internal readonly record struct MouseCaptureUpdate(
+    bool UnexpectedlyChanged,
+    MouseCaptureBounds ExpectedBounds,
+    MouseCaptureBounds? PreviousBounds,
+    bool GetClipCursorSucceeded,
+    int GetClipCursorErrorCode);
+
 internal sealed class MouseCursorCapture : IDisposable
 {
     private const int MaxCursorHideAttempts = 64;
@@ -24,7 +31,7 @@ internal sealed class MouseCursorCapture : IDisposable
     private bool disposed;
     private int cursorHideCallCount;
 
-    public void Capture(MouseCaptureBounds bounds)
+    public MouseCaptureUpdate? Capture(MouseCaptureBounds bounds, bool hideCursor = true)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!bounds.IsValid)
@@ -37,22 +44,79 @@ internal sealed class MouseCursorCapture : IDisposable
             captureSessionActive = true;
         }
 
-        if (restrictionApplied && appliedBounds == bounds)
-            return;
-
         var clipRect = NativeRect.FromBounds(bounds);
+        var hadSameRestriction = restrictionApplied && appliedBounds == bounds;
+        var clipQuerySucceeded = false;
+        var clipQueryErrorCode = 0;
+        var currentClipRect = default(NativeRect);
+        MouseCaptureBounds? previousBounds = null;
+        if (hadSameRestriction)
+        {
+            clipQuerySucceeded = GetClipCursor(out currentClipRect);
+            clipQueryErrorCode = clipQuerySucceeded ? 0 : Marshal.GetLastWin32Error();
+            if (clipQuerySucceeded)
+            {
+                previousBounds = new MouseCaptureBounds(
+                    currentClipRect.Left,
+                    currentClipRect.Top,
+                    currentClipRect.Right,
+                    currentClipRect.Bottom);
+            }
+        }
+
+        if (restrictionApplied
+            && appliedBounds == bounds
+            && clipQuerySucceeded
+            && currentClipRect.HasSameBounds(clipRect))
+        {
+            SetCursorVisibility(hideCursor);
+            return null;
+        }
+
         if (!ClipCursor(ref clipRect))
         {
-            var error = new Win32Exception(Marshal.GetLastWin32Error(), "限制鼠标到桌面分身画面失败。");
+            var errorCode = Marshal.GetLastWin32Error();
+            if (!clipQuerySucceeded && GetClipCursor(out currentClipRect))
+            {
+                previousBounds = new MouseCaptureBounds(
+                    currentClipRect.Left,
+                    currentClipRect.Top,
+                    currentClipRect.Right,
+                    currentClipRect.Bottom);
+            }
+            else if (!clipQuerySucceeded)
+            {
+                clipQueryErrorCode = Marshal.GetLastWin32Error();
+            }
+            var actualBounds = previousBounds is { } actual
+                ? $"[{actual.Left},{actual.Top},{actual.Right},{actual.Bottom}]"
+                : $"读取失败（Win32={clipQueryErrorCode}）";
+            var error = new Win32Exception(
+                errorCode,
+                $"限制鼠标到桌面分身画面失败；目标区域=[{bounds.Left},{bounds.Top},{bounds.Right},{bounds.Bottom}]；"
+                + $"调用前实际区域={actualBounds}；ClipCursor Win32={errorCode}。");
             if (!restrictionApplied)
                 Release();
             throw error;
         }
 
         appliedBounds = bounds;
-        if (!restrictionApplied)
-            HideCursor();
+        SetCursorVisibility(hideCursor);
         restrictionApplied = true;
+        return new MouseCaptureUpdate(
+            hadSameRestriction && (!clipQuerySucceeded || previousBounds != bounds),
+            bounds,
+            previousBounds,
+            clipQuerySucceeded,
+            clipQueryErrorCode);
+    }
+
+    private void SetCursorVisibility(bool hideCursor)
+    {
+        if (hideCursor && cursorHideCallCount == 0)
+            HideCursor();
+        else if (!hideCursor && cursorHideCallCount > 0)
+            RestoreCursorVisibility();
     }
 
     public void ReleaseTemporarily()
@@ -151,6 +215,12 @@ internal sealed class MouseCursorCapture : IDisposable
             Right = bounds.Right,
             Bottom = bounds.Bottom
         };
+
+        public readonly bool HasSameBounds(NativeRect other) =>
+            Left == other.Left
+            && Top == other.Top
+            && Right == other.Right
+            && Bottom == other.Bottom;
     }
 
     [DllImport("user32.dll", SetLastError = true)]

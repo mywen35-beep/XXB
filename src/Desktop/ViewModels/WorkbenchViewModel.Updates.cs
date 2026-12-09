@@ -29,8 +29,6 @@ internal sealed partial class WorkbenchViewModel
     public string UpdateReleaseNotesHeading => availableUpdate is { } update
         ? $"XXB {update.Version} 更新内容"
         : "更新内容";
-    internal bool IsUpdateRestartPending => updateRestartPending;
-
     internal bool PrepareForApplicationClosing()
     {
         if (updateRestartPending)
@@ -94,8 +92,13 @@ internal sealed partial class WorkbenchViewModel
 
             if (manual || (promptOnUpdate && automaticallyPromptedVersions.Add(update.Version)))
             {
-                if (ShowUpdateSourceDialog(update, result.SourceWarning) is { } source)
-                    await DownloadAndApplyUpdateAsync(update, source);
+                if (ShowUpdateActionDialog(update, result.SourceWarning) is { } action)
+                {
+                    if (action == UpdateAvailableDialog.UpdateAction.AutomaticUpdate)
+                        await DownloadAndApplyUpdateAsync(update);
+                    else
+                        await DownloadPortablePackageAsync(update);
+                }
                 else
                     SetUpdateStatus($"已跳过版本 {update.Version}，软件可继续使用。");
             }
@@ -116,10 +119,8 @@ internal sealed partial class WorkbenchViewModel
     }
 
     private async Task DownloadAndApplyUpdateAsync(
-        UpdateService.AvailableUpdate update,
-        UpdateService.UpdateDownloadSource source)
+        UpdateService.AvailableUpdate update)
     {
-        var selectedSource = source;
         while (true)
         {
             using var cancellation = new CancellationTokenSource();
@@ -129,19 +130,16 @@ internal sealed partial class WorkbenchViewModel
                 if (updateService is null)
                     return;
 
-                var sourceName = selectedSource == UpdateService.UpdateDownloadSource.GitCode
-                    ? "GitCode 主线路"
-                    : "GitHub 备用线路";
                 var progress = new Progress<UpdateService.UpdateDownloadProgress>(value =>
                 {
                     var percent = value.TotalBytes is > 0
                         ? $" {Math.Clamp(value.BytesDownloaded * 100d / value.TotalBytes.Value, 0, 100):0}%"
                         : "";
-                    SetUpdateStatus($"正在从 {sourceName} 下载 {value.AssetName}{percent}");
+                    SetUpdateStatus(
+                        $"正在从 {GetUpdateSourceName(value.Source)} 下载 {value.AssetName}{percent}");
                 });
-                SetUpdateStatus($"正在准备从 {sourceName} 更新…");
-                var downloaded = await updateService.DownloadAsync(update, selectedSource, progress,
-                    cancellation.Token);
+                SetUpdateStatus("正在准备自动更新（优先尝试 GitCode，失败后切换 GitHub）…");
+                var downloaded = await updateService.DownloadAsync(update, progress, cancellation.Token);
                 if (downloaded.FallbackMessage is { } fallback)
                     SetUpdateStatus(fallback);
 
@@ -162,18 +160,12 @@ internal sealed partial class WorkbenchViewModel
                 SetUpdateStatus($"更新失败：{message}");
                 var choice = MessageBox.Show(
                     Application.Current.MainWindow,
-                    $"{message}\n\n是：重试当前线路\n否：重新选择线路\n取消：取消更新",
+                    $"{message}\n\n重试：再次按 GitCode 优先、GitHub 备用尝试\n取消：取消更新",
                     "XXB 更新失败",
-                    MessageBoxButton.YesNoCancel,
+                    MessageBoxButton.RetryCancel,
                     MessageBoxImage.Error);
-                if (choice == MessageBoxResult.Yes)
+                if (choice == MessageBoxResult.Retry)
                     continue;
-                if (choice == MessageBoxResult.No &&
-                    ShowUpdateSourceDialog(update, message) is { } nextSource)
-                {
-                    selectedSource = nextSource;
-                    continue;
-                }
 
                 SetUpdateStatus($"已取消更新版本 {update.Version}，软件可继续使用。");
                 return;
@@ -186,7 +178,67 @@ internal sealed partial class WorkbenchViewModel
         }
     }
 
-    private static UpdateService.UpdateDownloadSource? ShowUpdateSourceDialog(
+    private async Task DownloadPortablePackageAsync(UpdateService.AvailableUpdate update)
+    {
+        while (true)
+        {
+            using var cancellation = new CancellationTokenSource();
+            updateDownloadCancellation = cancellation;
+            try
+            {
+                if (updateService is null)
+                    return;
+
+                var progress = new Progress<UpdateService.UpdateDownloadProgress>(value =>
+                {
+                    var percent = value.TotalBytes is > 0
+                        ? $" {Math.Clamp(value.BytesDownloaded * 100d / value.TotalBytes.Value, 0, 100):0}%"
+                        : "";
+                    SetUpdateStatus(
+                        $"正在从 {GetUpdateSourceName(value.Source)} 下载 {value.AssetName}{percent}");
+                });
+                SetUpdateStatus("正在准备下载完整便携包（优先尝试 GitCode，失败后切换 GitHub）…");
+                var downloaded = await updateService.DownloadPortablePackageAsync(
+                    update, progress, cancellation.Token);
+                SetUpdateStatus(
+                    $"便携包已下载并校验：{downloaded.PackagePath}（{GetUpdateSourceName(downloaded.Source)}）");
+                return;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                SetUpdateStatus("便携包下载已取消，软件可继续使用。");
+                return;
+            }
+            catch (Exception error)
+            {
+                var message = error.GetBaseException().Message;
+                SetUpdateStatus($"便携包下载失败：{message}");
+                var choice = MessageBox.Show(
+                    Application.Current.MainWindow,
+                    $"{message}\n\n重试：再次按 GitCode 优先、GitHub 备用尝试\n取消：取消下载",
+                    "XXB 便携包下载失败",
+                    MessageBoxButton.RetryCancel,
+                    MessageBoxImage.Error);
+                if (choice == MessageBoxResult.Retry)
+                    continue;
+
+                SetUpdateStatus($"已取消便携包下载版本 {update.Version}，软件可继续使用。");
+                return;
+            }
+            finally
+            {
+                if (ReferenceEquals(updateDownloadCancellation, cancellation))
+                    updateDownloadCancellation = null;
+            }
+        }
+    }
+
+    private static string GetUpdateSourceName(UpdateService.UpdateDownloadSource source) =>
+        source == UpdateService.UpdateDownloadSource.GitCode
+            ? "GitCode 主线路"
+            : "GitHub 备用线路";
+
+    private static UpdateAvailableDialog.UpdateAction? ShowUpdateActionDialog(
         UpdateService.AvailableUpdate update,
         string? sourceWarning)
     {
@@ -195,7 +247,7 @@ internal sealed partial class WorkbenchViewModel
             Owner = Application.Current?.MainWindow
         };
         dialog.ShowDialog();
-        return dialog.SelectedSource;
+        return dialog.SelectedAction;
     }
 
     private void SetUpdateStatus(string value)

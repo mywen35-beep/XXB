@@ -1,0 +1,113 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace XXB.Windows.Input;
+
+/// <summary>
+/// 独立鼠标运动线程：把决策层给出的目标速度平滑成 8ms 一步的相对移动。
+/// 决策层只负责“转多快”，本类负责加速度限幅、小数余量与定时发送，
+/// 避免 33ms 一帧一次性抛出大位移造成的阶梯感。
+/// </summary>
+public sealed class MouseMotionController : IDisposable
+{
+    /// <summary>发送周期（秒），由界面“鼠标发送周期”配置，默认 8ms ≈ 125Hz。</summary>
+    private readonly double tickSeconds;
+
+    /// <summary>速度变化率上限（计数/秒²），防止偏差突变时甩头。</summary>
+    private const double AccelerationLimit = 12000;
+
+    /// <summary>硬性速度上限（计数/秒），兜底防止异常偏差算出夸张速度。</summary>
+    private const double MaxSpeed = 6000;
+
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint ms);
+
+    [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint TimeEndPeriod(uint ms);
+
+    private readonly Thread worker;
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly object gate = new();
+    private double targetSpeed;
+    private double currentSpeed;
+    private double remainder;
+    private bool disposed;
+
+    public MouseMotionController(int tickMilliseconds = 8)
+    {
+        // 上限跟着界面走（界面可调到 200ms），下限仍钳 2ms 防止疯狂空转。
+        tickSeconds = Math.Clamp(tickMilliseconds, 2, 200) / 1000.0;
+        TimeBeginPeriod(1);
+        worker = new Thread(Run) { IsBackground = true, Name = "XXB mouse motion" };
+        worker.Start();
+    }
+
+    /// <summary>目标速度（鼠标计数/秒，正数向右）。决策层每帧更新即可。</summary>
+    public void SetTargetSpeed(double countsPerSecond)
+    {
+        lock (gate)
+        {
+            targetSpeed = double.IsFinite(countsPerSecond)
+                ? Math.Clamp(countsPerSecond, -MaxSpeed, MaxSpeed)
+                : 0;
+        }
+    }
+
+    /// <summary>立即停止并丢弃余量（安全模式、失焦、结束巡线）。</summary>
+    public void StopImmediate()
+    {
+        lock (gate)
+        {
+            targetSpeed = 0;
+            currentSpeed = 0;
+            remainder = 0;
+        }
+    }
+
+    private void Run()
+    {
+        var last = clock.Elapsed.TotalSeconds;
+        while (true)
+        {
+            lock (gate) { if (disposed) return; }
+            Thread.Sleep(1);
+
+            var now = clock.Elapsed.TotalSeconds;
+            var dt = now - last;
+            if (dt < tickSeconds) continue;
+            last = now;
+
+            double speed;
+            lock (gate)
+            {
+                var maxDelta = AccelerationLimit * dt;
+                var delta = Math.Clamp(targetSpeed - currentSpeed, -maxDelta, maxDelta);
+                currentSpeed += delta;
+                if (targetSpeed == 0 && Math.Abs(currentSpeed) < 0.5) currentSpeed = 0;
+                speed = currentSpeed;
+            }
+
+            if (speed == 0)
+            {
+                remainder = 0;
+                continue;
+            }
+
+            var step = speed * dt + remainder;
+            var whole = (int)step;
+            remainder = step - whole;
+            if (whole != 0) FishingInput.MoveRelativeMouse(whole, 0);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+        }
+        worker.Join(500);
+        TimeEndPeriod(1);
+    }
+}

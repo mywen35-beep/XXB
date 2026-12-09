@@ -620,6 +620,7 @@
                                                VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding CoastDetectionFields}" />
+                                    <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[11]}" />
                                     <controls:ToggleSwitch Content="仅识别海水时寻路" Style="{StaticResource FishingSwitch}"
                                                            IsChecked="{Binding CoastlineSeaOnlyNavigation, Mode=TwoWay}"
                                                            AutomationProperties.AutomationId="CoastlineSeaOnlyNavigation"

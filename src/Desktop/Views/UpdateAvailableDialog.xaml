@@ -16,7 +16,7 @@
         </Grid.RowDefinitions>
         <StackPanel Margin="0,4,0,14">
             <TextBlock x:Name="VersionText" FontSize="18" FontWeight="SemiBold" />
-            <TextBlock Text="有新版本可用。选择下载线路开始更新，或者稍后再处理。"
+            <TextBlock Text="有新版本可用。选择更新方式，或者稍后再处理。"
                        TextWrapping="Wrap" Margin="0,5,0,0" />
         </StackPanel>
         <StackPanel Grid.Row="1" Margin="0,0,0,14">
@@ -28,30 +28,19 @@
             </Border>
         </StackPanel>
         <StackPanel Grid.Row="2">
-            <TextBlock Text="下载并安装" FontWeight="SemiBold" Margin="0,0,0,8" />
+            <TextBlock Text="更新方式" FontWeight="SemiBold" Margin="0,0,0,8" />
             <WrapPanel>
-                <Button x:Name="GitCodeButton" Content="GitCode 主线路" Click="ChooseGitCode"
+                <Button x:Name="AutomaticUpdateButton" Content="自动更新（优先增量包）"
+                        Click="ChooseAutomaticUpdate"
                         Style="{StaticResource PrimaryButton}" MinHeight="36" Padding="14,3"
-                        Margin="0,0,8,8" AutomationProperties.AutomationId="UpdateFromGitCode" />
-                <Button x:Name="GitHubButton" Content="GitHub 备用线路" Click="ChooseGitHub"
+                        Margin="0,0,8,8" AutomationProperties.AutomationId="AutomaticUpdate" />
+                <Button x:Name="DownloadPortablePackageButton" Content="下载便携包到当前文件夹"
+                        Click="ChoosePortablePackage"
                         MinHeight="36" Padding="14,3" Margin="0,0,0,8"
-                        AutomationProperties.AutomationId="UpdateFromGitHub" />
+                        AutomationProperties.AutomationId="DownloadPortablePackage" />
             </WrapPanel>
             <TextBlock x:Name="SourceStatusText" TextWrapping="Wrap"
                        Foreground="{DynamicResource Muted}" Margin="0,0,0,12" />
-            <TextBlock Text="GitHub 完整包链接" FontWeight="SemiBold" Margin="0,0,0,6" />
-            <DockPanel LastChildFill="True">
-                <Button x:Name="CopyLinkButton" DockPanel.Dock="Right" Content="&#xE8C8;"
-                        FontFamily="Segoe MDL2 Assets" MinWidth="38" MinHeight="38" Margin="8,0,0,0"
-                        Click="CopyGitHubLink" ToolTip="复制 GitHub 下载链接"
-                        AutomationProperties.Name="复制 GitHub 下载链接"
-                        AutomationProperties.AutomationId="CopyGitHubUpdateLink" />
-                <TextBox x:Name="GitHubLinkText" IsReadOnly="True" TextWrapping="Wrap"
-                         MinHeight="38" MaxHeight="64" VerticalScrollBarVisibility="Auto"
-                         AutomationProperties.Name="GitHub 完整包下载链接" />
-            </DockPanel>
-            <TextBlock x:Name="CopyStatusText" TextWrapping="Wrap"
-                       Foreground="{DynamicResource Muted}" Margin="0,5,0,0" />
         </StackPanel>
         <Button Grid.Row="3" Content="稍后" IsCancel="True" HorizontalAlignment="Right"
                 MinHeight="36" MinWidth="88" Padding="14,3" Margin="0,14,0,0"

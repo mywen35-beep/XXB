@@ -12,7 +12,17 @@ internal sealed partial class WorkingSession
     private static readonly TimeSpan DefaultFishingFrameDelay = TimeSpan.FromMilliseconds(33);
     private static readonly TimeSpan TransientCaptureGracePeriod = TimeSpan.FromSeconds(1);
     private const float DragFishDetectionThreshold = .30f;
+    /// <summary>
+    /// 转向速度整体缩放。决定“看起来转多快”，与配置里的 TurnSpeed 相乘；
+    /// 调小更稳，调大更灵敏。改这一个常量即可微调，不用动配置。
+    /// </summary>
+    private const double CoastTurnScale = 0.55;
+    /// <summary>右下角 Tab 缺失时，两次尝试点击恢复之间的间隔（秒）。</summary>
+    private const int NavigationTabRetrySeconds = 3;
     private readonly FishingInput input = new();
+    private MouseMotionController? mouseMotion;
+    private KeyboardPulseController? keyboard;
+    private TimeSpan lastCoastTurnAt;
     private long patrolMovementUntil;
     private bool isReeling;
 
@@ -20,6 +30,24 @@ internal sealed partial class WorkingSession
 
     internal static bool ShouldWaitForFishingWindow(bool safeMode, bool isForeground, bool backgroundReel) =>
         !safeMode && !isForeground && !backgroundReel;
+
+    /// <summary>
+    /// 按离岸距误差把纵向修正拆成点按/短按/按住。
+    /// 误差在 CoastlinePatrol 的 ±35 死区内时 vertical 本来就是 None，这里不再重复判断。
+    /// </summary>
+    internal static (VerticalPulseKind Kind, int Milliseconds) VerticalPulseFor(
+        int absError, MovementKeys vertical)
+    {
+        if (vertical == MovementKeys.None)
+            return (VerticalPulseKind.None, 0);
+        return absError switch
+        {
+            <= 60 => (VerticalPulseKind.Tap, 60),
+            <= 160 => (VerticalPulseKind.Short, 140),
+            <= 260 => (VerticalPulseKind.Short, 220),
+            _ => (VerticalPulseKind.Hold, 0)
+        };
+    }
 
     private async Task RunFishingAsync(CancellationToken cancellationToken, FishingRunLog? runLog = null)
     {
@@ -41,17 +69,26 @@ internal sealed partial class WorkingSession
         var findOptions = options.Find ?? new();
         using var detector = new FishingDetectionLoop(capture, fish, line, vision, coastMotion,
             lineOptions, coastOptions, useCoast, cancellationToken);
+        using var mouseMotion = new MouseMotionController(coastOptions.MouseStepMilliseconds);
+        using var keyboard = new KeyboardPulseController();
+        this.mouseMotion = mouseMotion;
+        this.keyboard = keyboard;
         string? lastModelError = null;
         WhiteLinePatrol? patrol = null;
         CoastlinePatrol? coast = null;
         var coastPatrolActive = false;
         CoastlineDecision previousCoastAction = default;
         var lastCoastPhase = string.Empty;
+        // 本次寻路是否已经做过"压低视角"；停止寻路后复位，下次重新下压。
+        var patrolPulledDown = false;
         var clock = Stopwatch.StartNew();
         var lastPatrolMode = (bool?)null;
         var alignEnteredAt = TimeSpan.Zero;
         var nextAlignDiagnostic = TimeSpan.Zero;
         var nextSearchDiagnostic = TimeSpan.Zero;
+        // 找鱼诊断只在"卡住的原因"变化时打，外加 30 秒心跳，避免每 2 秒刷屏。
+        string? lastSearchDiagnosticKey = null;
+        var nextSearchHeartbeat = TimeSpan.Zero;
         var biteCaptureDelay = TimeSpan.FromMilliseconds(Math.Clamp(options.BiteCaptureIntervalMilliseconds,
             FishingOptions.MinimumBiteCaptureIntervalMilliseconds,
             FishingOptions.MaximumBiteCaptureIntervalMilliseconds));
@@ -79,6 +116,7 @@ internal sealed partial class WorkingSession
             cycle.Reset(clock.Elapsed);
             castTarget.Reset();
             castWindow = default;
+            patrolPulledDown = false;
         }
         void ResetNavigationTabGuard()
         {
@@ -129,26 +167,6 @@ internal sealed partial class WorkingSession
             }
             return true;
         }
-        long sprintPressedAt = 0;
-        // 奔跑：检测线程每轮采样左 Shift 的物理状态，这里只在「该按却没按」时补按，两次补按间隔 ≥1 秒。
-        void SetSprint(bool wanted, CapturedFrame frame, FishingDetectionSnapshot snapshot)
-        {
-            if (!wanted || SafeMode || !FishingInput.IsForeground(frame))
-            {
-                input.ReleaseSprint();
-                sprintPressedAt = 0;
-                return;
-            }
-
-            // 观测帧早于上次按键时状态未知，先等一帧新数据，避免连按。
-            if (snapshot.SprintHeld || snapshot.CapturedAt <= sprintPressedAt)
-                return;
-            if (sprintPressedAt != 0 &&
-                Stopwatch.GetElapsedTime(sprintPressedAt) < TimeSpan.FromSeconds(1))
-                return;
-            input.PressSprint();
-            sprintPressedAt = Stopwatch.GetTimestamp();
-        }
         try
         {
             while (true)
@@ -163,8 +181,11 @@ internal sealed partial class WorkingSession
                 if (SafeMode)
                     ResetNavigationTabGuard();
                 var navigationTabRecovery = navigationTabMissingSince.HasValue;
+                // 拉线阶段也采样 Tab（只刷新可见性，用于收杆结束回到找鱼时立刻拿到新鲜结果）；
+                // 找鱼阶段照旧按 needPatrol/恢复态决定。
                 var checkNavigationTab = !SafeMode && options.AutoPatrol &&
-                    frameStage == FishingStage.Search && (needPatrol || navigationTabRecovery);
+                    (frameStage == FishingStage.Search && (needPatrol || navigationTabRecovery) ||
+                     frameStage == FishingStage.Reel);
 
                 var live = capture.Latest;
                 if (live.Frame is not { } liveFrame)
@@ -217,7 +238,6 @@ internal sealed partial class WorkingSession
                     DetectLine = needPatrol && !navigationTabRecovery && !useCoast && line is not null,
                     DetectCoast = needPatrol && !navigationTabRecovery && useCoast && line is not null,
                     ListenForBite = listen,
-                    SprintPatrol = needPatrol && navigationTabMissingSince is null && !SafeMode,
                     DetectNavigationTab = checkNavigationTab,
                     ShowPreview = showPreview,
                     FishThreshold = frameStage == FishingStage.Drag
@@ -281,7 +301,9 @@ internal sealed partial class WorkingSession
                         $"{region.X},{region.Y} {region.Width}x{region.Height}");
                 }
                 var now = clock.Elapsed;
-                if (checkNavigationTab && snapshot.NavigationTabVisible is { } tabVisible &&
+                // 只有找鱼阶段才处理「缺失 → 暂停/点击恢复」；拉线阶段的采样只更新可见性，不动状态机。
+                if (frameStage == FishingStage.Search && checkNavigationTab &&
+                    snapshot.NavigationTabVisible is { } tabVisible &&
                     snapshot.NavigationTabCheckedAt > lastNavigationTabCheckedAt)
                 {
                     lastNavigationTabCheckedAt = snapshot.NavigationTabCheckedAt;
@@ -318,7 +340,7 @@ internal sealed partial class WorkingSession
                             now - missingSince >= TimeSpan.FromSeconds(1))
                         {
                             navigationTabClickedAt = now;
-                            navigationTabNextClickAt = now + TimeSpan.FromSeconds(2);
+                            navigationTabNextClickAt = now + TimeSpan.FromSeconds(NavigationTabRetrySeconds);
                             Log(LogLevel.Warning, "钓鱼", "右下角 Tab 连续缺失 1 秒，点击左键尝试恢复");
                             input.ReleaseMouse();
                             input.Apply(frame, new FishingAction(ActionKind.PressLeft), SafeMode, false);
@@ -335,8 +357,9 @@ internal sealed partial class WorkingSession
                         }
                         else if (navigationTabNextClickAt is { } nextClickAt && now >= nextClickAt)
                         {
-                            navigationTabNextClickAt = now + TimeSpan.FromSeconds(2);
-                            Log(LogLevel.Warning, "钓鱼", "右下角 Tab 仍未恢复，间隔 2 秒再次点击左键");
+                            navigationTabNextClickAt = now + TimeSpan.FromSeconds(NavigationTabRetrySeconds);
+                            Log(LogLevel.Warning, "钓鱼",
+                                $"右下角 Tab 仍未恢复，间隔 {NavigationTabRetrySeconds} 秒再次点击左键");
                             input.ReleaseMouse();
                             input.Apply(frame, new FishingAction(ActionKind.PressLeft), SafeMode, false);
                             try { await Task.Delay(50, cancellationToken); }
@@ -345,7 +368,8 @@ internal sealed partial class WorkingSession
                     }
                 }
 
-                var navigationTabPaused = navigationTabMissingSince.HasValue;
+                // 暂停只作用于找鱼阶段：拉线中点出「缺失」不能冻结收杆状态机。
+                var navigationTabPaused = frameStage == FishingStage.Search && navigationTabMissingSince.HasValue;
                 var detections = snapshot.Detections;
                 var floatPosition = detections.Float;
                 if (frameStage is FishingStage.Cast or FishingStage.Drag)
@@ -384,7 +408,7 @@ internal sealed partial class WorkingSession
                         coast ??= new CoastlinePatrol(coastOptions);
                         coastPatrolActive = true;
                         decision = coast.Update(observation, now, SafeMode,
-                            snapshot.SprintHeld || input.IsSprintHeld);
+                            input.IsSprintHeld || FishingInput.IsLeftShiftHeld());
                         if (decision.Phase != lastCoastPhase)
                         {
                             lastCoastPhase = decision.Phase;
@@ -394,6 +418,13 @@ internal sealed partial class WorkingSession
                         }
                         previousCoastAction = SafeMode ? default : decision;
                     }
+                    else if (useCoast)
+                    {
+                        // 海钓也可能拿到"上一轮没请求海岸检测"的滞后快照；此时原地等待，
+                        // 不能退回白线巡线，否则状态栏会闪"寻找白线"，持续缺失还会误判白线丢失。
+                        patrol = null;
+                        decision = new(MovementKeys.None, 0, "等待海岸");
+                    }
                     else
                     {
                         PauseCoastPatrol();
@@ -402,23 +433,67 @@ internal sealed partial class WorkingSession
                         decision = new(white.Keys, white.Turn ? options.LineTurn : 0,
                             white.Keys == MovementKeys.None ? "寻找白线" : "沿白线巡线", white.Stop);
                     }
-                    input.SetMovement(frame, decision.Keys, SafeMode);
-                    patrolMovementUntil = SafeMode || decision.Keys == MovementKeys.None
-                        ? 0 : Environment.TickCount64 + decision.HoldMilliseconds;
+                    if (!patrolPulledDown)
+                    {
+                        patrolPulledDown = true;
+                        // 每次开始寻路前先把视角下压一次（与"调整视角"同一动作量，同样按 MouseScaleY 缩放），本帧不走位。
+                        input.Apply(frame, new FishingAction(ActionKind.Move, 0,
+                            (int)Math.Clamp(FishingCycle.InitialDown * options.MouseScaleY, -1000, 1000)),
+                            SafeMode, false);
+                        if (!decision.Stop)
+                            decision = new(MovementKeys.None, 0, "寻路前压低视角");
+                    }
+                    // 横向键（A/D）常按；纵向修正（W/S）按离岸距误差拆成点按/短按/按住，
+                    // 由独立键盘线程执行，脉冲走完并等到新帧才继续判断。
+                    var lateral = decision.Keys & (MovementKeys.Left | MovementKeys.Right);
+                    var vertical = decision.Keys & (MovementKeys.Forward | MovementKeys.Back);
+                    var gapError = coastObservation?.Gap is { } gapValue
+                        ? (int)Math.Round(gapValue - coastOptions.ShoreGap)
+                        : 0;
+                    // 绕码头是定时序列，必须整段长按；白线模式的 S/A 也是持续巡线键。
+                    // 只有海岸正常巡线才把 W/S 按离岸距拆成点按/短按。
+                    var (pulseKind, pulseMs) = decision.DockDetour
+                        ? (Kind: VerticalPulseKind.Hold, Milliseconds: 0)
+                        : coastObservation is not null
+                            ? VerticalPulseFor(Math.Abs(gapError), vertical)
+                            : vertical == MovementKeys.None
+                                ? (Kind: VerticalPulseKind.None, Milliseconds: 0)
+                                : (Kind: VerticalPulseKind.Hold, Milliseconds: 0);
+                    keyboard?.Drive(new MovementIntent(
+                        lateral, vertical, pulseKind, pulseMs, snapshot.FrameSequence,
+                        !SafeMode && FishingInput.IsForeground(frame)));
+                    patrolMovementUntil = 0;
+
+                    // 转向交给独立鼠标线程：主循环只给速度，线程按 8ms 平滑积分发出。
                     if (decision.Turn != 0)
-                        input.Apply(frame, new FishingAction(ActionKind.Move, decision.Turn), SafeMode, false);
+                    {
+                        var turnDelta = lastCoastTurnAt == TimeSpan.Zero
+                            ? 0.033
+                            : Math.Max(0.016, (now - lastCoastTurnAt).TotalSeconds);
+                        lastCoastTurnAt = now;
+                        mouseMotion?.SetTargetSpeed(
+                            decision.Turn * options.MouseScaleX * CoastTurnScale / turnDelta);
+                    }
+                    else
+                    {
+                        lastCoastTurnAt = now;
+                        mouseMotion?.SetTargetSpeed(0);
+                    }
                     if (decision.Stop)
                     {
                         Log(LogLevel.Warning, "钓鱼", $"{decision.Phase}，已停止巡线");
+                        keyboard?.StopAll();
+                        mouseMotion?.StopImmediate();
                         patrol = null;
                         PauseCoastPatrol();
                         detector.ResetMotion();
                         previousCoastAction = default;
                         searchCooldown = now + TimeSpan.FromSeconds(30);
+                        patrolPulledDown = false;
                     }
-                    // 只在真的在按方向键巡路时奔跑：站着确认海岸、绕码头流程、停手看鱼都不按。
-                    SetSprint(options.Sprint && !decision.Stop && decision.Keys != MovementKeys.None &&
-                        !decision.DockDetour, frame, snapshot);
+                    // 开了奔跑就全程按住 Shift：含纯 W/S 岸距修正，也含绕码头的 S/D/W 序列。
+                    // 只有停止巡线（decision.Stop）才松。
+                    keyboard?.SetSprint(options.Sprint && !decision.Stop);
                     SetPhase(ModuleId.Fishing, decision.Phase);
                 }
                 else if (patrol is not null || coastPatrolActive)
@@ -432,14 +507,15 @@ internal sealed partial class WorkingSession
                     PauseCoastPatrol();
                     detector.ResetMotion();
                     previousCoastAction = default;
-                    ReleasePatrolMovement();
-                    input.ReleaseSprint();
-                    sprintPressedAt = 0;
+                    ReleasePatrolMovement();   // 内部 StopAll 会一并松开 Shift
+                    // 巡线退出时必须把鼠标目标速度清零，否则会保持最后一次转向速度一直横移。
+                    mouseMotion?.StopImmediate();
+                    patrolPulledDown = false;
                 }
                 else
                 {
-                    input.ReleaseSprint();
-                    sprintPressedAt = 0;
+                    mouseMotion?.StopImmediate();
+                    keyboard?.StopAll();
                 }
 
                 var stage = cycle.Stage;
@@ -562,6 +638,11 @@ internal sealed partial class WorkingSession
                 else
                 {
                     nextAlignDiagnostic = TimeSpan.Zero;
+                    if (cycle.Stage != FishingStage.Search)
+                    {
+                        lastSearchDiagnosticKey = null;
+                        nextSearchHeartbeat = TimeSpan.Zero;
+                    }
                     if (cycle.Stage == FishingStage.Search && options.AutoFind && now >= nextSearchDiagnostic)
                     {
                         nextSearchDiagnostic = now + TimeSpan.FromSeconds(2);
@@ -573,7 +654,6 @@ internal sealed partial class WorkingSession
                         var hitRate = samples == 0 ? 0 : hits * 100 / samples;
                         var span = cycle.SearchWindowSpan(now);
                         var spread = cycle.SearchHitSpread;
-                        var find = options.Find ?? new();
                         var blocking = observed.Fish is null
                             ? "当前帧无目标"
                             : hits < 2
@@ -590,17 +670,24 @@ internal sealed partial class WorkingSession
                             : !needPatrol && searchCooldown > now
                                 ? $"冷却{(searchCooldown - now).TotalSeconds:F0}s"
                                 : !snapshot.LineReady ? "模型未就绪" : "未启用";
+                        var find = options.Find ?? new();
                         var (sightingSamples, sightingHits) = cycle.SightingWindowCounts(now);
                         var sightingRate = sightingSamples == 0 ? 0 : sightingHits * 100 / sightingSamples;
                         var sighting = fishSighted
                             ? $"已看到鱼(停巡线) {sightingHits}/{sightingSamples}"
                             : $"{find.SightingWindowMilliseconds}ms 内 {sightingHits}/{sightingSamples}" +
                             $"({sightingRate}%)，需≥{find.SightingHitPercent}%";
-                        Log(LogLevel.Normal, "钓鱼",
-                            $"找鱼｜检测区 {area}｜" +
-                            $"目标 {(observed.Fish is { } seed ? $"x={seed.X:F0} y={seed.Y:F0}" : "未检出")}｜" +
-                            $"1秒采样 {samples}帧(跨度{span.TotalMilliseconds:F0}ms) 跳动{spread:F0}px｜{blocking}｜" +
-                            $"巡线 {patrolState}｜停巡线 {sighting}");
+                        var key = $"{blocking}|{patrolState}|{fishSighted}";
+                        if (key != lastSearchDiagnosticKey || now >= nextSearchHeartbeat)
+                        {
+                            lastSearchDiagnosticKey = key;
+                            nextSearchHeartbeat = now + TimeSpan.FromSeconds(30);
+                            Log(LogLevel.Normal, "钓鱼",
+                                $"找鱼｜检测区 {area}｜" +
+                                $"目标 {(observed.Fish is { } seed ? $"x={seed.X:F0} y={seed.Y:F0}" : "未检出")}｜" +
+                                $"1秒采样 {samples}帧(跨度{span.TotalMilliseconds:F0}ms) 跳动{spread:F0}px｜{blocking}｜" +
+                                $"巡线 {patrolState}｜停巡线 {sighting}");
+                        }
                     }
                 }
                 // 红线消失后重置循环，下次红线出现时重新从“松手等 interval”开始。
@@ -657,12 +744,15 @@ internal sealed partial class WorkingSession
                     }
                     else if (action.Kind == ActionKind.Forward)
                     {
-                        input.Apply(frame, action, SafeMode, BackgroundReel);
+                        if (!SafeMode && FishingInput.IsForeground(frame))
+                            keyboard?.HoldFor(MovementKeys.Forward, options.ForwardMilliseconds);
                         try { await Task.Delay(options.ForwardMilliseconds, cancellationToken); }
-                        finally { input.ReleaseForward(); }
+                        finally { keyboard?.StopAll(); }
                     }
                     else
                     {
+                        // 对准鱼、拖漂、下压视角等一次性鼠标移动：直接 SendInput 一次到位，
+                        // 不经过 MouseMotionController 的 8ms 顺滑。只有巡线的 decision.Turn 走顺滑。
                         var adjusted = action.Kind == ActionKind.Move ? action with
                         {
                             X = (int)Math.Clamp(action.X * options.MouseScaleX, -1000, 1000),
@@ -760,8 +850,8 @@ internal sealed partial class WorkingSession
             ReleaseFishingInput();
         else if (!FishingInput.IsForeground(frame))
         {
-            ReleasePatrolMovement();
-            input.ReleaseSprint();
+            ReleasePatrolMovement();   // 内部 StopAll 会一并松开 Shift
+            mouseMotion?.StopImmediate();
             if (!(isReeling && BackgroundReel))
                 input.ReleaseMouse();
         }
@@ -770,6 +860,8 @@ internal sealed partial class WorkingSession
     private void ReleaseFishingInput()
     {
         patrolMovementUntil = 0;
+        keyboard?.StopAll();
+        mouseMotion?.StopImmediate();
         input.ReleaseAll();
         isReeling = false;
     }
@@ -777,7 +869,7 @@ internal sealed partial class WorkingSession
     private void ReleasePatrolMovement()
     {
         patrolMovementUntil = 0;
-        input.ReleaseForward();
+        keyboard?.StopAll();
     }
 
     private YoloModel OpenYoloModel(YoloModelKind kind, string model, Backend backend, CancellationToken cancellationToken)

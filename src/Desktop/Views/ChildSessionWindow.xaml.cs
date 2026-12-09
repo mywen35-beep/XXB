@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -12,6 +13,13 @@ namespace XXB.Desktop.Views;
 public partial class ChildSessionWindow : WorkbenchWindow
 {
     private const double RemoteDesktopAspectRatio = 16.0 / 9.0;
+    private const int LowLevelMouseHook = 14;
+    private const int HookAction = 0;
+    private const uint RootAncestor = 2;
+    private const int WmLeftButtonDown = 0x0201;
+    private const int WmRightButtonDown = 0x0204;
+    private const int WmMiddleButtonDown = 0x0207;
+    private const int WmXButtonDown = 0x020B;
 
     private readonly DispatcherTimer statusTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly DispatcherTimer mouseCaptureStateTimer =
@@ -19,13 +27,22 @@ public partial class ChildSessionWindow : WorkbenchWindow
     private readonly MouseCursorCapture mouseCursorCapture = new();
     private readonly RdpActiveXHost? rdpHost;
     private readonly ChildSessionDataStore sessionData;
+    private readonly MouseHookCallback mouseHookCallback;
     private ChildSessionMouseInputClient? mouseInputClient;
+    private nint windowHandle;
+    private nint mouseHookHandle;
+    private bool mouseHookRegistrationAttempted;
+    private bool mouseCaptureRequested;
     private string? mouseInputFailure;
-    private bool mouseCaptureWarningReported;
+    private string? mouseCaptureGateState;
+    private long mouseCaptureWarningLastReportedAt;
+    private int mouseCaptureWarningCountSinceReport;
+    private long mouseCaptureDriftLastReportedAt;
+    private long mouseCaptureDriftLastSeenAt;
+    private int mouseCaptureDriftCountSinceReport;
     private DateTime? connectionStartedAt;
     private uint? connectedSessionId;
     private uint? xxbLaunchRequestedSessionId;
-    private uint? gameLaunchRequestedSessionId;
     private uint? automaticLaunchAttemptedSessionId;
     private RdpActiveXEventArgs? lastRdpEvent;
     private RdpActiveXEventArgs? lastStatusInfo;
@@ -52,6 +69,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
     public ChildSessionWindow(string parentDataDirectory)
     {
         InitializeComponent();
+        mouseHookCallback = OnLowLevelMouseInput;
         sessionData = new ChildSessionDataStore(parentDataDirectory);
         try
         {
@@ -65,26 +83,21 @@ public partial class ChildSessionWindow : WorkbenchWindow
         }
 
         statusTimer.Tick += (_, _) => RefreshConnectionStatus();
-        mouseCaptureStateTimer.Tick += (_, _) => RefreshMouseCaptureState();
+        mouseCaptureStateTimer.Tick += (_, _) => RefreshMouseCursorCapture();
         Loaded += (_, _) =>
         {
             statusTimer.Start();
-            UpdateMouseInput();
+            UpdateMouseInteraction();
         };
-        Activated += (_, _) => UpdateMouseInput();
-        Deactivated += (_, _) => StopMouseInput();
-        IsVisibleChanged += (_, e) =>
-        {
-            if (e.NewValue is true)
-                UpdateMouseInput();
-            else
-                StopMouseInput();
-        };
+        Activated += (_, _) => UpdateMouseInteraction();
+        StateChanged += (_, _) => RefreshMouseCursorCapture();
+        IsVisibleChanged += (_, _) => UpdateMouseInteraction();
         LocationChanged += (_, _) => RefreshMouseCursorCapture();
         RemoteDesktopSurface.SizeChanged += (_, _) => RefreshMouseCursorCapture();
         Closed += (_, _) =>
         {
             statusTimer.Stop();
+            StopMouseCapture();
             StopMouseInput();
             mouseCursorCapture.Dispose();
             if (rdpHost is not null)
@@ -98,7 +111,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
     {
         base.OnSourceInitialized(e);
 
-        var windowHandle = new WindowInteropHelper(this).Handle;
+        windowHandle = new WindowInteropHelper(this).Handle;
         var renderingPolicy = DwmncrpEnabled;
         _ = DwmSetWindowAttribute(windowHandle, DwmwaNcRenderingPolicy,
             ref renderingPolicy, sizeof(int));
@@ -117,11 +130,16 @@ public partial class ChildSessionWindow : WorkbenchWindow
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RefreshMouseCursorCapture));
     }
 
+    private void UpdateMouseInteraction()
+    {
+        UpdateMouseInput();
+        RefreshMouseCursorCapture();
+    }
+
     private void UpdateMouseInput()
     {
         var gamePath = sessionData.SelectedExecutablePath;
         if (!IsVisible
-            || !IsActive
             || connectedSessionId is not { } sessionId
             || string.IsNullOrWhiteSpace(gamePath)
             || !File.Exists(gamePath))
@@ -131,10 +149,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
         }
 
         if (mouseInputClient?.IsTarget(sessionId, gamePath) == true)
-        {
-            mouseCaptureStateTimer.Start();
             return;
-        }
 
         StopMouseInput();
         try
@@ -142,12 +157,12 @@ public partial class ChildSessionWindow : WorkbenchWindow
             var client = new ChildSessionMouseInputClient(sessionId, gamePath);
             client.HandlingChanged += handled => OnMouseInputHandlingChanged(client, handled);
             client.FailureReported += message => OnMouseInputFailureReported(client, message);
+            client.DiagnosticReported += message => OnMouseInputDiagnosticReported(client, message);
+            client.SetPaused(true);
             mouseInputClient = client;
             if (statusOverride == mouseInputFailure)
                 statusOverride = null;
             mouseInputFailure = null;
-            mouseCaptureWarningReported = false;
-            mouseCaptureStateTimer.Start();
             client.Start();
         }
         catch (Exception error) when (
@@ -159,12 +174,19 @@ public partial class ChildSessionWindow : WorkbenchWindow
 
     private void StopMouseInput()
     {
-        mouseCaptureStateTimer.Stop();
         var client = mouseInputClient;
         mouseInputClient = null;
         client?.Dispose();
+    }
+
+    private void StopMouseCapture()
+    {
+        mouseCaptureRequested = false;
+        mouseCaptureStateTimer.Stop();
+        StopRemoteDesktopClickDetection();
         mouseCursorCapture.Release();
-        mouseCaptureWarningReported = false;
+        mouseCaptureWarningLastReportedAt = 0;
+        mouseCaptureWarningCountSinceReport = 0;
     }
 
     private void OnMouseInputHandlingChanged(ChildSessionMouseInputClient client, bool isHandling)
@@ -202,64 +224,195 @@ public partial class ChildSessionWindow : WorkbenchWindow
         }));
     }
 
-    private void RefreshMouseCaptureState()
+    private void OnMouseInputDiagnosticReported(ChildSessionMouseInputClient client, string message)
     {
-        var client = mouseInputClient;
-        if (client is null || !IsVisible || !IsActive)
-        {
-            mouseCursorCapture.Release();
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
             return;
-        }
 
-        var altPressed = IsAltPressed();
-        client.SetPaused(altPressed);
-        if (altPressed)
+        _ = Dispatcher.BeginInvoke(new Action(() =>
         {
-            mouseCursorCapture.ReleaseTemporarily();
-            return;
-        }
-
-        RefreshMouseCursorCapture();
+            if (ReferenceEquals(mouseInputClient, client))
+                ReportActivity(message);
+        }));
     }
+
+    private bool CanCaptureMouse =>
+        rdpConnected && IsVisible && WindowState != WindowState.Minimized;
 
     private void RefreshMouseCursorCapture()
     {
-        if (mouseInputClient is not { IsHandling: true } || !IsVisible || !IsActive)
+        var client = mouseInputClient;
+        if (!CanCaptureMouse)
         {
-            mouseCursorCapture.Release();
+            client?.SetPaused(true);
+            StopMouseCapture();
+            var reason = !rdpConnected
+                ? "分身画面尚未连接"
+                : !IsVisible
+                    ? "分身窗口不可见"
+                    : "分身窗口已最小化";
+            SetMouseCaptureGateState($"未启用：{reason}");
             return;
         }
 
-        if (!TryGetMouseCaptureBounds(out var bounds))
+        mouseCaptureStateTimer.Start();
+        if (mouseCaptureRequested && IsAltPressed())
         {
+            mouseCaptureRequested = false;
+            ReportActivity("Alt 已按下，鼠标限制已释放。");
+        }
+
+        if (!mouseCaptureRequested)
+        {
+            client?.SetPaused(true);
+            mouseCursorCapture.Release();
+            StartRemoteDesktopClickDetection();
+            SetMouseCaptureGateState("鼠标已释放，等待点击分身画面");
+            return;
+        }
+
+        StopRemoteDesktopClickDetection();
+        if (!TryGetMouseCaptureBounds(out var bounds, out var boundsFailure))
+        {
+            client?.SetPaused(true);
+            SetMouseCaptureGateState($"未启用：分身画面捕获区域不可用（{boundsFailure}）");
             mouseCursorCapture.Release();
             return;
         }
 
         try
         {
-            mouseCursorCapture.Capture(bounds);
-            mouseCaptureWarningReported = false;
+            if (mouseCursorCapture.Capture(bounds, client?.IsHandling == true) is { UnexpectedlyChanged: true } update)
+                ReportMouseCaptureDrift(update);
+            client?.SetPaused(false);
+            SetMouseCaptureGateState("已启用");
         }
         catch (Exception error) when (
             error is Win32Exception or ArgumentOutOfRangeException or InvalidOperationException)
         {
+            client?.SetPaused(true);
             mouseCursorCapture.Release();
-            if (!mouseCaptureWarningReported)
-            {
-                mouseCaptureWarningReported = true;
-                ReportActivity($"限制本地鼠标失败：{error.GetBaseException().Message}");
-            }
+            SetMouseCaptureGateState("未启用：Windows 无法设置鼠标限制");
+            ReportMouseCaptureFailure(error);
         }
     }
 
-    private bool TryGetMouseCaptureBounds(out MouseCaptureBounds bounds)
+    private void StartRemoteDesktopClickDetection()
+    {
+        if (mouseHookRegistrationAttempted)
+            return;
+
+        mouseHookRegistrationAttempted = true;
+        mouseHookHandle = SetWindowsHookEx(LowLevelMouseHook, mouseHookCallback, GetModuleHandle(null), 0);
+        if (mouseHookHandle == nint.Zero)
+            ReportActivity($"无法监听分身画面点击：Win32={Marshal.GetLastWin32Error()}");
+    }
+
+    private void StopRemoteDesktopClickDetection()
+    {
+        if (mouseHookHandle != nint.Zero)
+        {
+            _ = UnhookWindowsHookEx(mouseHookHandle);
+            mouseHookHandle = nint.Zero;
+        }
+        mouseHookRegistrationAttempted = false;
+    }
+
+    private nint OnLowLevelMouseInput(int code, nint message, nint data)
+    {
+        if (code == HookAction
+            && (int)message is WmLeftButtonDown or WmRightButtonDown or WmMiddleButtonDown or WmXButtonDown)
+        {
+            // MSLLHOOKSTRUCT starts with the screen position at the time of the click.
+            TryResumeMouseCapture(Marshal.PtrToStructure<System.Drawing.Point>(data));
+        }
+
+        return CallNextHookEx(nint.Zero, code, message, data);
+    }
+
+    private void TryResumeMouseCapture(System.Drawing.Point click)
+    {
+        if (mouseCaptureRequested
+            || !CanCaptureMouse
+            || windowHandle == nint.Zero
+            || IsAltPressed()
+            || !TryGetMouseCaptureBounds(out var bounds, out _)
+            || !IsPointInMouseCaptureBounds(bounds, click.X, click.Y)
+            || GetAncestor(WindowFromPoint(click), RootAncestor) != windowHandle)
+        {
+            return;
+        }
+
+        mouseCaptureRequested = true;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(RefreshMouseCursorCapture));
+    }
+
+    private void ReportMouseCaptureFailure(Exception error)
+    {
+        mouseCaptureWarningCountSinceReport++;
+        var now = Stopwatch.GetTimestamp();
+        if (mouseCaptureWarningLastReportedAt != 0
+            && Stopwatch.GetElapsedTime(mouseCaptureWarningLastReportedAt, now) < TimeSpan.FromSeconds(5))
+        {
+            return;
+        }
+
+        var repeatedCount = mouseCaptureWarningCountSinceReport;
+        var repeatDetail = repeatedCount > 1 ? $"（期间失败 {repeatedCount} 次）" : string.Empty;
+        ReportActivity($"限制本地鼠标失败{repeatDetail}：{error.GetBaseException().Message}");
+        mouseCaptureWarningLastReportedAt = now;
+        mouseCaptureWarningCountSinceReport = 0;
+    }
+
+    private void ReportMouseCaptureDrift(MouseCaptureUpdate update)
+    {
+        var now = Stopwatch.GetTimestamp();
+        if (mouseCaptureDriftLastSeenAt == 0
+            || Stopwatch.GetElapsedTime(mouseCaptureDriftLastSeenAt, now) > TimeSpan.FromSeconds(2))
+        {
+            mouseCaptureDriftLastReportedAt = 0;
+            mouseCaptureDriftCountSinceReport = 0;
+        }
+
+        mouseCaptureDriftLastSeenAt = now;
+        mouseCaptureDriftCountSinceReport++;
+        if (mouseCaptureDriftLastReportedAt != 0
+            && Stopwatch.GetElapsedTime(mouseCaptureDriftLastReportedAt, now) < TimeSpan.FromSeconds(5))
+        {
+            return;
+        }
+
+        var actualBounds = update.GetClipCursorSucceeded && update.PreviousBounds is { } actual
+            ? $"[{actual.Left},{actual.Top},{actual.Right},{actual.Bottom}]"
+            : $"读取失败（Win32={update.GetClipCursorErrorCode}）";
+        var repeatedCount = mouseCaptureDriftCountSinceReport;
+        var repeatDetail = repeatedCount > 1 ? $"，本次记录到 {repeatedCount} 次重设" : string.Empty;
+        ReportActivity(
+            $"检测到鼠标限制区域偏离并已重新限制{repeatDetail}；"
+            + $"目标=[{update.ExpectedBounds.Left},{update.ExpectedBounds.Top},"
+            + $"{update.ExpectedBounds.Right},{update.ExpectedBounds.Bottom}]；"
+            + $"重设前实际={actualBounds}");
+        mouseCaptureDriftLastReportedAt = now;
+        mouseCaptureDriftCountSinceReport = 0;
+    }
+
+    private void SetMouseCaptureGateState(string state)
+    {
+        if (mouseCaptureGateState == state)
+            return;
+
+        mouseCaptureGateState = state;
+        ReportActivity($"分身鼠标限制状态：{state}");
+    }
+
+    private bool TryGetMouseCaptureBounds(out MouseCaptureBounds bounds, out string failure)
     {
         bounds = default;
         if (!RemoteDesktopSurface.IsLoaded
             || RemoteDesktopSurface.ActualWidth <= 0
             || RemoteDesktopSurface.ActualHeight <= 0)
         {
+            failure = "窗口未加载或画面尺寸无效";
             return false;
         }
 
@@ -273,10 +426,18 @@ public partial class ChildSessionWindow : WorkbenchWindow
                 (int)Math.Floor(topLeft.Y),
                 (int)Math.Ceiling(bottomRight.X),
                 (int)Math.Ceiling(bottomRight.Y));
-            return bounds.IsValid;
+            if (bounds.IsValid)
+            {
+                failure = string.Empty;
+                return true;
+            }
+
+            failure = $"屏幕坐标矩形无效 [{bounds.Left},{bounds.Top},{bounds.Right},{bounds.Bottom}]";
+            return false;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException error)
         {
+            failure = $"屏幕坐标转换失败：{error.Message}";
             return false;
         }
     }
@@ -284,6 +445,30 @@ public partial class ChildSessionWindow : WorkbenchWindow
     private static bool IsAltPressed() =>
         (GetAsyncKeyState(0xA4) & 0x8000) != 0
         || (GetAsyncKeyState(0xA5) & 0x8000) != 0;
+
+    private static bool IsPointInMouseCaptureBounds(MouseCaptureBounds bounds, int x, int y) =>
+        x >= bounds.Left && x < bounds.Right && y >= bounds.Top && y < bounds.Bottom;
+
+    private delegate nint MouseHookCallback(int code, nint message, nint data);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", SetLastError = true)]
+    private static extern nint SetWindowsHookEx(int hookId, MouseHookCallback callback, nint module, uint threadId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(nint hook);
+
+    [DllImport("user32.dll")]
+    private static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
+
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(System.Drawing.Point point);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetAncestor(nint window, uint flags);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint GetModuleHandle(string? moduleName);
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int virtualKey);
@@ -330,7 +515,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
             var command = CreateXxbLaunchCommand(dataRoot);
             await Task.Run(() => ChildSessionProcessLauncher.Launch(
                 command.ExecutablePath, sessionId, command.Arguments));
-            var message = $"已向子会话 {sessionId} 发送 XXB 启动请求。";
+            const string message = "已向分身发送 XXB 启动请求。";
             ReportActivity(message);
             statusOverride = message;
             return null;
@@ -361,9 +546,9 @@ public partial class ChildSessionWindow : WorkbenchWindow
 
     internal void Connect()
     {
-        if (GetPendingLogoffSessionId() is { } pendingSessionId)
+        if (GetPendingLogoffSessionId() is not null)
         {
-            var status = $"正在等待 Windows 结束上一轮子会话 {pendingSessionId}。";
+            var status = "正在等待 Windows 结束上一轮分身会话。";
             ReportActivity(status);
             PublishSessionState(status, canConnect: false, canStop: true);
             return;
@@ -463,8 +648,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
 
     private async void LaunchConnectedPrograms(uint sessionId, bool retry = false)
     {
-        if (launchInProgress ||
-            xxbLaunchRequestedSessionId == sessionId && gameLaunchRequestedSessionId == sessionId)
+        if (launchInProgress || xxbLaunchRequestedSessionId == sessionId)
             return;
 
         if (!retry && automaticLaunchAttemptedSessionId == sessionId)
@@ -473,50 +657,28 @@ public partial class ChildSessionWindow : WorkbenchWindow
         automaticLaunchAttemptedSessionId = sessionId;
         launchInProgress = true;
         var generation = sessionGeneration;
-        string launchStage = "XXB";
         try
         {
-            if (xxbLaunchRequestedSessionId != sessionId)
-            {
-                statusOverride = $"正在向子会话 {sessionId} 发送 XXB 启动请求。";
-                ReportActivity(statusOverride);
-                RefreshConnectionStatus();
-                var dataRoot = sessionData.PrepareChildStore();
-                var command = CreateXxbLaunchCommand(dataRoot);
-                await Task.Run(() => ChildSessionProcessLauncher.Launch(
-                    command.ExecutablePath, sessionId, command.Arguments));
-                if (generation != sessionGeneration || userStopRequested)
-                    return;
-                xxbLaunchRequestedSessionId = sessionId;
-                ReportActivity($"已向子会话 {sessionId} 发送 XXB 启动请求。");
-            }
+            statusOverride = "正在向分身发送 XXB 启动请求。";
+            ReportActivity(statusOverride);
+            RefreshConnectionStatus();
+            var dataRoot = sessionData.PrepareChildStore();
+            var command = CreateXxbLaunchCommand(dataRoot);
+            await Task.Run(() => ChildSessionProcessLauncher.Launch(
+                command.ExecutablePath, sessionId, command.Arguments));
+            if (generation != sessionGeneration || userStopRequested)
+                return;
 
-            if (gameLaunchRequestedSessionId != sessionId)
-            {
-                launchStage = "游戏";
-                var executablePath = sessionData.SelectedExecutablePath;
-                if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
-                    throw new FileNotFoundException("请先在桌面分身页选择有效的游戏程序。", executablePath);
-
-                statusOverride = $"正在向子会话 {sessionId} 发送游戏启动请求。";
-                ReportActivity(statusOverride);
-                RefreshConnectionStatus();
-                await Task.Run(() => ChildSessionProcessLauncher.Launch(executablePath, sessionId));
-                if (generation != sessionGeneration || userStopRequested)
-                    return;
-                gameLaunchRequestedSessionId = sessionId;
-                ReportActivity($"已向子会话 {sessionId} 发送游戏启动请求。");
-            }
-
-            if (generation == sessionGeneration && !userStopRequested)
-                statusOverride = $"已按顺序向子会话 {sessionId} 发送 XXB 和游戏的启动请求。";
+            xxbLaunchRequestedSessionId = sessionId;
+            statusOverride = null;
+            ReportActivity("已向分身发送 XXB 启动请求；分身中的 XXB 就绪后将接续启动游戏。");
         }
         catch (Exception error)
         {
             if (generation != sessionGeneration || userStopRequested)
                 return;
 
-            statusOverride = $"启动{launchStage}失败：{error.Message}";
+            statusOverride = $"启动分身 XXB 失败：{error.Message}";
             ReportActivity(statusOverride);
         }
         finally
@@ -590,6 +752,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
 
     private string? StopSession()
     {
+        StopMouseCapture();
         StopMouseInput();
         sessionGeneration++;
         var sessionId = ChildSessionRuntime.GetChildSessionId();
@@ -602,7 +765,6 @@ public partial class ChildSessionWindow : WorkbenchWindow
         connectedSessionId = null;
         reportedConnectedSessionId = null;
         xxbLaunchRequestedSessionId = null;
-        gameLaunchRequestedSessionId = null;
         automaticLaunchAttemptedSessionId = null;
 
         var errors = new List<string>();
@@ -632,7 +794,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
                         ? $"Win32={win32Error.NativeErrorCode}, 0x{unchecked((uint)win32Error.NativeErrorCode):X8}: " +
                           new Win32Exception(win32Error.NativeErrorCode).Message
                         : detail.Message;
-                    errors.Add($"无法注销子会话 {id}：{reason}");
+                    errors.Add($"无法注销分身会话：{reason}");
                 }
             }
         }
@@ -656,9 +818,9 @@ public partial class ChildSessionWindow : WorkbenchWindow
     private void RefreshConnectionStatus()
     {
         var state = rdpHost?.ConnectedState ?? 0;
-        if (GetPendingLogoffSessionId() is { } pendingSessionId)
+        if (GetPendingLogoffSessionId() is not null)
         {
-            PublishSessionState($"正在等待 Windows 结束上一轮子会话 {pendingSessionId}。",
+            PublishSessionState("正在等待 Windows 结束上一轮分身会话。",
                 canConnect: false, canStop: true);
             return;
         }
@@ -676,20 +838,20 @@ public partial class ChildSessionWindow : WorkbenchWindow
         connectedSessionId = IsChildSessionReadyForLaunch(state, rdpLoginComplete, availableSessionId)
             ? availableSessionId
             : null;
-        UpdateMouseInput();
         var remoteDesktopConnected = state == 1 && connectionFailure is null;
         rdpConnected = remoteDesktopConnected;
+        UpdateMouseInteraction();
 
         if (connectedSessionId is { } sessionId)
         {
             connectionStartedAt = null;
             connectRequested = false;
             connectionNotice = null;
-            var status = statusOverride ?? $"已连接到子会话 {sessionId}";
+            var status = statusOverride ?? "已连接到桌面分身";
             if (reportedConnectedSessionId != sessionId)
             {
                 reportedConnectedSessionId = sessionId;
-                ReportActivity($"已连接到 Windows 子会话 {sessionId}。");
+                ReportActivity("已连接到 Windows 子会话。");
             }
             PublishSessionState(status, canConnect: false, canStop: true);
             LaunchConnectedPrograms(sessionId);
@@ -701,11 +863,11 @@ public partial class ChildSessionWindow : WorkbenchWindow
             if (DateTime.UtcNow - startedAt > TimeSpan.FromMinutes(2))
             {
                 var childSessionId = ChildSessionRuntime.GetChildSessionId(out var errorCode);
-                var sessionDetail = childSessionId is { } id
-                    ? $"Windows 子会话编号={id}"
+                var sessionDetail = childSessionId is not null
+                    ? "Windows 已返回分身会话信息"
                     : errorCode is { } code
                         ? $"WTSGetChildSessionId={code}（{new Win32Exception(code).Message}）"
-                        : "Windows 尚未返回子会话编号";
+                        : "Windows 尚未返回分身会话信息";
                 var eventDetail = lastRdpEvent is null
                     ? "未收到 RDP ActiveX 事件。"
                     : $"最后事件：{lastRdpEvent.ToDiagnosticText()}。";
@@ -731,8 +893,8 @@ public partial class ChildSessionWindow : WorkbenchWindow
         if (remoteDesktopConnected)
         {
             var status = statusOverride ?? (rdpLoginComplete
-                ? "桌面已登录，正在等待 Windows 子会话编号。"
-                : "远程桌面已连接，正在等待 Windows 子会话登录完成。");
+                ? "桌面已登录，正在准备分身会话。"
+                : "远程桌面已连接，正在等待 Windows 完成登录。");
             PublishSessionState(status, canConnect: false, canStop: true);
             return;
         }

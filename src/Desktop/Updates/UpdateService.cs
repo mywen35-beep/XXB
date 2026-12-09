@@ -63,7 +63,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
 
                 return new UpdateCheckResult(CurrentVersion,
                     new AvailableUpdate(FormatVersion(github.Version), null, github.Assets,
-                        github.Assets?.Full.Url ?? GetGitHubPackageUrl(github.Version), github.ReleaseNotes),
+                        github.ReleaseNotes),
                     github.ReleaseNotes,
                     "GitCode 主线路暂不可用，已切换到 GitHub 备用线路。");
             }
@@ -95,40 +95,57 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
 
         var releaseNotes = gitCode.ReleaseNotes ?? githubReleaseNotes;
         var update = new AvailableUpdate(FormatVersion(gitCode.Version), gitCode.Assets, githubAssets,
-            githubAssets?.Full.Url ?? GetGitHubPackageUrl(gitCode.Version), releaseNotes);
+            releaseNotes);
         return new UpdateCheckResult(CurrentVersion, update, releaseNotes, githubWarning);
     }
 
     public async Task<DownloadedUpdate> DownloadAsync(
         AvailableUpdate update,
-        UpdateDownloadSource source,
         IProgress<UpdateDownloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var assets = source switch
-        {
-            UpdateDownloadSource.GitCode => update.GitCode,
-            UpdateDownloadSource.GitHub => update.GitHub,
-            _ => null
-        } ?? throw new InvalidOperationException($"{source} 更新线路不可用。");
-
-        Exception? deltaFailure = null;
-        if (assets.Delta is { } delta)
+        var failures = new List<string>();
+        foreach (var source in Enum.GetValues<UpdateDownloadSource>())
         {
             try
             {
-                var deltaPath = await DownloadAssetAsync(delta, progress, cancellationToken);
-                return new DownloadedUpdate(deltaPath, delta.Sha256, update.Version, true, null);
+                var assets = await GetDownloadAssetsAsync(update, source, cancellationToken);
+                return await DownloadUpdateFromSourceAsync(
+                    assets, update.Version, source, progress, cancellationToken);
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
-                deltaFailure = error;
+                failures.Add($"{GetSourceName(source)}：{error.GetBaseException().Message}");
             }
         }
 
-        var fullPath = await DownloadAssetAsync(assets.Full, progress, cancellationToken);
-        return new DownloadedUpdate(fullPath, assets.Full.Sha256, update.Version, false,
-            deltaFailure is null ? null : "增量包校验或下载失败，已改用完整包。");
+        throw new InvalidOperationException(
+            $"GitCode 和 GitHub 都未能提供有效的更新包。\n{string.Join(Environment.NewLine, failures)}");
+    }
+
+    public async Task<DownloadedPortablePackage> DownloadPortablePackageAsync(
+        AvailableUpdate update,
+        IProgress<UpdateDownloadProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var failures = new List<string>();
+        foreach (var source in Enum.GetValues<UpdateDownloadSource>())
+        {
+            try
+            {
+                var assets = await GetDownloadAssetsAsync(update, source, cancellationToken);
+                var destination = GetUniquePortablePackagePath(assets.Full.Name);
+                await DownloadAssetAsync(assets.Full, destination, source, progress, cancellationToken);
+                return new DownloadedPortablePackage(destination, source);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                failures.Add($"{GetSourceName(source)}：{error.GetBaseException().Message}");
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"GitCode 和 GitHub 都未能下载完整便携包。\n{string.Join(Environment.NewLine, failures)}");
     }
 
     public void StartUpdater(DownloadedUpdate update)
@@ -178,15 +195,17 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         using var signal = new FileStream(signalPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
     }
 
-    private async Task<ReleaseCandidate> GetGitCodeCandidateAsync()
+    private async Task<ReleaseCandidate> GetGitCodeCandidateAsync(
+        CancellationToken cancellationToken = default)
     {
-        using var response = await ReleaseClient.GetAsync(LatestReleaseUrl, HttpCompletionOption.ResponseHeadersRead);
+        using var response = await ReleaseClient.GetAsync(
+            LatestReleaseUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is > 1_048_576)
             throw new InvalidDataException("GitCode 发行信息超过允许大小。");
 
-        await using var releaseStream = await response.Content.ReadAsStreamAsync();
-        var release = await JsonSerializer.DeserializeAsync<GitCodeRelease>(releaseStream)
+        await using var releaseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        var release = await JsonSerializer.DeserializeAsync<GitCodeRelease>(releaseStream, cancellationToken: cancellationToken)
             ?? throw new InvalidDataException("GitCode 最新发行信息为空。");
         if (!string.Equals(release.ReleaseStatus, "latest", StringComparison.OrdinalIgnoreCase) ||
             !TryParseReleaseTag(release.TagName, out var releaseVersion))
@@ -202,21 +221,22 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         if (manifestAssets.Length != 1)
             throw new InvalidDataException("GitCode 最新发行缺少唯一的 XXB-update.json 附件。");
 
-        var manifest = await DownloadManifestAsync(GetAssetDownloadUrl(releaseVersion, manifestAssets[0].Name), "GitCode");
+        var manifest = await DownloadManifestAsync(
+            GetAssetDownloadUrl(releaseVersion, manifestAssets[0].Name), "GitCode", cancellationToken);
         var assets = CreateGitCodeAssets(manifest, releaseVersion);
         return new ReleaseCandidate(releaseVersion, assets, releaseNotes);
     }
 
-    private async Task<Version> GetLatestGitHubVersionAsync()
+    private async Task<Version> GetLatestGitHubVersionAsync(CancellationToken cancellationToken = default)
     {
         using var response = await ReleaseClient.GetAsync(
-            GitHubApiRoot + "/releases/latest", HttpCompletionOption.ResponseHeadersRead);
+            GitHubApiRoot + "/releases/latest", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is > 1_048_576)
             throw new InvalidDataException("GitHub 最新发行信息超过允许大小。");
 
-        await using var stream = await response.Content.ReadAsStreamAsync();
-        var release = await JsonSerializer.DeserializeAsync<GitHubRelease>(stream)
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        var release = await JsonSerializer.DeserializeAsync<GitHubRelease>(stream, cancellationToken: cancellationToken)
             ?? throw new InvalidDataException("GitHub 最新发行信息为空。");
         if (release.Draft || release.Prerelease ||
             !TryParseReleaseTag(release.TagName, out var version))
@@ -225,17 +245,20 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         return version;
     }
 
-    private async Task<ReleaseCandidate> GetGitHubCandidateAsync(Version expectedVersion)
+    private async Task<ReleaseCandidate> GetGitHubCandidateAsync(
+        Version expectedVersion,
+        CancellationToken cancellationToken = default)
     {
         var tag = $"v{FormatVersion(expectedVersion)}";
         var releaseUrl = $"{GitHubApiRoot}/releases/tags/{Uri.EscapeDataString(tag)}";
-        using var response = await ReleaseClient.GetAsync(releaseUrl, HttpCompletionOption.ResponseHeadersRead);
+        using var response = await ReleaseClient.GetAsync(
+            releaseUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is > 1_048_576)
             throw new InvalidDataException("GitHub 发行信息超过允许大小。");
 
-        await using var releaseStream = await response.Content.ReadAsStreamAsync();
-        var release = await JsonSerializer.DeserializeAsync<GitHubRelease>(releaseStream)
+        await using var releaseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        var release = await JsonSerializer.DeserializeAsync<GitHubRelease>(releaseStream, cancellationToken: cancellationToken)
             ?? throw new InvalidDataException("GitHub 发行信息为空。");
         if (release.Draft || release.Prerelease ||
             !TryParseReleaseTag(release.TagName, out var releaseVersion) ||
@@ -243,22 +266,83 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
             throw new InvalidDataException("GitHub 发行版本与待更新版本不一致。");
 
         var manifestAsset = FindUniqueGitHubAsset(release, "XXB-update.json", releaseVersion);
-        var manifest = await DownloadManifestAsync(manifestAsset.Url, "GitHub");
+        var manifest = await DownloadManifestAsync(manifestAsset.Url, "GitHub", cancellationToken);
         var assets = CreateGitHubAssets(manifest, releaseVersion, release);
         return new ReleaseCandidate(releaseVersion, assets,
             GetReleaseNotes(release.Body, release.TagName, releaseVersion));
     }
 
-    private static async Task<UpdateManifest> DownloadManifestAsync(string url, string source)
+    private static async Task<UpdateManifest> DownloadManifestAsync(
+        string url,
+        string source,
+        CancellationToken cancellationToken = default)
     {
-        using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is > 1_048_576)
             throw new InvalidDataException($"{source} 更新清单超过允许大小。");
 
-        await using var manifestStream = await response.Content.ReadAsStreamAsync();
-        return await JsonSerializer.DeserializeAsync<UpdateManifest>(manifestStream)
+        await using var manifestStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonSerializer.DeserializeAsync<UpdateManifest>(
+            manifestStream, cancellationToken: cancellationToken)
             ?? throw new InvalidDataException($"{source} 更新清单为空。");
+    }
+
+    private async Task<UpdateAssets> GetDownloadAssetsAsync(
+        AvailableUpdate update,
+        UpdateDownloadSource source,
+        CancellationToken cancellationToken)
+    {
+        var available = source switch
+        {
+            UpdateDownloadSource.GitCode => update.GitCode,
+            UpdateDownloadSource.GitHub => update.GitHub,
+            _ => null
+        };
+        if (available is not null)
+            return available;
+
+        var expectedVersion = ParseVersion(update.Version);
+        var candidate = source switch
+        {
+            UpdateDownloadSource.GitCode => await GetGitCodeCandidateAsync(cancellationToken),
+            UpdateDownloadSource.GitHub => await GetGitHubCandidateAsync(expectedVersion, cancellationToken),
+            _ => throw new InvalidOperationException("未知更新线路。")
+        };
+        if (candidate.Version != expectedVersion || candidate.Assets is null)
+            throw new InvalidDataException($"{GetSourceName(source)}没有版本 {update.Version} 的更新资源。");
+
+        return candidate.Assets;
+    }
+
+    private async Task<DownloadedUpdate> DownloadUpdateFromSourceAsync(
+        UpdateAssets assets,
+        string targetVersion,
+        UpdateDownloadSource source,
+        IProgress<UpdateDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        Exception? deltaFailure = null;
+        if (assets.Delta is { } delta)
+        {
+            try
+            {
+                var deltaPath = GetUpdatePackagePath();
+                await DownloadAssetAsync(delta, deltaPath, source, progress, cancellationToken);
+                return new DownloadedUpdate(deltaPath, delta.Sha256, targetVersion, source, true, null);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                deltaFailure = error;
+            }
+        }
+
+        var fullPath = GetUpdatePackagePath();
+        await DownloadAssetAsync(assets.Full, fullPath, source, progress, cancellationToken);
+        var fallbackMessage = assets.Delta is null
+            ? "当前版本没有匹配的增量包，已改用完整包。"
+            : $"增量包下载或校验失败，已改用完整包：{deltaFailure?.GetBaseException().Message}";
+        return new DownloadedUpdate(fullPath, assets.Full.Sha256, targetVersion, source, false, fallbackMessage);
     }
 
     private UpdateAssets CreateGitCodeAssets(UpdateManifest manifest, Version releaseVersion)
@@ -279,8 +363,20 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         var full = MapGitHubAsset(ValidateAsset(manifest.Full, releaseVersion), release, releaseVersion);
         var patches = ValidatePatches(manifest.Patches, releaseVersion);
         var delta = SelectMatchingPatch(patches);
-        return new UpdateAssets(full,
-            delta is null ? null : MapGitHubAsset(delta, release, releaseVersion));
+        UpdateAsset? githubDelta = null;
+        if (delta is not null)
+        {
+            try
+            {
+                githubDelta = MapGitHubAsset(delta, release, releaseVersion);
+            }
+            catch (InvalidDataException)
+            {
+                // A missing mirror patch must not make its full package unavailable.
+            }
+        }
+
+        return new UpdateAssets(full, githubDelta);
     }
 
     private static void ValidateManifest(UpdateManifest manifest, Version releaseVersion, string source)
@@ -354,11 +450,13 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
 
     private async Task<string> DownloadAssetAsync(
         UpdateAsset asset,
+        string destination,
+        UpdateDownloadSource source,
         IProgress<UpdateDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(updateDirectory);
-        var destination = Path.Combine(updateDirectory, $"{Guid.NewGuid():N}.zip");
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        var temporaryPath = $"{destination}.{Guid.NewGuid():N}.download";
         try
         {
             using var response = await Client.GetAsync(
@@ -368,7 +466,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
                 throw new InvalidDataException("更新包超过允许大小。");
 
             await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            await using var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 131_072, FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[131_072];
@@ -384,7 +482,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
 
                 await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                 hash.AppendData(buffer, 0, read);
-                progress?.Report(new UpdateDownloadProgress(asset.Name, total,
+                progress?.Report(new UpdateDownloadProgress(source, asset.Name, total,
                     response.Content.Headers.ContentLength ?? asset.SizeBytes));
             }
 
@@ -397,14 +495,44 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
                     Convert.FromHexString(actualHash), Convert.FromHexString(asset.Sha256)))
                 throw new InvalidDataException("更新包 SHA-256 校验失败。");
 
+            File.Move(temporaryPath, destination);
             return destination;
         }
         catch
         {
-            File.Delete(destination);
+            File.Delete(temporaryPath);
             throw;
         }
     }
+
+    private string GetUpdatePackagePath()
+    {
+        Directory.CreateDirectory(updateDirectory);
+        return Path.Combine(updateDirectory, $"{Guid.NewGuid():N}.zip");
+    }
+
+    private string GetUniquePortablePackagePath(string assetName)
+    {
+        var fileName = Path.GetFileName(assetName);
+        if (string.IsNullOrWhiteSpace(fileName) ||
+            !fileName.Equals(assetName, StringComparison.Ordinal))
+            throw new InvalidDataException("便携包文件名无效。");
+
+        var extension = Path.GetExtension(fileName);
+        var nameWithoutExtension = Path.GetFileNameWithoutExtension(fileName);
+        for (var suffix = 0; suffix < 10_000; suffix++)
+        {
+            var suffixText = suffix == 0 ? "" : $" ({suffix})";
+            var path = Path.Combine(packageRoot, $"{nameWithoutExtension}{suffixText}{extension}");
+            if (!File.Exists(path) && !Directory.Exists(path))
+                return path;
+        }
+
+        throw new IOException("当前文件夹中已有过多同名便携包。");
+    }
+
+    private static string GetSourceName(UpdateDownloadSource source) =>
+        source == UpdateDownloadSource.GitCode ? "GitCode 主线路" : "GitHub 备用线路";
 
     private static async Task<int> ReadWithIdleTimeoutAsync(
         Stream input,
@@ -464,13 +592,6 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         var tag = Uri.EscapeDataString($"v{FormatVersion(version)}");
         var fileName = Uri.EscapeDataString(name);
         return $"{GitCodeApiRoot}/releases/{tag}/attach_files/{fileName}/download";
-    }
-
-    private static string GetGitHubPackageUrl(Version version)
-    {
-        var tag = Uri.EscapeDataString($"v{FormatVersion(version)}");
-        var fileName = Uri.EscapeDataString($"XXBv{FormatVersion(version)}-win-x64-portable.zip");
-        return $"https://github.com/mywen35-beep/XXB/releases/download/{tag}/{fileName}";
     }
 
     private static string? GetReleaseNotes(string? body, string? tagName, Version expectedVersion)
@@ -646,7 +767,6 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         string Version,
         UpdateAssets? GitCode,
         UpdateAssets? GitHub,
-        string GitHubPackageUrl,
         string? ReleaseNotes);
 
     internal enum UpdateDownloadSource
@@ -659,8 +779,17 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         string PackagePath,
         string Sha256,
         string Version,
+        UpdateDownloadSource Source,
         bool IsDelta,
         string? FallbackMessage);
 
-    internal sealed record UpdateDownloadProgress(string AssetName, long BytesDownloaded, long? TotalBytes);
+    internal sealed record DownloadedPortablePackage(
+        string PackagePath,
+        UpdateDownloadSource Source);
+
+    internal sealed record UpdateDownloadProgress(
+        UpdateDownloadSource Source,
+        string AssetName,
+        long BytesDownloaded,
+        long? TotalBytes);
 }

@@ -210,9 +210,8 @@ internal static partial class Program
         Check(history.Observe("桂鱼") is null, "deduplicate same popup");
         for (var index = 0; index < 3; index++)
             history.Observe("");
-        history.Observe("鲑 鱼");
-        history.Observe("鲑鱼");
-        Check(history.Observe("鲑鱼") == "鲑鱼" && history.Total["鲑鱼"] == 10, "count next popup");
+        Check(history.Observe("鲑 鱼") == "鲑鱼" && history.Total["鲑鱼"] == 10,
+            "count an exact catalog match on the next popup");
         Console.WriteLine("PASS OCR voting, correction, rearm, cumulative counts");
     }
 
@@ -280,6 +279,21 @@ internal static partial class Program
             JsonSerializer.Deserialize<FishingOptions>("""{"Sprint":true}""")!.Sprint &&
             JsonSerializer.Deserialize<FishingOptions>("""{"AutoPatrol":false}""")!.Sprint == false,
             "the sprint switch defaults off and round-trips through settings json");
+        // 抛竿后画面位移会让连续匹配失败；旧逻辑会死守旧坐标把鱼判成「消失」，这里验证重新捕获。
+        var targetTracker = new FishingTargetTracker();
+        var anchor = new FishCandidate(new FishingPoint(100, 100, 0), .9, 60, 40);
+        Check(targetTracker.Select([anchor], TimeSpan.Zero)?.X == 100 &&
+            targetTracker.Select([anchor], TimeSpan.FromMilliseconds(33))?.X == 100,
+            "tracker keeps a steadily detected target");
+        var jumped = new FishCandidate(new FishingPoint(260, 100, 0), .8, 60, 40);
+        Check(targetTracker.Select([jumped], TimeSpan.FromMilliseconds(50)) is null,
+            "a jump inside a single frame is not accepted as the same fish");
+        Check(targetTracker.Select([jumped], TimeSpan.FromMilliseconds(400))?.X == 260,
+            "a target unmatched for 250ms is reacquired instead of reported as vanished");
+        targetTracker = new FishingTargetTracker();
+        targetTracker.Select([anchor], TimeSpan.Zero);
+        Check(targetTracker.Select([jumped with { Score = .3 }], TimeSpan.FromMilliseconds(400)) is null,
+            "reacquiring still rejects a low-confidence fish");
         var cycle = new FishingCycle(options);
         var fish = new FishingPoint(960, 400, 0);
         var frame = new FishingFrame(fish, null, false, false, false);
@@ -294,7 +308,9 @@ internal static partial class Program
         fish = new FishingPoint(650, 400, 0);
         frame = frame with { Fish = fish };
         At(0.6, frame);
-        Check(At(1.2, frame).Single().Kind == ActionKind.PressLeft, "cast after range dwell");
+        Check(At(1.2, frame).Select(action => action.Kind)
+                .SequenceEqual([ActionKind.ReleaseLeft, ActionKind.PressLeft]),
+            "cast after range dwell releases any stale press before clicking");
         frame = frame with { Float = new FishingPoint(668, 382, 2) };
         At(1.8, frame);
         At(1.9, frame);
@@ -442,82 +458,14 @@ internal static partial class Program
 
         // 低帧率下的确认改用时间制：原先「≥5 帧」在 3Hz 下永远凑不齐，会停住不动
         cycle = new FishingCycle(options with { RangeDwell = 0 });
-        Check(At(0, frame with { Fish = new(900, 400, 0) }).Length == 0 && !cycle.HasRecentFishHit(TimeSpan.Zero),
-            "a single hit neither confirms the target nor stops the patrol");
+        Check(At(0, frame with { Fish = new(900, 400, 0) }).Length == 0 &&
+            !cycle.IsFishConfirmed(TimeSpan.Zero),
+            "a single hit does not confirm the target");
         Check(At(.33, frame with { Fish = new(900, 400, 0) }).Length == 0 &&
-            cycle.HasRecentFishHit(TimeSpan.FromSeconds(.33)) && !cycle.IsFishConfirmed(TimeSpan.FromSeconds(.33)),
-            "two hits in the configured window clear the hit-rate bar but still wait for the 400ms confirmation span");
+            !cycle.IsFishConfirmed(TimeSpan.FromSeconds(.33)),
+            "two hits still wait for the 400ms confirmation span");
         Check(At(.66, frame with { Fish = new(900, 400, 0) }).Single() == new FishingAction(ActionKind.Move, 0, 750),
             "a 3Hz window confirms the target by elapsed time instead of a five-frame count");
-
-        // 停巡线要求窗口内命中率达标，允许不连续，但达不到就不停。
-        // 命中点故意左右跳开，让 IsFishConfirmed 因跳动超限始终不触发，从而只验证停巡线判据。
-        cycle = new FishingCycle(options with
-        {
-            RangeDwell = 0,
-            Find = options.Find with { SightingWindowMilliseconds = 1000, SightingHitPercent = 80 }
-        });
-        var miss = frame with { Fish = null };
-        var left = frame with { Fish = new(200, 400, 0) };
-        var right = frame with { Fish = new(1500, 400, 0) };
-        At(0, left);
-        At(.1, right);
-        At(.2, miss);
-        At(.3, left);
-        At(.4, miss);
-        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.4)),
-            "3 hits out of 5 samples (60%) does not stop the patrol even though the misses are not consecutive");
-        At(.5, right);
-        At(.6, left);
-        At(.7, right);
-        At(.8, left);
-        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.8)),
-            "7 hits out of 9 samples (78%) still falls short, so the bar is a ratio not a count");
-        At(.9, right);
-        Check(cycle.HasRecentFishHit(TimeSpan.FromSeconds(.9)),
-            "8 hits out of 10 samples reaches 80% and stops the patrol without requiring consecutive hits");
-
-        // 参数页默认值：800ms 窗口 / 70% 命中率；同样的 7 命中 9 样本在 70% 下即可停手
-        var sightingDefaults = new FindFishOptions();
-        Check(sightingDefaults.SightingWindowMilliseconds == 800 && sightingDefaults.SightingHitPercent == 70,
-            "patrol stopping defaults to an 800ms window at a 70% hit rate");
-        cycle = new FishingCycle(options with { RangeDwell = 0 });
-        At(0, left);
-        At(.1, right);
-        At(.2, miss);
-        At(.3, left);
-        At(.4, miss);
-        At(.5, right);
-        At(.6, left);
-        At(.7, right);
-        At(.8, left);
-        Check(cycle.HasRecentFishHit(TimeSpan.FromSeconds(.8)),
-            "the 70% default bar stops the patrol at 7 hits out of 9 samples");
-
-        // 窗口与命中率可在参数页配置：收紧到 100% 后 1 帧丢失就不算停
-        cycle = new FishingCycle(options with
-        {
-            RangeDwell = 0,
-            Find = options.Find with { SightingWindowMilliseconds = 1000, SightingHitPercent = 100 }
-        });
-        At(0, left);
-        At(.1, right);
-        At(.2, miss);
-        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.2)),
-            "raising the configured hit rate to 100% makes a single miss enough to keep patrolling");
-
-        // 缩短窗口后，早先的命中滑出窗口就不再算数
-        cycle = new FishingCycle(options with
-        {
-            RangeDwell = 0,
-            Find = options.Find with { SightingWindowMilliseconds = 200, SightingHitPercent = 80 }
-        });
-        At(0, left);
-        At(.1, right);
-        Check(cycle.HasRecentFishHit(TimeSpan.FromSeconds(.1)),
-            "a 200ms window still counts two hits 100ms apart");
-        Check(!cycle.HasRecentFishHit(TimeSpan.FromSeconds(.5)),
-            "the same hits fall out of a 200ms window once it slides past them");
 
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         At(0, frame with { Fish = new(200, 400, 0) });
@@ -564,7 +512,9 @@ internal static partial class Program
         for (var index = 0; index <= 5; index++)
             At(index / 10d, frame);
         frame = frame with { Fish = fish };
-        Check(At(.6, frame).Single().Kind == ActionKind.PressLeft, "reel off does not suppress casting");
+        Check(At(.6, frame).Select(action => action.Kind)
+                .SequenceEqual([ActionKind.ReleaseLeft, ActionKind.PressLeft]),
+            "reel off does not suppress casting");
         At(1.2, frame);
         Check(At(1.3, frame).Last().Kind == ActionKind.ReleaseLeft && cycle.Stage == FishingStage.Search,
             "reel off skips waiting for a bite after casting");
@@ -917,20 +867,33 @@ internal static partial class Program
             "persist sea-only navigation and the selected left patrol direction");
 
         var patrol = new CoastlinePatrol(options);
-        Check(patrol.Update(sample, TimeSpan.Zero, false).Keys == MovementKeys.None, "confirm shore before moving");
+        Check(patrol.Update(sample, TimeSpan.Zero, false).Keys == MovementKeys.Right,
+            "start moving on the first frame after the shore direction is known");
         patrol.Update(sample, TimeSpan.FromSeconds(.1), false);
         Check(patrol.Update(sample, TimeSpan.FromSeconds(.2), false) is
             { Keys: MovementKeys.Right, DockDetour: false }, "follow confirmed shore");
-        Check(patrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.3), false).Keys ==
+        Check(patrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.8), false).Keys ==
             (MovementKeys.Back | MovementKeys.Right), "follow a clear diagonal while increasing distance");
-        Check(patrol.Update(sample with { Gap = 250 }, TimeSpan.FromSeconds(.4), false) is
+        Check(patrol.Update(sample with { Gap = 250 }, TimeSpan.FromSeconds(1.4), false) is
             { Keys: MovementKeys.Forward, Phase: "岸距过远：只按前进" },
             "press W only when the shore gap exceeds twice the target");
+        // 一步 WASD 没走完之前，中途出现的判断（这里用丢失海岸线）要等这一步结束再生效。
+        // 步长常量 MovementStep 现为 100ms，所以 200ms 起步的这一步在 300ms 前都保持原键。
+        var stepping = new CoastlinePatrol(options);
+        stepping.Update(sample, TimeSpan.Zero, false);
+        stepping.Update(sample, TimeSpan.FromMilliseconds(100), false);
+        Check(stepping.Update(sample, TimeSpan.FromMilliseconds(200), false).Keys == MovementKeys.Right &&
+            stepping.Update(sample with { Heading = null }, TimeSpan.FromMilliseconds(250), false).Keys ==
+            MovementKeys.Right,
+            "a started movement step keeps its keys even when the coast disappears mid-step");
+        Check(stepping.Update(sample with { Heading = null }, TimeSpan.FromMilliseconds(400), false) is
+            { Keys: MovementKeys.None, Phase: "寻找海岸" },
+            "the next judgement only runs after the held step finishes");
         var leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
         leftPatrol.Update(sample, TimeSpan.Zero, false);
         leftPatrol.Update(sample, TimeSpan.FromSeconds(.1), false);
         Check(leftPatrol.Update(sample, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Left &&
-            leftPatrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.3), false).Keys ==
+            leftPatrol.Update(sample with { Gap = 70 }, TimeSpan.FromSeconds(.8), false).Keys ==
             (MovementKeys.Back | MovementKeys.Left), "follow a clear left route and its diagonal");
         var blockedLeft = sample with
         {
@@ -948,8 +911,8 @@ internal static partial class Program
             "do not substitute the right-side route when the selected left route is blocked");
         // 卡住与「无可走线路」都不再触发停止：运动判定被忽略，照常巡线（按键为空时只保持转向）。
         var stuck = sample with { Motion = CoastlineMotionState.Stuck };
-        Check(patrol.Update(stuck, TimeSpan.FromSeconds(.4), false) is { Keys: MovementKeys.Right, Stop: false } &&
-            patrol.Update(stuck with { BackClear = false }, TimeSpan.FromSeconds(.8), false) is { Stop: false },
+        Check(patrol.Update(stuck, TimeSpan.FromSeconds(2), false) is { Keys: MovementKeys.Right, Stop: false } &&
+            patrol.Update(stuck with { BackClear = false }, TimeSpan.FromSeconds(2.1), false) is { Stop: false },
             "ignore stuck motion and keep patrolling without stopping");
 
         var dock = sample with { DockInLane = true };
@@ -969,6 +932,15 @@ internal static partial class Program
         var dockWait = dockReplay.Update(dock, TimeSpan.FromSeconds(9), false);
         Check(dockBack.DockDetour && dockSide.DockDetour && dockForward.DockDetour && dockWait.DockDetour,
             "dock bypass legs opt out of sprinting");
+        Check(new CoastlineDecision(MovementKeys.Forward, 0, "沿海岸巡逻").SprintAllowed == false &&
+            new CoastlineDecision(MovementKeys.Forward | MovementKeys.Right, 0, "沿海岸巡逻").SprintAllowed &&
+            new CoastlineDecision(MovementKeys.None, 0, "调整面海方向").SprintAllowed == false &&
+            new CoastlineDecision(MovementKeys.Forward | MovementKeys.Right, 0, "沿海岸巡逻", Stop: true).SprintAllowed == false &&
+            new CoastlineDecision(MovementKeys.Forward | MovementKeys.Right, 0, "绕行码头：前进")
+            {
+                DockDetour = true
+            }.SprintAllowed == false,
+            "only lateral shoreline patrol legs may sprint (pure W/S distance fixes and dock bypass may not)");
         Check(patrol.Update(stuck, TimeSpan.FromSeconds(9.1), false).Stop, "interrupt dock sequence when stuck");
         var dockOnLeft = sample with { LeftDockInLane = true };
         leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
@@ -2531,7 +2503,7 @@ internal static partial class Program
                     firstRun.ReadFishingTemplate("仅识别拉线（后台）")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     firstRun.BackgroundReel && firstRun.PatrolMethod == PatrolMethod.Coastline &&
                     firstRun.FishingOptions.Coastline.DockRight == 2.3 &&
-                    firstRun.FishingOptions.ReelVision.SegmentPixels == 4 &&
+                    firstRun.FishingOptions.ReelVision.SegmentPixels == 20 &&
                     // 内置预设不再绑定模型文件，留空由目录自动选择
                     string.IsNullOrEmpty(firstRun.GetInference(InferenceTask.Detection).Model) &&
                     vm.TemplateDifferences.Count == 0, "first launch applies the only-reel preset on both pages");

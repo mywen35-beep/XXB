@@ -14,7 +14,20 @@
         </DataTemplate.Resources>
         <Grid MaxWidth="900" AutomationProperties.AutomationId="DesktopTwinContent">
             <StackPanel>
-                <TextBlock Text="桌面分身" Style="{StaticResource PageTitle}" Margin="0,0,0,16" />
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+                    <TextBlock Text="桌面分身" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
+                    <Button Content="?" Command="{Binding OpenDesktopTwinHelp}"
+                            AutomationProperties.Name="桌面分身使用说明" ToolTip="打开桌面分身使用说明"
+                            Width="24" Height="24" MinHeight="24" FontSize="13"
+                            Margin="6,0,0,0" VerticalAlignment="Center">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </StackPanel>
                 <controls:SlidingTabControl SelectedIndex="{Binding DesktopTwinTab, Mode=TwoWay}"
                                             Style="{StaticResource SlidingTabs}">
                     <TabItem Header="连接与启动">
@@ -31,11 +44,18 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBox Text="{Binding ChildSessionGamePath, Mode=OneWay}" IsReadOnly="True"
                                                  VerticalContentAlignment="Center" ToolTip="{Binding ChildSessionGamePath}"
                                                  AutomationProperties.AutomationId="ChildSessionGamePath" />
-                                        <Button Grid.Column="1" Content="选择游戏" Margin="8,0,0,0"
+                                        <Button Grid.Column="1" Content="启动游戏" Margin="8,0,0,0"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Command="{Binding LaunchChildSessionGame}"
+                                                IsEnabled="{Binding CanLaunchChildSessionGame}"
+                                                ToolTip="自动启动失败时，可在此单独重试游戏"
+                                                AutomationProperties.AutomationId="LaunchChildSessionGame" />
+                                        <Button Grid.Column="2" Content="选择游戏" Margin="8,0,0,0"
                                                 Style="{StaticResource QuietButton}"
                                                 Command="{Binding SelectChildSessionGame}"
                                                 CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"

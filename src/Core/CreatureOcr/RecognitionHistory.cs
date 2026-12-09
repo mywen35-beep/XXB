@@ -13,6 +13,15 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
     {
         ['鱂'] = '鳉', ['漿'] = '浆'
     };
+    private static readonly IReadOnlyDictionary<char, char> MissingGlyphForms = new Dictionary<char, char>
+    {
+        ['鲫'] = '即', ['鲤'] = '里', ['鳜'] = '厥', ['鲑'] = '圭', ['鲷'] = '周', ['鲳'] = '昌',
+        ['鳕'] = '雪', ['鳝'] = '善', ['鲈'] = '卢', ['鳗'] = '曼', ['鳟'] = '尊', ['鳍'] = '耆',
+        ['鳞'] = '粦', ['鲀'] = '屯', ['鳀'] = '是', ['鳅'] = '秋', ['鲔'] = '有', ['鲍'] = '包',
+        ['鳢'] = '豊', ['蜻'] = '青', ['蜓'] = '廷', ['螳'] = '堂', ['螂'] = '郎', ['蜣'] = '羌',
+        ['螺'] = '累', ['蛤'] = '合', ['蛏'] = '圣', ['螯'] = '敖', ['蛾'] = '我', ['蚕'] = '天',
+        ['蛱'] = '夹', ['蟹'] = '解', ['虾'] = '下', ['鳃'] = '思'
+    };
     private static readonly IReadOnlyDictionary<string, string> Aliases = new Dictionary<string, string>
     {
         ["桂鱼"] = "鲑鱼", ["彩石磅皱"] = "彩石鳑鲏", ["庶目鱼"] = "遮目鱼", ["赵目鱼"] = "遮目鱼",
@@ -59,7 +68,7 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
         if (votes.Count > 5)
             votes.Dequeue();
         var winner = votes.GroupBy(value => value).OrderByDescending(group => group.Count()).First();
-        if (winner.Count() < 3 || winner.Key == lastVote)
+        if (winner.Key == lastVote || (winner.Count() < 3 && !catalog.ContainsKey(winner.Key)))
             return null;
         lastVote = winner.Key;
 
@@ -96,6 +105,14 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
             !normalizedCatalog.Any(entry => entry.Normalized.Length >= normalizedText.Length))
             return text;
 
+        var glyphText = NormalizeMissingGlyphs(normalizedText);
+        var glyphMatches = normalizedCatalog.Where(entry => NormalizeMissingGlyphs(entry.Normalized) == glyphText)
+            .Take(2).ToArray();
+        if (glyphMatches.Length == 1)
+            return glyphMatches[0].Name;
+        if (glyphMatches.Length > 1)
+            return text;
+
         var visual = normalizedCatalog.Where(entry => entry.Normalized.Length == normalizedText.Length &&
             entry.Normalized.Select((character, index) => character == normalizedText[index] ||
                 Confusions.TryGetValue(character, out var values) && values.Contains(normalizedText[index]))
@@ -122,6 +139,9 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
 
     private static string Normalize(string text) => string.Concat(text.Select(character =>
         OrthographicForms.TryGetValue(character, out var simplified) ? simplified : character));
+
+    private static string NormalizeMissingGlyphs(string text) => string.Concat(text.Select(character =>
+        MissingGlyphForms.TryGetValue(character, out var substitute) ? substitute : character));
 
     private static void Change(Dictionary<string, int> counts, string name, int increment)
     {

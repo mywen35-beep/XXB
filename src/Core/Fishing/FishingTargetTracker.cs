@@ -11,6 +11,10 @@ public sealed class FishingTargetTracker
     private const double RequiredLead = .15;
     private static readonly TimeSpan RequiredLeadDuration = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan MaximumObservationGap = TimeSpan.FromMilliseconds(400);
+    /// <summary>目标连续未匹配超过这个时长就不再要求空间连续性，允许按半径重新捕获。</summary>
+    private static readonly TimeSpan ReacquireAfter = TimeSpan.FromMilliseconds(250);
+    private const double ReacquireRadius = 300;
+    private const double ReacquireScoreRatio = .5;
     private const int MinimumChallengeObservations = 3;
 
     private FishCandidate? target;
@@ -39,7 +43,12 @@ public sealed class FishingTargetTracker
             return target.Value.Point;
         }
 
-        var matched = Associate(previous, candidates, now - targetSeen);
+        var elapsed = now - targetSeen;
+        var matched = Associate(previous, candidates, elapsed);
+        // 抛竿后的画面位移、鱼群代表点在成员间跳格都会让连续匹配失败。旧逻辑一旦失败就返回 null
+        // 并死守旧坐标，鱼明明还在也会被当成「消失」；这里超过 250ms 就按放宽的半径接回来。
+        if (matched is null && elapsed >= ReacquireAfter)
+            matched = Reacquire(previous, candidates);
         if (matched is { } current)
         {
             target = current with { IsSchoolRepresentative = targetIsSchool };
@@ -135,6 +144,27 @@ public sealed class FishingTargetTracker
                 return null;
         }
         return nearest;
+    }
+
+    /// <summary>
+    /// 重新捕获：旧目标已经跟丢一段时间的兜底。只按距离和分数门槛在放宽半径内挑最近候选，
+    /// 不再要求检测框重叠，避免一次跳变就把整轮抛竿判死。
+    /// </summary>
+    private static FishCandidate? Reacquire(FishCandidate previous, IReadOnlyList<FishCandidate> candidates)
+    {
+        FishCandidate? best = null;
+        var bestDistance = ReacquireRadius;
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Score < previous.Score * ReacquireScoreRatio)
+                continue;
+            var distance = Distance(previous, candidate);
+            if (distance > bestDistance)
+                continue;
+            best = candidate;
+            bestDistance = distance;
+        }
+        return best;
     }
 
     private static bool HasSpatialContinuity(FishCandidate previous, FishCandidate candidate)

@@ -134,6 +134,37 @@ internal static partial class Program
                 ReferenceEquals(statistics.Content, viewModel.RecognitionGroups),
                 "statistics keeps the recognition area, emphasizes metrics, and omits page status text");
 
+            CheckHorizontalFit("DesktopTwin");
+            var twinNavigation = FindVisual<Button>(window, button => Equals(button.CommandParameter, "DesktopTwin"))
+                ?? throw new InvalidOperationException("The desktop twin navigation button was not rendered.");
+            var navigationItems = ((StackPanel)twinNavigation.Parent).Children;
+            var twinNavigationIndex = navigationItems.IndexOf(twinNavigation);
+            Check(twinNavigationIndex >= 2 &&
+                navigationItems[twinNavigationIndex - 2] is TextBlock { Text: "工具" } &&
+                navigationItems[twinNavigationIndex - 1] is Button { CommandParameter: "FlowerHybridization" } &&
+                Selector.GetIsSelected(twinNavigation),
+                "the selected desktop twin entry appears in Tools after flower hybridization");
+            var twinHelpButton = FindVisual<Button>(window,
+                button => AutomationProperties.GetName(button) == "桌面分身使用说明");
+            Check(twinHelpButton is { IsVisible: true, Width: 24, Height: 24 } &&
+                ReferenceEquals(twinHelpButton.Command, viewModel.OpenDesktopTwinHelp),
+                "the desktop twin title exposes the help command");
+            var twinHelp = new DesktopTwinHelpDialog { Owner = window };
+            try
+            {
+                twinHelp.Show();
+                twinHelp.UpdateLayout();
+                var helpContent = (StackPanel)((ScrollViewer)twinHelp.Content).Content;
+                Check(twinHelp.Title == "桌面分身使用说明" &&
+                    helpContent.Children[^1] is TextBlock acknowledgment &&
+                    acknowledgment.Text.Contains("BetterGI"),
+                    "the desktop twin help dialog ends with the BetterGI acknowledgment");
+            }
+            finally
+            {
+                twinHelp.Close();
+            }
+
             CheckHorizontalFit("Settings");
             var settingsContent = FindVisual<ContentControl>(window,
                 control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)!;

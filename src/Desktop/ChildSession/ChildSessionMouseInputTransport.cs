@@ -51,8 +51,8 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
                     continue;
                 }
 
-                var target = new ForegroundGameTarget(sessionId);
-                var handshake = new byte[] { 1, target.IsActive(gamePath) ? (byte)1 : (byte)0 };
+                var target = new ForegroundGameTarget(sessionId, gamePath);
+                var handshake = new byte[] { 1, target.IsActive() ? (byte)1 : (byte)0 };
                 await pipe.WriteAsync(handshake, cancellationToken);
                 await pipe.FlushAsync(cancellationToken);
 
@@ -65,7 +65,11 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
                     var deltaY = BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(sizeof(int)));
                     var status = (byte)0;
                     var errorCode = 0;
-                    if (target.IsActive(gamePath))
+                    if (!target.IsActive())
+                    {
+                        status = 3;
+                    }
+                    else
                     {
                         errorCode = deltaX == 0 && deltaY == 0
                             ? 0
@@ -139,14 +143,20 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
         cancellation.Dispose();
     }
 
-    private sealed class ForegroundGameTarget(uint sessionId)
+    private sealed class ForegroundGameTarget(uint sessionId, string expectedPath)
     {
+        private const string PetitPlanetWindowTitle = "星布谷地";
+
         private readonly int ownProcessId = Environment.ProcessId;
+        private readonly StringBuilder? windowTitle =
+            string.Equals(Path.GetFileName(expectedPath), "PetitPlanet.exe", StringComparison.OrdinalIgnoreCase)
+                ? new StringBuilder(PetitPlanetWindowTitle.Length + 2)
+                : null;
         private uint cachedProcessId;
         private string? cachedImagePath;
         private long lastValidatedAt;
 
-        public bool IsActive(string expectedPath)
+        public bool IsActive()
         {
             var window = GetForegroundWindow();
             if (window == nint.Zero || GetWindowThreadProcessId(window, out var processId) == 0)
@@ -154,6 +164,12 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
 
             if (processId == 0 || processId == ownProcessId)
                 return false;
+
+            if (windowTitle is not null)
+            {
+                return GetWindowText(window, windowTitle, windowTitle.Capacity) == PetitPlanetWindowTitle.Length
+                       && string.Equals(windowTitle.ToString(), PetitPlanetWindowTitle, StringComparison.Ordinal);
+            }
 
             var now = Stopwatch.GetTimestamp();
             if (processId != cachedProcessId
@@ -189,6 +205,9 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(nint window, StringBuilder text, int maximumLength);
 }
 
 internal sealed class ChildSessionMouseInputClient : IDisposable
@@ -197,6 +216,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
     private static readonly TimeSpan StateInterval = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan PipeOperationTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DiagnosticReportInterval = TimeSpan.FromSeconds(5);
     private const int MaximumGamePathLength = 32768;
 
     private readonly uint sessionId;
@@ -210,6 +230,8 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
     private int started;
     private int disposed;
     private int lastReportedInputErrorCode = int.MinValue;
+    private long lastDiagnosticReportedAt;
+    private int suppressedDiagnosticCount;
 
     public ChildSessionMouseInputClient(uint sessionId, string gamePath)
     {
@@ -219,6 +241,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
 
     public event Action<bool>? HandlingChanged;
     public event Action<string>? FailureReported;
+    public event Action<string>? DiagnosticReported;
 
     public bool IsHandling => Volatile.Read(ref handling) != 0;
 
@@ -259,7 +282,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
                 await pipe.ConnectAsync(500, cancellationToken);
 
                 if (!await SendHandshakeAsync(pipe, cancellationToken))
-                    throw new InvalidDataException("子会话拒绝了鼠标输入目标程序。");
+                    throw new InvalidDataException("子会话未确认所选游戏为当前前台程序。");
 
                 using var monitor = new RawInputMouseMonitor(OnMouseMovement);
                 try
@@ -281,6 +304,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
                 if (cancellationToken.IsCancellationRequested)
                     break;
                 SetHandling(false);
+                ReportDiagnostic("分身鼠标输入通道等待超时，将尝试重连。");
             }
             catch (Exception error) when (
                 error is IOException
@@ -291,6 +315,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
                     or System.ComponentModel.Win32Exception)
             {
                 SetHandling(false);
+                ReportDiagnostic($"分身鼠标输入通道异常，将尝试重连：{error.GetBaseException().Message}");
             }
 
             try
@@ -322,12 +347,35 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
 
         var response = new byte[2];
         await pipe.ReadExactlyAsync(response, cancellationToken);
+        if (response[0] == 1 && response[1] == 0)
+        {
+            ReportDiagnostic("分身当前前台窗口不是所选游戏，鼠标输入通道未启用。");
+            return false;
+        }
         if (response[0] != 1 || response[1] > 1)
             return false;
 
         Interlocked.Exchange(ref lastReportedInputErrorCode, int.MinValue);
+        Interlocked.Exchange(ref lastDiagnosticReportedAt, 0);
+        Interlocked.Exchange(ref suppressedDiagnosticCount, 0);
         SetHandling(response[1] == 1);
         return true;
+    }
+
+    private void ReportDiagnostic(string message)
+    {
+        var now = Stopwatch.GetTimestamp();
+        var previous = Interlocked.Read(ref lastDiagnosticReportedAt);
+        if (previous != 0 && Stopwatch.GetElapsedTime(previous, now) < DiagnosticReportInterval)
+        {
+            Interlocked.Increment(ref suppressedDiagnosticCount);
+            return;
+        }
+
+        var suppressed = Interlocked.Exchange(ref suppressedDiagnosticCount, 0);
+        Interlocked.Exchange(ref lastDiagnosticReportedAt, now);
+        var detail = suppressed > 0 ? $"（期间另有 {suppressed} 次重试信息已合并）" : string.Empty;
+        DiagnosticReported?.Invoke($"{message}{detail}");
     }
 
     private async Task<bool> ForwardMovementAsync(
@@ -363,7 +411,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
             await pipe.WriteAsync(packet, timeout.Token);
             await pipe.FlushAsync(timeout.Token);
             await pipe.ReadExactlyAsync(response, timeout.Token);
-            if (response[0] > 2)
+            if (response[0] > 3)
                 throw new InvalidDataException("子会话返回了无效的鼠标输入状态。");
             if (response[0] == 2)
             {
@@ -372,6 +420,8 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
                 ReportInputFailure(errorCode);
                 return false;
             }
+            if (response[0] == 3)
+                ReportDiagnostic("分身游戏不再是前台程序，已暂停转发鼠标移动。");
 
             SetHandling(response[0] == 1);
         }

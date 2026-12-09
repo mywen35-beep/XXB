@@ -22,7 +22,6 @@ public partial class App : Application
     private Mutex? childSessionMutex;
     private bool closingSession;
     private bool sessionClosed;
-    private bool exitRequested;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -107,7 +106,6 @@ public partial class App : Application
         {
             MainWindow.Closing += OnMainWindowClosing;
             MainWindow.StateChanged += OnMainWindowStateChanged;
-            SessionEnding += OnSessionEnding;
             if (!isChildSession)
                 trayIcon = new TrayIconService(MainWindow, RestoreMainWindow, ExitFromTray);
             viewModel.InitializeUpdates(enabled: !isChildSession);
@@ -129,13 +127,6 @@ public partial class App : Application
             return;
 
         var viewModel = window.DataContext as WorkbenchViewModel;
-        if (!exitRequested && viewModel?.IsUpdateRestartPending != true && trayIcon?.IsAvailable == true)
-        {
-            e.Cancel = true;
-            window.Hide();
-            return;
-        }
-
         e.Cancel = true;
         if (closingSession)
             return;
@@ -163,11 +154,6 @@ public partial class App : Application
         }
     }
 
-    private void OnSessionEnding(object? sender, SessionEndingCancelEventArgs e)
-    {
-        exitRequested = true;
-    }
-
     private void RestoreMainWindow()
     {
         if (MainWindow is not { } window)
@@ -180,11 +166,7 @@ public partial class App : Application
         window.Activate();
     }
 
-    private void ExitFromTray()
-    {
-        exitRequested = true;
-        MainWindow?.Close();
-    }
+    private void ExitFromTray() => MainWindow?.Close();
 
     protected override void OnExit(ExitEventArgs e)
     {

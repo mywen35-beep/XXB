@@ -184,14 +184,29 @@ public sealed class FishingInput
 
     public void PressSprint()
     {
-        if (!sprintDown)
-            sprintDown = SendKey(LeftShiftScanCode, up: false);
+        // 以物理状态为准：已经按着（自己注入的，或用户自己按的）就不重复注入。
+        // 只看 sprintDown 标志会漏掉"被外部抬起"的情况——标志还是 true，却永远补不回来。
+        if (IsLeftShiftHeld())
+            return;
+        sprintDown = SendKey(LeftShiftScanCode, up: false);
     }
 
     public void ReleaseSprint()
     {
         if (sprintDown && SendKey(LeftShiftScanCode, up: true))
             sprintDown = false;
+    }
+
+    /// <summary>
+    /// 强制松开左 Shift：不管是谁按下的（含用户自己按住），都补一次 keyup。
+    /// 绕码头要求全程不奔跑，所以这里不看 sprintDown 标志。
+    /// </summary>
+    public void ForceReleaseSprint()
+    {
+        if (!IsLeftShiftHeld() && !sprintDown)
+            return;
+        SendKey(LeftShiftScanCode, up: true);
+        sprintDown = false;
     }
 
     public bool PressStamina(CapturedFrame frame, bool safeMode)
@@ -235,7 +250,7 @@ public sealed class FishingInput
             : Marshal.GetLastWin32Error();
     }
 
-    private static bool SendKey(ushort scan, bool up) => Send(new NativeInput
+    internal static bool SendKey(ushort scan, bool up) => Send(new NativeInput
     {
         Type = 1,
         Payload = new InputUnion { Keyboard = new KeyboardInput { Scan = scan, Flags = up ? 10u : 8u } }
