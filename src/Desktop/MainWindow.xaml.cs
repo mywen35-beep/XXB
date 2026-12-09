@@ -13,6 +13,7 @@ public partial class MainWindow : WorkbenchWindow
     private string? previousPage;
     private PreviewWindow? previewWindow;
     private FlowerHybridizationBoard? flowerHybridizationBoard;
+    private ChildSessionWindow? childSessionWindow;
 
     public MainWindow()
     {
@@ -32,12 +33,20 @@ public partial class MainWindow : WorkbenchWindow
         {
             oldViewModel.PropertyChanged -= OnViewModelChanged;
             oldViewModel.PreviewRegionRequested -= OnPreviewRegionRequested;
+            oldViewModel.ChildSessionConnectRequested -= OnChildSessionConnectRequested;
+            oldViewModel.ChildSessionWindowShowRequested -= OnChildSessionWindowShowRequested;
+            oldViewModel.ChildSessionStopRequested -= OnChildSessionStopRequested;
+            oldViewModel.ChildXxbLaunchRequested -= OnChildXxbLaunchRequested;
         }
         if (e.NewValue is WorkbenchViewModel viewModel)
         {
             previousPage = viewModel.Page;
             viewModel.PropertyChanged += OnViewModelChanged;
             viewModel.PreviewRegionRequested += OnPreviewRegionRequested;
+            viewModel.ChildSessionConnectRequested += OnChildSessionConnectRequested;
+            viewModel.ChildSessionWindowShowRequested += OnChildSessionWindowShowRequested;
+            viewModel.ChildSessionStopRequested += OnChildSessionStopRequested;
+            viewModel.ChildXxbLaunchRequested += OnChildXxbLaunchRequested;
             UpdatePageContent(viewModel);
             UpdatePreviewWindow(viewModel);
             RestoreModuleHotkeys(viewModel);
@@ -51,6 +60,80 @@ public partial class MainWindow : WorkbenchWindow
             viewModel.Session.SetPreview(true);
             previewWindow?.OpenRegionPicker(kind);
         }
+    }
+
+    private void OnChildSessionConnectRequested(object? sender, EventArgs e)
+    {
+        if (DataContext is not WorkbenchViewModel viewModel)
+            return;
+
+        viewModel.AddChildSessionLog("正在打开桌面分身窗口并连接。");
+        var window = childSessionWindow;
+        if (window is null)
+        {
+            window = new ChildSessionWindow(viewModel.DataDirectory);
+            childSessionWindow = window;
+            window.ActivityReported += viewModel.AddChildSessionLog;
+            window.SessionStateChanged += viewModel.SetChildSessionState;
+            window.Closed += (_, _) => childSessionWindow = null;
+        }
+
+        ShowChildSessionWindow();
+        window.Connect();
+    }
+
+    private void OnChildSessionWindowShowRequested(object? sender, EventArgs e)
+    {
+        if (DataContext is not WorkbenchViewModel viewModel)
+            return;
+        if (childSessionWindow is null)
+        {
+            viewModel.AddChildSessionLog("当前没有可显示的桌面分身窗口。");
+            return;
+        }
+
+        ShowChildSessionWindow();
+        viewModel.AddChildSessionLog("已显示桌面分身窗口。");
+    }
+
+    private void ShowChildSessionWindow()
+    {
+        if (childSessionWindow is null)
+            return;
+
+        if (!childSessionWindow.IsVisible)
+            childSessionWindow.Show();
+        if (childSessionWindow.WindowState == WindowState.Minimized)
+            childSessionWindow.WindowState = WindowState.Normal;
+        childSessionWindow.Activate();
+    }
+
+    private void OnChildSessionStopRequested(object? sender, EventArgs e)
+    {
+        if (DataContext is not WorkbenchViewModel viewModel)
+            return;
+        if (childSessionWindow is null)
+        {
+            viewModel.AddChildSessionLog("当前没有可停止的分身会话。");
+            viewModel.SetChildSessionState("尚未连接", canConnect: true, canStop: false, sessionId: null);
+            return;
+        }
+
+        childSessionWindow.StopFromToolPage();
+    }
+
+    private async void OnChildXxbLaunchRequested(object? sender, EventArgs e)
+    {
+        if (sender is not WorkbenchViewModel viewModel)
+            return;
+        if (childSessionWindow is null)
+        {
+            viewModel.CompleteChildXxbLaunch("桌面分身未连接，无法启动 XXB。");
+            return;
+        }
+
+        var error = await childSessionWindow.LaunchXxbFromControlPageAsync();
+        viewModel.CompleteChildXxbLaunch(error);
     }
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
@@ -110,6 +193,7 @@ public partial class MainWindow : WorkbenchWindow
         if (!e.Cancel)
         {
             ReleaseModuleHotkeys();
+            childSessionWindow?.Shutdown();
             previewWindow?.Close();
         }
     }

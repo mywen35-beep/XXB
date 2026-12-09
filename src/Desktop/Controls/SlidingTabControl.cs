@@ -9,6 +9,10 @@ namespace XXB.Desktop.Controls;
 public sealed class SlidingTabControl : TabControl
 {
     private const int EnterMilliseconds = 230;
+    public static readonly DependencyProperty SkipContentTransitionProperty =
+        DependencyProperty.RegisterAttached("SkipContentTransition", typeof(bool), typeof(SlidingTabControl),
+            new PropertyMetadata(false));
+
     private Grid? rail;
     private Border? indicator;
     private Grid? viewport;
@@ -20,6 +24,12 @@ public sealed class SlidingTabControl : TabControl
     private int presentedIndex = -1;
     private int outgoingIndex = -1;
     private int transition;
+
+    public static bool GetSkipContentTransition(DependencyObject element) =>
+        (bool)element.GetValue(SkipContentTransitionProperty);
+
+    public static void SetSkipContentTransition(DependencyObject element, bool value) =>
+        element.SetValue(SkipContentTransitionProperty, value);
 
     public SlidingTabControl()
     {
@@ -53,6 +63,7 @@ public sealed class SlidingTabControl : TabControl
         presentedIndex = nextIndex;
         var canAnimate = IsLoaded && IsVisible && SystemParameters.ClientAreaAnimation
             && previousIndex >= 0 && nextIndex >= 0 && previousIndex != nextIndex
+            && !SkipsContentTransition(previousIndex) && !SkipsContentTransition(nextIndex)
             && viewport is not null && incoming is not null && outgoing is not null;
         var snapshot = canAnimate ? CaptureContent() : null;
         var direction = nextIndex > previousIndex ? 1 : -1;
@@ -88,6 +99,10 @@ public sealed class SlidingTabControl : TabControl
                 ResetContent();
         });
     }
+
+    private bool SkipsContentTransition(int index) =>
+        index >= 0 && index < Items.Count && Items[index] is DependencyObject item &&
+        GetSkipContentTransition(item);
 
     private RenderTargetBitmap? CaptureContent()
     {

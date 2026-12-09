@@ -224,6 +224,17 @@ public sealed class FishingInput
     private static bool SendMouse(uint flags, int x = 0, int y = 0) =>
         Send(new NativeInput { Payload = new InputUnion { Mouse = new MouseInput { X = x, Y = y, Flags = flags } } });
 
+    public static int MoveRelativeMouse(int deltaX, int deltaY)
+    {
+        var input = new NativeInput
+        {
+            Payload = new InputUnion { Mouse = new MouseInput { X = deltaX, Y = deltaY, Flags = 1 } }
+        };
+        return SendInput(1, [input], Marshal.SizeOf<NativeInput>()) == 1
+            ? 0
+            : Marshal.GetLastWin32Error();
+    }
+
     private static bool SendKey(ushort scan, bool up) => Send(new NativeInput
     {
         Type = 1,
@@ -256,7 +267,8 @@ public sealed class FishingInput
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
 
-    [DllImport("user32.dll")] private static extern uint SendInput(uint count, NativeInput[] input, int size);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint count, NativeInput[] input, int size);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref NativePoint point);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);

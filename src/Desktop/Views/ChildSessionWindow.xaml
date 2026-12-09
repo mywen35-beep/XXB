@@ -1,0 +1,18 @@
+<controls:WorkbenchWindow x:Class="XXB.Desktop.Views.ChildSessionWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+        xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
+        Title="桌面分身画面" Icon="../Assets/XXB.ico"
+        Width="1280" Height="759" MinWidth="600" MinHeight="380"
+        CaptionHeight="38"
+        ResizeContentAspectRatio="1.7777777777777777"
+        WindowStartupLocation="CenterScreen" ShowMaximizeButton="True"
+        KeepWindowOnScreenWhileMoving="True"
+        Style="{StaticResource RdpWorkbenchWindowStyle}">
+    <Grid x:Name="RemoteDesktopViewport" Background="#101114"
+          SizeChanged="OnRemoteDesktopViewportSizeChanged">
+        <wfi:WindowsFormsHost x:Name="RemoteDesktopSurface"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+    </Grid>
+</controls:WorkbenchWindow>

@@ -2,12 +2,15 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using XXB.Core.Fishing;
 using XXB.Desktop;
+using XXB.Desktop.ChildSession;
 using XXB.Desktop.Session;
 using XXB.Desktop.Themes;
 using XXB.Desktop.Views;
@@ -19,6 +22,15 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     private const string GitHubRepositoryUrl = "https://github.com/mywen35-beep/XXB";
     private readonly IWorkbenchSession session;
     private readonly UiCommand stopAll;
+    private readonly bool isChildSession;
+    private readonly ChildSessionDataStore? childSessionData;
+    private readonly ObservableCollection<string> childSessionLogs = [];
+    private string childSessionGamePath = "";
+    private string childSessionStatus = "尚未连接";
+    private bool canConnectChildSession;
+    private bool canStopChildSession;
+    private uint? childSessionWindowSessionId;
+    private int desktopTwinTab;
     private string page = "Run";
     private int debugTab;
     private ModuleRow? selectedModule;
@@ -34,9 +46,13 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     private long lastLogSequence;
     private int logViewActive;
 
-    public WorkbenchViewModel(IWorkbenchSession session)
+    public WorkbenchViewModel(IWorkbenchSession session, bool isChildSession = false)
     {
         this.session = session;
+        this.isChildSession = isChildSession;
+        childSessionData = isChildSession ? null : new ChildSessionDataStore(session.DataDirectory);
+        childSessionGamePath = childSessionData?.SelectedExecutablePath ?? "";
+        canConnectChildSession = File.Exists(childSessionGamePath);
         Logs = new ReadOnlyObservableCollection<LogRow>(logRows);
         Navigate = new UiCommand(value =>
         {
@@ -70,6 +86,14 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         TogglePreview = new UiCommand(_ => session.SetPreview(!session.PreviewVisible));
         OpenFishingTutorial = new UiCommand(_ => ShowFishingTutorial());
         OpenGitHubRepository = new UiCommand(_ => OpenGitHubRepositoryPage());
+        SelectChildSessionGame = new UiCommand(SelectChildSessionGamePath, () => !this.isChildSession);
+        ConnectChildSession = new UiCommand(_ => ChildSessionConnectRequested?.Invoke(this, EventArgs.Empty),
+            () => CanConnectChildSession);
+        ShowChildSessionWindow = new UiCommand(
+            _ => ChildSessionWindowShowRequested?.Invoke(this, EventArgs.Empty),
+            () => CanShowChildSessionWindow);
+        StopChildSession = new UiCommand(_ => ChildSessionStopRequested?.Invoke(this, EventArgs.Empty),
+            () => !this.isChildSession && canStopChildSession);
         CheckRuntimeEnvironment = new UiCommand(owner =>
         {
             var dialog = new RuntimeEnvironmentDialog { Owner = owner as Window ?? Application.Current?.MainWindow };
@@ -188,6 +212,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         InitializeFishingLayout();
         session.Changed += (_, _) => Refresh();
         session.LogAdded += OnLogAdded;
+        InitializeChildControl();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -196,11 +221,83 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public UiCommand OpenLogDirectory { get; }
     public UiCommand OpenFishingTutorial { get; }
     public UiCommand OpenGitHubRepository { get; }
+    public UiCommand SelectChildSessionGame { get; }
+    public UiCommand ConnectChildSession { get; }
+    public UiCommand ShowChildSessionWindow { get; }
+    public UiCommand StopChildSession { get; }
     public UiCommand CheckRuntimeEnvironment { get; }
     public ICommand StopAll => stopAll;
     public ICommand TogglePreview { get; }
     public ICommand PickPreviewRegion { get; }
     internal event Action<RecognitionRegion>? PreviewRegionRequested;
+    internal event EventHandler? ChildSessionConnectRequested;
+    internal event EventHandler? ChildSessionWindowShowRequested;
+    internal event EventHandler? ChildSessionStopRequested;
+    public IReadOnlyList<string> ChildSessionLogs => childSessionLogs;
+    public string ChildSessionGamePath => childSessionGamePath;
+    public string ChildSessionStatus => childSessionStatus;
+    public bool CanConnectChildSession =>
+        !isChildSession && childSessionWindowSessionId is null &&
+        File.Exists(childSessionGamePath) && canConnectChildSession;
+    public bool CanShowChildSessionWindow => !isChildSession && childSessionWindowSessionId is not null;
+
+    internal void AddChildSessionLog(string message)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            dispatcher.BeginInvoke(new Action(() => AddChildSessionLog(message)));
+            return;
+        }
+
+        childSessionLogs.Insert(0, $"{DateTime.Now:HH:mm:ss} {message}");
+        if (childSessionLogs.Count > 200)
+            childSessionLogs.RemoveAt(childSessionLogs.Count - 1);
+    }
+
+    internal void SetChildSessionState(string status, bool canConnect, bool canStop, uint? sessionId)
+    {
+        childSessionStatus = status;
+        canConnectChildSession = canConnect;
+        canStopChildSession = canStop;
+        childSessionWindowSessionId = sessionId;
+        SetChildControlSession(sessionId);
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionStatus)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanConnectChildSession)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanShowChildSessionWindow)));
+        ConnectChildSession.Requery();
+        ShowChildSessionWindow.Requery();
+        StopChildSession.Requery();
+    }
+
+    private void SelectChildSessionGamePath(object? parameter)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择要在桌面分身中启动的游戏",
+            Filter = "应用程序 (*.exe)|*.exe",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(parameter as Window ?? Application.Current?.MainWindow) != true)
+            return;
+
+        try
+        {
+            childSessionData!.SaveSelectedExecutablePath(dialog.FileName);
+            childSessionGamePath = Path.GetFullPath(dialog.FileName);
+            canConnectChildSession = true;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionGamePath)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanConnectChildSession)));
+            ConnectChildSession.Requery();
+            AddChildSessionLog($"游戏路径已设置：{childSessionGamePath}");
+        }
+        catch (Exception error)
+        {
+            AddChildSessionLog($"保存游戏路径失败：{error.GetBaseException().Message}");
+        }
+    }
+
     public UiCommand ToggleCalibration { get; }
     public UiCommand ApplyCalibration { get; }
     public bool SupportsCalibration => session.SupportsCalibration;
@@ -364,6 +461,17 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool RefillStamina { get => session.FishingOptions.Stamina; set => session.SetFishingOptions(session.FishingOptions with { Stamina = value }); }
     public IReadOnlyList<string> FishingTemplates => session.FishingTemplates;
     public string PreviewLabel => PreviewVisible ? "关闭预览" : "打开预览";
+    public int DesktopTwinTab
+    {
+        get => desktopTwinTab;
+        set
+        {
+            if (desktopTwinTab == value)
+                return;
+            desktopTwinTab = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DesktopTwinTab)));
+        }
+    }
     public int DebugTab
     {
         get => debugTab;
@@ -532,6 +640,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         foreach (var row in Modules)
             row.Refresh();
+        RefreshChildModuleControls();
         stopAll.Requery();
         RefreshTargets.Requery();
         NotifyTemplateProperties();
@@ -642,6 +751,7 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+    public ModuleId Id => id;
     public string Name { get; }
     public string Glyph { get; }
     public bool IsRunning => session.GetModule(id).IsRunning;

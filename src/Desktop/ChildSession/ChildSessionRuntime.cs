@@ -1,0 +1,156 @@
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security;
+using Microsoft.Win32;
+
+namespace XXB.Desktop.ChildSession;
+
+internal static class ChildSessionRuntime
+{
+    private const string RemoteDesktopPolicyPath =
+        @"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
+    private const string TerminalServerPath = @"SYSTEM\CurrentControlSet\Control\Terminal Server";
+    private const string KeyboardClassPath =
+        @"SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}";
+
+    public static void EnsureRemoteDesktopConnectionsEnabled()
+    {
+        if (IsRemoteDesktopDenied(RemoteDesktopPolicyPath) || IsRemoteDesktopDenied(TerminalServerPath))
+            throw new InvalidOperationException(
+                "Windows 当前禁止远程桌面连接，桌面分身无法建立本机 RDP 子会话。请先在 Windows“设置 > 系统 > 远程桌面”中启用远程桌面，再重试。");
+    }
+
+    public static void EnsureEnabled()
+    {
+        if (!WTSIsChildSessionsEnabled(out var enabled))
+            throw LastError("无法检查 Windows 子会话状态");
+        if (enabled)
+            return;
+        if (!WTSEnableChildSessions(true))
+            throw LastError("无法启用 Windows 子会话");
+        if (!WTSIsChildSessionsEnabled(out enabled) || !enabled)
+            throw LastError("Windows 未能启用子会话");
+    }
+
+    public static uint? GetChildSessionId()
+        => GetChildSessionId(out _);
+
+    internal static uint? NormalizeChildSessionId(uint sessionId)
+        => sessionId is 0 or uint.MaxValue ? null : sessionId;
+
+    internal static bool IsSessionUnavailableError(int errorCode)
+        => errorCode is ErrorFileNotFound or ErrorSessionNotFound;
+
+    public static uint? GetChildSessionId(out int? errorCode)
+    {
+        errorCode = null;
+        try
+        {
+            if (!WTSGetChildSessionId(out var sessionId))
+            {
+                var lastError = Marshal.GetLastWin32Error();
+                if (lastError != 0)
+                    errorCode = lastError;
+                return null;
+            }
+
+            if (NormalizeChildSessionId(sessionId) is not { } childSessionId)
+                return null;
+
+            if (WTSQuerySessionInformation(nint.Zero, childSessionId, WtsConnectState,
+                    out var sessionInfo, out _))
+            {
+                if (sessionInfo != nint.Zero)
+                    WTSFreeMemory(sessionInfo);
+                return childSessionId;
+            }
+
+            var queryError = Marshal.GetLastWin32Error();
+            if (IsSessionUnavailableError(queryError))
+                return null;
+
+            errorCode = queryError;
+            return childSessionId;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+        catch (DllNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    public static void Logoff(uint sessionId)
+    {
+        if (!WTSLogoffSession(nint.Zero, sessionId, false))
+            throw LastError($"无法注销子会话 {sessionId}");
+    }
+
+    public static IReadOnlyList<string> GetKeyboardClassFilters()
+    {
+        try
+        {
+            using var localMachine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var settings = localMachine.OpenSubKey(KeyboardClassPath);
+            return settings?.GetValue("UpperFilters") as string[] ?? [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return [];
+        }
+    }
+
+    private static Win32Exception LastError(string message)
+    {
+        var errorCode = Marshal.GetLastWin32Error();
+        var systemMessage = new Win32Exception(errorCode).Message;
+        return new Win32Exception(errorCode,
+            $"{message} (Win32={errorCode}, 0x{errorCode:X8}: {systemMessage})");
+    }
+
+    private static bool IsRemoteDesktopDenied(string registryPath)
+    {
+        try
+        {
+            using var localMachine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var settings = localMachine.OpenSubKey(registryPath);
+            return settings?.GetValue("fDenyTSConnections") is int value && value != 0;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private const int WtsConnectState = 8;
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorSessionNotFound = 7022;
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSIsChildSessionsEnabled([MarshalAs(UnmanagedType.Bool)] out bool enabled);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSEnableChildSessions([MarshalAs(UnmanagedType.Bool)] bool enable);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSGetChildSessionId(out uint sessionId);
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQuerySessionInformation(nint server, uint sessionId, int infoClass,
+        out nint buffer, out uint bytesReturned);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(nint memory);
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSLogoffSession(nint server, uint sessionId,
+        [MarshalAs(UnmanagedType.Bool)] bool wait);
+}

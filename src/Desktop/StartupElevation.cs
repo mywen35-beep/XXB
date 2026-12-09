@@ -12,10 +12,10 @@ internal static class StartupElevation
     private const int ErrorCancelled = 1223;
     private static readonly Lazy<bool> AdministratorStatus = new(IsCurrentProcessAdministrator);
 
-    public static bool TryEnsure(IReadOnlyList<string> args, out bool relaunchStarted)
+    public static bool TryEnsure(IReadOnlyList<string> args, PortableStore store, out bool relaunchStarted)
     {
         relaunchStarted = false;
-        if (args.Contains("--ui-preview") || IsAdministrator() || !IsEnabled(args.Contains("--development")))
+        if (args.Contains("--ui-preview") || IsAdministrator() || !IsEnabled(store))
             return true;
 
         try
@@ -73,11 +73,11 @@ internal static class StartupElevation
             throw new InvalidOperationException("无法启动管理员进程。");
     }
 
-    private static bool IsEnabled(bool development)
+    private static bool IsEnabled(PortableStore store)
     {
         try
         {
-            var settings = PortableStore.ForApplication(development).Read<JsonElement>("config/settings.json");
+            var settings = store.Read<JsonElement>("config/settings.json");
             if (settings.ValueKind != JsonValueKind.Object)
                 return false;
 

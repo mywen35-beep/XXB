@@ -1,0 +1,451 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Text.Json;
+using System.Windows.Threading;
+using XXB.Desktop.ChildSession;
+using XXB.Desktop.Session;
+
+namespace XXB.Desktop.ViewModels;
+
+internal sealed partial class WorkbenchViewModel
+{
+    private readonly ObservableCollection<ChildModuleControl> childControlModules = [];
+    private readonly ObservableCollection<string> childControlLogs = [];
+    private readonly ChildSessionControlClient childControlClient = new();
+    private IReadOnlyList<string> childFishingTemplates = [];
+    private ChildControlRecognitionGroup[] childRecognitionGroups = [];
+    private DispatcherTimer? childControlTimer;
+    private uint? childControlSessionId;
+    private long childControlLastLogSequence;
+    private string childControlStatus = "尚未连接到分身会话";
+    private string childRecognitionRuntime = "尚未运行";
+    private string? childSelectedFishingTemplate;
+    private string? pendingChildFishingTemplate;
+    private bool childCanSelectFishingTemplate;
+    private bool childTemplateRequestInProgress;
+    private bool childControlXxbRunning;
+    private bool childControlRequestInProgress;
+    private bool childXxbLaunchInProgress;
+    private int childRecognitionTotalCount;
+
+    private void InitializeChildControl()
+    {
+        childControlModules.Add(new ChildModuleControl(this, ModuleId.Fishing, "钓鱼"));
+        childControlModules.Add(new ChildModuleControl(this, ModuleId.Recognition, "分身获取统计"));
+        ToggleChildModule = new UiCommand(parameter =>
+        {
+            if (parameter is ChildModuleControl module)
+                _ = ToggleChildModuleAsync(module);
+        });
+        LaunchChildXxb = new UiCommand(_ => RequestChildXxbLaunch(),
+            () => childControlSessionId is not null && !childControlXxbRunning && !childXxbLaunchInProgress);
+        childControlTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        childControlTimer.Tick += (_, _) => _ = PollChildControlAsync();
+    }
+
+    public ObservableCollection<ChildModuleControl> ChildControlModules => childControlModules;
+    public ObservableCollection<string> ChildControlLogs => childControlLogs;
+    public UiCommand ToggleChildModule { get; private set; } = null!;
+    public UiCommand LaunchChildXxb { get; private set; } = null!;
+    public string ChildControlStatus => childControlStatus;
+    public bool ChildControlXxbRunning => childControlXxbRunning;
+    public bool ChildControlHasSession => childControlSessionId is not null;
+    public bool IsChildSession => isChildSession;
+    public IReadOnlyList<string> ChildFishingTemplates => childFishingTemplates;
+    public string? ChildSelectedFishingTemplate
+    {
+        get => childSelectedFishingTemplate;
+        set
+        {
+            if (value is null || value == childSelectedFishingTemplate)
+                return;
+            if (!CanSelectChildFishingTemplate || !childFishingTemplates.Contains(value))
+            {
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
+                return;
+            }
+
+            childSelectedFishingTemplate = value;
+            pendingChildFishingTemplate = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
+            SendPendingChildFishingTemplate();
+        }
+    }
+    public bool CanSelectChildFishingTemplate =>
+        !isChildSession && childControlXxbRunning && childCanSelectFishingTemplate &&
+        !childTemplateRequestInProgress;
+    public string ChildRecognitionRuntime => childRecognitionRuntime;
+    public int ChildRecognitionTotalCount => childRecognitionTotalCount;
+    public IReadOnlyList<ChildControlRecognitionGroup> ChildRecognitionGroups => childRecognitionGroups;
+    internal event EventHandler? ChildXxbLaunchRequested;
+
+    internal void SetChildControlSession(uint? sessionId)
+    {
+        if (childControlSessionId == sessionId)
+            return;
+
+        childControlSessionId = sessionId;
+        childControlXxbRunning = false;
+        pendingChildFishingTemplate = null;
+        childControlLastLogSequence = 0;
+        childControlLogs.Clear();
+        childFishingTemplates = [];
+        childSelectedFishingTemplate = null;
+        childCanSelectFishingTemplate = false;
+        childRecognitionRuntime = "尚未运行";
+        childRecognitionTotalCount = 0;
+        childRecognitionGroups = [];
+        NotifyChildSnapshot();
+        if (sessionId is { } activeSessionId)
+        {
+            childControlStatus = $"正在检查分身会话 {activeSessionId} 中的 XXB";
+            childControlTimer?.Start();
+            _ = PollChildControlAsync();
+        }
+        else
+        {
+            childControlStatus = "尚未连接到分身会话";
+            childControlTimer?.Stop();
+            foreach (var module in childControlModules)
+                module.UpdateRemoteState(false, "未连接");
+        }
+
+        NotifyChildControlState();
+    }
+
+    internal void CompleteChildXxbLaunch(string? error)
+    {
+        childXxbLaunchInProgress = false;
+        if (error is null)
+        {
+            childControlStatus = "已发送启动请求，正在等待分身 XXB 响应";
+            AddChildControlLog("已发送分身 XXB 启动请求。");
+        }
+        else
+        {
+            childControlStatus = error;
+            AddChildControlLog(error);
+        }
+        NotifyChildControlState();
+        LaunchChildXxb.Requery();
+        _ = PollChildControlAsync();
+    }
+
+    internal bool CanToggleChildModule(ChildModuleControl module) =>
+        !isChildSession && childControlSessionId is not null && childControlXxbRunning &&
+        !childControlRequestInProgress && module.IsAvailable;
+
+    private async Task ToggleChildModuleAsync(ChildModuleControl module)
+    {
+        if (!CanToggleChildModule(module))
+            return;
+        await SendModuleStateAsync(module, !module.IsRunning);
+    }
+
+    private async Task SendModuleStateAsync(ChildModuleControl module, bool isRunning)
+    {
+        if (!CanToggleChildModule(module))
+        {
+            AddChildControlLog($"分身中的 XXB 当前不可控制，未发送{module.Name}操作。");
+            return;
+        }
+
+        var sessionId = childControlSessionId;
+        if (sessionId is null)
+            return;
+
+        childControlRequestInProgress = true;
+        RefreshChildModuleControls();
+        try
+        {
+            var response = await childControlClient.SendAsync(sessionId.Value,
+                new ChildControlRequest("set-module", module.Id.ToString(), isRunning));
+            ApplyChildControlResponse(sessionId.Value, response);
+        }
+        catch (ChildControlRequestRejectedException error)
+        {
+            ApplyChildControlResponse(sessionId.Value, error.Response);
+            AddChildControlLog($"分身控制请求被拒绝：{error.Message}");
+        }
+        catch (Exception error) when (IsChildControlTransportError(error))
+        {
+            MarkChildXxbUnavailable(sessionId.Value);
+            AddChildControlLog($"分身控制请求失败：{error.GetBaseException().Message}");
+        }
+        finally
+        {
+            childControlRequestInProgress = false;
+            NotifyChildControlState();
+            SendPendingChildFishingTemplate();
+        }
+    }
+
+    private void SendPendingChildFishingTemplate()
+    {
+        if (pendingChildFishingTemplate is not { } templateName || childControlRequestInProgress)
+            return;
+
+        if (!CanSelectChildFishingTemplate || !childFishingTemplates.Contains(templateName))
+        {
+            pendingChildFishingTemplate = null;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
+            AddChildControlLog("分身当前无法切换钓鱼模板。");
+            return;
+        }
+
+        pendingChildFishingTemplate = null;
+        _ = SetChildFishingTemplateAsync(templateName);
+    }
+
+    private async Task SetChildFishingTemplateAsync(string templateName)
+    {
+        if (childControlRequestInProgress || !CanSelectChildFishingTemplate ||
+            childControlSessionId is not { } sessionId)
+            return;
+
+        childControlRequestInProgress = true;
+        childTemplateRequestInProgress = true;
+        NotifyChildControlState();
+        try
+        {
+            var response = await childControlClient.SendAsync(sessionId,
+                new ChildControlRequest("set-fishing-template", TemplateName: templateName));
+            ApplyChildControlResponse(sessionId, response);
+        }
+        catch (ChildControlRequestRejectedException error)
+        {
+            ApplyChildControlResponse(sessionId, error.Response);
+            AddChildControlLog($"无法切换分身钓鱼模板：{error.Message}");
+        }
+        catch (Exception error) when (IsChildControlTransportError(error))
+        {
+            MarkChildXxbUnavailable(sessionId);
+            AddChildControlLog($"分身模板切换失败：{error.GetBaseException().Message}");
+        }
+        finally
+        {
+            childTemplateRequestInProgress = false;
+            childControlRequestInProgress = false;
+            NotifyChildControlState();
+            SendPendingChildFishingTemplate();
+        }
+    }
+
+    private async Task PollChildControlAsync()
+    {
+        if (childControlRequestInProgress || childControlSessionId is not { } sessionId || isChildSession)
+            return;
+
+        childControlRequestInProgress = true;
+        try
+        {
+            var response = await childControlClient.SendAsync(sessionId, new ChildControlRequest("snapshot"));
+            ApplyChildControlResponse(sessionId, response);
+        }
+        catch (Exception error) when (IsChildControlTransportError(error))
+        {
+            MarkChildXxbUnavailable(sessionId);
+        }
+        finally
+        {
+            childControlRequestInProgress = false;
+            NotifyChildControlState();
+            SendPendingChildFishingTemplate();
+        }
+    }
+
+    private void ApplyChildControlResponse(uint sessionId, ChildControlResponse response)
+    {
+        if (childControlSessionId != sessionId)
+            return;
+
+        childControlXxbRunning = true;
+        childControlStatus = $"已连接到分身会话 {sessionId} 中的 XXB";
+        foreach (var remoteModule in response.Modules)
+        {
+            if (Enum.TryParse<ModuleId>(remoteModule.Id, out var moduleId))
+                childControlModules.FirstOrDefault(module => module.Id == moduleId)?
+                    .UpdateRemoteState(remoteModule.IsRunning, remoteModule.Phase);
+        }
+
+        if (!childFishingTemplates.SequenceEqual(response.FishingTemplates))
+        {
+            childFishingTemplates = response.FishingTemplates;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildFishingTemplates)));
+        }
+        if (childSelectedFishingTemplate != response.SelectedFishingTemplate)
+        {
+            childSelectedFishingTemplate = response.SelectedFishingTemplate;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
+        }
+        childCanSelectFishingTemplate = response.CanSelectFishingTemplate;
+        if (childRecognitionRuntime != response.RecognitionRuntime)
+        {
+            childRecognitionRuntime = response.RecognitionRuntime;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionRuntime)));
+        }
+        if (childRecognitionTotalCount != response.RecognitionTotalCount)
+        {
+            childRecognitionTotalCount = response.RecognitionTotalCount;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionTotalCount)));
+        }
+        if (!RecognitionGroupsEqual(childRecognitionGroups, response.RecognitionGroups))
+        {
+            childRecognitionGroups = response.RecognitionGroups;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionGroups)));
+        }
+
+        foreach (var entry in response.Logs.OrderBy(entry => entry.Sequence))
+        {
+            if (entry.Sequence <= childControlLastLogSequence)
+                continue;
+            childControlLastLogSequence = entry.Sequence;
+            var level = entry.Level switch
+            {
+                nameof(LogLevel.Warning) => "警告",
+                nameof(LogLevel.Error) => "错误",
+                _ => "信息"
+            };
+            AddChildControlLog($"{entry.Time:HH:mm:ss} [{level}] {entry.Source} {entry.Message}");
+        }
+
+        NotifyChildControlState();
+        LaunchChildXxb.Requery();
+    }
+
+    private void MarkChildXxbUnavailable(uint sessionId)
+    {
+        if (childControlSessionId != sessionId)
+            return;
+
+        childControlXxbRunning = false;
+        childControlStatus = "分身中的 XXB 未运行";
+        pendingChildFishingTemplate = null;
+        childTemplateRequestInProgress = false;
+        childCanSelectFishingTemplate = false;
+        childFishingTemplates = [];
+        childSelectedFishingTemplate = null;
+        childRecognitionRuntime = "尚未运行";
+        childRecognitionTotalCount = 0;
+        childRecognitionGroups = [];
+        foreach (var module in childControlModules)
+            module.UpdateRemoteState(false, "未连接");
+        NotifyChildSnapshot();
+        NotifyChildControlState();
+        LaunchChildXxb.Requery();
+    }
+
+    private void RequestChildXxbLaunch()
+    {
+        if (childControlSessionId is null || childControlXxbRunning || childXxbLaunchInProgress)
+            return;
+
+        childXxbLaunchInProgress = true;
+        childControlStatus = "正在向分身发送 XXB 启动请求";
+        NotifyChildControlState();
+        LaunchChildXxb.Requery();
+        ChildXxbLaunchRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void AddChildControlLog(string message)
+    {
+        childControlLogs.Insert(0, $"{DateTime.Now:HH:mm:ss} {message}");
+        if (childControlLogs.Count > 200)
+            childControlLogs.RemoveAt(childControlLogs.Count - 1);
+    }
+
+    private void RefreshChildModuleControls()
+    {
+        foreach (var module in childControlModules)
+            module.Refresh();
+    }
+
+    private void NotifyChildControlState()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildControlStatus)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildControlXxbRunning)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildControlHasSession)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanSelectChildFishingTemplate)));
+        RefreshChildModuleControls();
+    }
+
+    private void NotifyChildSnapshot()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildFishingTemplates)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionRuntime)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionTotalCount)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionGroups)));
+    }
+
+    private static bool RecognitionGroupsEqual(
+        IReadOnlyList<ChildControlRecognitionGroup> current,
+        IReadOnlyList<ChildControlRecognitionGroup> updated) =>
+        current.Count == updated.Count && current.Zip(updated).All(pair =>
+            pair.First.Habitat == pair.Second.Habitat &&
+            pair.First.TotalCount == pair.Second.TotalCount &&
+            pair.First.Counts.SequenceEqual(pair.Second.Counts));
+
+    private static bool IsChildControlTransportError(Exception error) =>
+        error is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException or
+            JsonException or InvalidDataException;
+}
+
+internal sealed class ChildModuleControl : INotifyPropertyChanged
+{
+    private readonly WorkbenchViewModel owner;
+    private bool isRunning;
+    private bool isAvailable;
+    private string phase = "未连接";
+    private readonly UiCommand toggle;
+
+    public ChildModuleControl(WorkbenchViewModel owner, ModuleId id, string name)
+    {
+        this.owner = owner;
+        Id = id;
+        Name = name;
+        toggle = new UiCommand(_ => owner.ToggleChildModule.Execute(this),
+            () => owner.CanToggleChildModule(this));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public ModuleId Id { get; }
+    public string Name { get; }
+    public bool IsRunning => isRunning;
+    public bool IsFishing => Id == ModuleId.Fishing;
+    public bool IsBlocked => false;
+    public string Phase => phase;
+    public string Status => !IsAvailable ? "未连接" : IsRunning ? "运行中" : "待启动";
+    public bool ShowPhase => IsAvailable && (IsRunning || Phase != "待启动");
+    public string ToggleLabel => isRunning ? "停止" : "启动";
+    public string ToggleAutomationName => ToggleLabel + Name;
+    public string ToggleGlyph => isRunning ? "\uE71A" : "\uE768";
+    public bool IsAvailable => isAvailable;
+    public IReadOnlyList<string> FishingTemplates => owner.ChildFishingTemplates;
+    public string? SelectedFishingTemplate
+    {
+        get => owner.ChildSelectedFishingTemplate;
+        set
+        {
+            owner.ChildSelectedFishingTemplate = value;
+            Refresh();
+        }
+    }
+    public bool CanSelectFishingTemplate => owner.CanSelectChildFishingTemplate;
+    public UiCommand Toggle => toggle;
+
+    public void UpdateRemoteState(bool running, string newPhase)
+    {
+        isAvailable = owner.ChildControlXxbRunning;
+        isRunning = running;
+        phase = newPhase;
+        Refresh();
+    }
+
+    public void Refresh()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+        toggle.Requery();
+    }
+}

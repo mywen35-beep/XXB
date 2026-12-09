@@ -1,5 +1,8 @@
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Threading;
 using System.Windows;
+using XXB.Desktop.ChildSession;
 using XXB.Desktop.Session;
 using XXB.Desktop.Themes;
 using XXB.Desktop.Updates;
@@ -14,6 +17,9 @@ public partial class App : Application
 {
     private WorkingSession? workingSession;
     private TrayIconService? trayIcon;
+    private ChildSessionControlServer? childSessionControlServer;
+    private ChildSessionMouseInputServer? childSessionMouseInputServer;
+    private Mutex? childSessionMutex;
     private bool closingSession;
     private bool sessionClosed;
     private bool exitRequested;
@@ -31,7 +37,21 @@ public partial class App : Application
             return;
         }
         base.OnStartup(e);
-        if (!StartupElevation.TryEnsure(e.Args, out var relaunchStarted))
+
+        var isChildSession = e.Args.Contains("--child-session");
+        var dataRoot = ReadOption(e.Args, "--data-root");
+        if (e.Args.Contains("--data-root") && dataRoot is null)
+        {
+            MessageBox.Show("桌面分身数据目录参数缺少路径。", "XXB", MessageBoxButton.OK, MessageBoxImage.Error);
+            UpdateService.SignalUpdatedStartup(e.Args, succeeded: false);
+            Shutdown(1);
+            return;
+        }
+
+        var store = dataRoot is null
+            ? PortableStore.ForApplication(e.Args.Contains("--development"))
+            : new PortableStore(dataRoot);
+        if (!StartupElevation.TryEnsure(e.Args, store, out var relaunchStarted))
         {
             if (!relaunchStarted)
                 UpdateService.SignalUpdatedStartup(e.Args, succeeded: false);
@@ -39,9 +59,21 @@ public partial class App : Application
             return;
         }
 
+        if (isChildSession)
+        {
+            childSessionMutex = new Mutex(true, @"Local\XXB.ChildSession", out var createdNew);
+            if (!createdNew)
+            {
+                childSessionMutex.Dispose();
+                childSessionMutex = null;
+                Shutdown();
+                return;
+            }
+        }
+
         IWorkbenchSession session = e.Args.Contains("--ui-preview")
             ? new PreviewSession()
-            : new WorkingSession(PortableStore.ForApplication(e.Args.Contains("--development")));
+            : new WorkingSession(store);
         ThemeManager.ApplyStartupDefault();
         AccentThemeManager.Apply(session.AccentThemeKey);
         workingSession = session as WorkingSession;
@@ -62,15 +94,23 @@ public partial class App : Application
             restoreShutdownMode = true;
         }
 
-        var viewModel = new WorkbenchViewModel(session);
+        var viewModel = new WorkbenchViewModel(session, isChildSession);
+        if (isChildSession && workingSession is { } childWorkingSession)
+        {
+            var sessionId = checked((uint)Process.GetCurrentProcess().SessionId);
+            childSessionMouseInputServer = new ChildSessionMouseInputServer(sessionId);
+            childSessionControlServer = new ChildSessionControlServer(
+                childWorkingSession, viewModel, sessionId, Dispatcher);
+        }
         MainWindow = new MainWindow { DataContext = viewModel };
         if (workingSession is not null)
         {
             MainWindow.Closing += OnMainWindowClosing;
             MainWindow.StateChanged += OnMainWindowStateChanged;
             SessionEnding += OnSessionEnding;
-            trayIcon = new TrayIconService(MainWindow, RestoreMainWindow, ExitFromTray);
-            viewModel.InitializeUpdates(enabled: true);
+            if (!isChildSession)
+                trayIcon = new TrayIconService(MainWindow, RestoreMainWindow, ExitFromTray);
+            viewModel.InitializeUpdates(enabled: !isChildSession);
         }
         else
         {
@@ -151,7 +191,30 @@ public partial class App : Application
         trayIcon?.Dispose();
         trayIcon = null;
         ThemeManager.StopWatchingSystemTheme();
+        childSessionMouseInputServer?.Dispose();
+        childSessionMouseInputServer = null;
+        childSessionControlServer?.Dispose();
+        childSessionControlServer = null;
         workingSession?.Dispose();
+        if (childSessionMutex is { } mutex)
+        {
+            mutex.ReleaseMutex();
+            mutex.Dispose();
+            childSessionMutex = null;
+        }
         base.OnExit(e);
+    }
+
+    private static string? ReadOption(IReadOnlyList<string> args, string name)
+    {
+        for (var index = 0; index < args.Count; index++)
+        {
+            if (!string.Equals(args[index], name, StringComparison.Ordinal))
+                continue;
+            return index + 1 < args.Count && !string.IsNullOrWhiteSpace(args[index + 1])
+                ? args[index + 1]
+                : null;
+        }
+        return null;
     }
 }

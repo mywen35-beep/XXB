@@ -1,0 +1,238 @@
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Windows.Threading;
+using XXB.Desktop.Session;
+using XXB.Desktop.ViewModels;
+
+namespace XXB.Desktop.ChildSession;
+
+internal sealed record ChildControlRequest(
+    string Command,
+    string? ModuleId = null,
+    bool? IsRunning = null,
+    string? TemplateName = null);
+internal sealed record ChildControlModuleState(string Id, string Name, bool IsRunning, string Phase);
+internal sealed record ChildControlLog(DateTime Time, string Level, string Source, string Message, long Sequence);
+internal sealed record ChildControlRecognitionCount(string Name, int Count);
+internal sealed record ChildControlRecognitionGroup(
+    string Habitat,
+    int TotalCount,
+    ChildControlRecognitionCount[] Counts);
+internal sealed record ChildControlResponse(
+    bool Succeeded,
+    string? Error,
+    uint SessionId,
+    ChildControlModuleState[] Modules,
+    ChildControlLog[] Logs,
+    string[] FishingTemplates,
+    string? SelectedFishingTemplate,
+    bool CanSelectFishingTemplate,
+    string RecognitionRuntime,
+    int RecognitionTotalCount,
+    ChildControlRecognitionGroup[] RecognitionGroups);
+
+internal static class ChildSessionControlPipe
+{
+    private const string PipePrefix = "XXB.ChildControl.";
+
+    public static string GetPipeName(uint sessionId) => $"{PipePrefix}{sessionId}";
+}
+
+internal sealed class ChildSessionControlServer : IDisposable
+{
+    private readonly WorkingSession session;
+    private readonly WorkbenchViewModel viewModel;
+    private readonly Dispatcher dispatcher;
+    private readonly uint sessionId;
+    private readonly CancellationTokenSource cancellation = new();
+    private readonly Task serverTask;
+
+    public ChildSessionControlServer(
+        WorkingSession session,
+        WorkbenchViewModel viewModel,
+        uint sessionId,
+        Dispatcher dispatcher)
+    {
+        this.session = session;
+        this.viewModel = viewModel;
+        this.sessionId = sessionId;
+        this.dispatcher = dispatcher;
+        serverTask = Task.Run(() => ServeAsync(cancellation.Token));
+    }
+
+    private async Task ServeAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var pipe = new NamedPipeServerStream(
+                    ChildSessionControlPipe.GetPipeName(sessionId),
+                    PipeDirection.InOut,
+                    1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await pipe.WaitForConnectionAsync(cancellationToken);
+                using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+                using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, leaveOpen: true)
+                {
+                    AutoFlush = true
+                };
+
+                var message = await reader.ReadLineAsync(cancellationToken);
+                if (message is null)
+                    continue;
+
+                ChildControlResponse response;
+                try
+                {
+                    var request = JsonSerializer.Deserialize<ChildControlRequest>(message);
+                    response = await dispatcher.InvokeAsync(() => request is null
+                        ? CreateResponse(false, "无效的控制请求。")
+                        : HandleRequest(request)).Task.WaitAsync(cancellationToken);
+                }
+                catch (JsonException)
+                {
+                    response = await dispatcher.InvokeAsync(
+                        () => CreateResponse(false, "无法读取控制请求。")).Task.WaitAsync(cancellationToken);
+                }
+
+                await writer.WriteLineAsync(JsonSerializer.Serialize(response).AsMemory(), cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    private ChildControlResponse HandleRequest(ChildControlRequest request)
+    {
+        switch (request.Command)
+        {
+            case "snapshot":
+                return CreateResponse(true, null);
+            case "set-module":
+                if (request.ModuleId is not { } moduleName ||
+                    !Enum.TryParse<ModuleId>(moduleName, ignoreCase: false, out var module) ||
+                    !Enum.IsDefined(module) ||
+                    request.IsRunning is not { } isRunning)
+                    return CreateResponse(false, "模块控制请求无效。");
+
+                session.SetModuleRunning(module, isRunning);
+                return CreateResponse(true, null);
+            case "set-fishing-template":
+                if (request.TemplateName is not { } templateName ||
+                    !session.FishingTemplates.Contains(templateName))
+                    return CreateResponse(false, "分身中不存在这个钓鱼模板。");
+                if (!viewModel.CanEditPatrolMethod)
+                    return CreateResponse(false, "钓鱼运行期间无法切换模板。");
+
+                viewModel.SelectedFishingTemplate = templateName;
+                return viewModel.SelectedFishingTemplate == templateName
+                    ? CreateResponse(true, null)
+                    : CreateResponse(false, "分身未能应用所选钓鱼模板。");
+            default:
+                return CreateResponse(false, "不支持此控制请求。");
+        }
+    }
+
+    private ChildControlResponse CreateResponse(bool succeeded, string? error)
+    {
+        var modules = Enum.GetValues<ModuleId>()
+            .Select(module =>
+            {
+                var state = session.GetModule(module);
+                var name = module switch
+                {
+                    ModuleId.Fishing => "钓鱼",
+                    ModuleId.Recognition => "获取统计",
+                    _ => module.ToString()
+                };
+                return new ChildControlModuleState(module.ToString(), name, state.IsRunning, state.Phase);
+            })
+            .ToArray();
+        var logs = session.Logs
+            .OrderByDescending(entry => entry.Sequence)
+            .Take(80)
+            .OrderBy(entry => entry.Sequence)
+            .Select(entry => new ChildControlLog(entry.Time, entry.Level.ToString(), entry.Source,
+                entry.Message, entry.Sequence))
+            .ToArray();
+        var recognitionGroups = viewModel.RecognitionGroups
+            .Select(group => new ChildControlRecognitionGroup(group.Habitat, group.TotalCount,
+                group.Counts.Select(count => new ChildControlRecognitionCount(count.Name, count.Count)).ToArray()))
+            .ToArray();
+        return new ChildControlResponse(succeeded, error, sessionId, modules, logs,
+            viewModel.FishingTemplates.ToArray(), viewModel.SelectedFishingTemplate,
+            viewModel.CanEditPatrolMethod, viewModel.RecognitionRuntime, viewModel.RecognitionTotalCount,
+            recognitionGroups);
+    }
+
+    public void Dispose()
+    {
+        cancellation.Cancel();
+        try
+        {
+            serverTask.Wait(TimeSpan.FromSeconds(1));
+        }
+        catch (AggregateException)
+        {
+        }
+        cancellation.Dispose();
+    }
+}
+
+internal sealed class ChildControlRequestRejectedException(ChildControlResponse response)
+    : Exception(response.Error ?? "分身控制请求失败。")
+{
+    public ChildControlResponse Response { get; } = response;
+}
+
+internal sealed class ChildSessionControlClient
+{
+    public async Task<ChildControlResponse> SendAsync(
+        uint sessionId,
+        ChildControlRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        using var pipe = new NamedPipeClientStream(
+            ".",
+            ChildSessionControlPipe.GetPipeName(sessionId),
+            PipeDirection.InOut,
+            PipeOptions.Asynchronous);
+
+        await pipe.ConnectAsync(1200, timeout.Token);
+        using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 1024, leaveOpen: true);
+        using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, leaveOpen: true)
+        {
+            AutoFlush = true
+        };
+
+        await writer.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), timeout.Token);
+        var message = await reader.ReadLineAsync(timeout.Token)
+            ?? throw new IOException("分身控制通道已关闭。");
+        var response = JsonSerializer.Deserialize<ChildControlResponse>(message)
+            ?? throw new InvalidDataException("分身控制通道返回了无效状态。");
+        if (response.SessionId != sessionId)
+            throw new InvalidDataException("分身会话编号不匹配。");
+        if (!response.Succeeded)
+            throw new ChildControlRequestRejectedException(response);
+        return response;
+    }
+}
