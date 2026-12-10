@@ -30,14 +30,15 @@ public sealed class FishingVision : IDisposable
     private readonly Dictionary<FishingImageSlot, FishingImageSearch> searches = [];
 
     public FishingVision(string directory, ReelVisionOptions? settings = null,
-        bool reelEnabled = true, string? dataDirectory = null, bool toolDetectionEnabled = false)
+        bool reelEnabled = true, string? dataDirectory = null, bool toolDetectionEnabled = false,
+        bool monthCardDetectionEnabled = false)
     {
         options = settings ?? new();
-        if (!reelEnabled && !toolDetectionEnabled)
+        if (!reelEnabled && !toolDetectionEnabled && !monthCardDetectionEnabled)
             return;
         try
         {
-            var searchableSlots = new List<FishingImageSlot>(3);
+            var searchableSlots = new List<FishingImageSlot>(4);
             if (reelEnabled)
             {
                 searchableSlots.Add(FishingImageSlot.Bite);
@@ -45,6 +46,8 @@ public sealed class FishingVision : IDisposable
             }
             if (reelEnabled || toolDetectionEnabled)
                 searchableSlots.Add(FishingImageSlot.Tool);
+            if (monthCardDetectionEnabled)
+                searchableSlots.Add(FishingImageSlot.MonthCard);
 
             if (searchableSlots.Count > 0)
             {
@@ -70,6 +73,7 @@ public sealed class FishingVision : IDisposable
         FishingImageSlot.Bite => options.BiteRegion,
         FishingImageSlot.Tool => ToolLabelRegion,
         FishingImageSlot.NewCatchDialogue => options.NewCatchDialogueRegion,
+        FishingImageSlot.MonthCard => options.MonthCardRegion,
         _ => NewCatchRegion
     };
 
@@ -132,6 +136,15 @@ public sealed class FishingVision : IDisposable
             return false;
         using var native = NativeImage(frame);
         return Match(FishingImageSlot.Tool, native, frame);
+    }
+
+    /// <summary>月卡图标检测：与咬钩共用灰度模板匹配与多尺度缩放。</summary>
+    public bool DetectMonthCard(CapturedFrame frame)
+    {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out _))
+            return false;
+        using var native = NativeImage(frame);
+        return Match(FishingImageSlot.MonthCard, native, frame);
     }
 
     public static bool DetectStamina(CapturedFrame frame, StaminaVisionOptions settings)

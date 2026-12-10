@@ -66,7 +66,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         });
         Fishing = new ModuleRow(this, session, ModuleId.Fishing, "钓鱼", "\uE7FC");
         Recognition = new ModuleRow(this, session, ModuleId.Recognition, "获取统计", "\uE8A1");
-        Modules = [Fishing, Recognition];
+        Wood = new ModuleRow(this, session, ModuleId.Wood, "批量砍树", "\uE8B8");
+        Modules = [Fishing, Recognition, Wood];
+        InitializeWoodControls();
         SelectedModule = Fishing;
         runtimeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         runtimeTimer.Tick += (_, _) => Recognition.Refresh();
@@ -74,7 +76,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         logTimer.Tick += (_, _) => FlushPendingLogs();
         stopAll = new UiCommand(_ => session.StopAll(), () => !CanSelectTarget);
         ToggleCalibration = new UiCommand(_ => session.SetCalibration(!session.CalibrationRunning),
-            () => session.CalibrationRunning || session.SupportsCalibration && !session.SafeMode && !Fishing.IsRunning);
+            () => session.CalibrationRunning ||
+                session.SupportsCalibration && !session.SafeMode && !Fishing.IsRunning && !Wood.IsRunning);
         ApplyCalibration = new UiCommand(_ => session.ApplyCalibration(),
             () => session.CanApplyCalibration && !Fishing.IsRunning);
         BenchmarkFishModel = new UiCommand(async _ => await RunBenchmarkAsync(YoloModelKind.Fish),
@@ -467,6 +470,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool AutoCast { get => session.FishingOptions.Cast; set => session.SetFishingOptions(session.FishingOptions with { Cast = value }); }
     public bool AutoReel { get => session.FishingOptions.Reel; set => session.SetFishingOptions(session.FishingOptions with { Reel = value }); }
     public bool RefillStamina { get => session.FishingOptions.Stamina; set => session.SetFishingOptions(session.FishingOptions with { Stamina = value }); }
+    public bool MonthlyCard { get => session.FishingOptions.MonthlyCard; set => session.SetFishingOptions(session.FishingOptions with { MonthlyCard = value }); }
     public IReadOnlyList<string> FishingTemplates => session.FishingTemplates;
     public string PreviewLabel => PreviewVisible ? "关闭预览" : "打开预览";
     public int DesktopTwinTab
@@ -657,6 +661,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         foreach (var row in Modules)
             row.Refresh();
+        ToggleWoodPause.Requery();
         RefreshChildModuleControls();
         stopAll.Requery();
         RefreshTargets.Requery();
@@ -774,7 +779,9 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool IsRunning => session.GetModule(id).IsRunning;
     public bool IsFishing => id == ModuleId.Fishing;
     public bool IsRecognition => id == ModuleId.Recognition;
-    public bool IsBlocked => IsFishing && session.CalibrationRunning;
+    public bool IsWood => id == ModuleId.Wood;
+    public bool IsBlocked => !IsRunning && (IsFishing && (session.CalibrationRunning || owner.Wood.IsRunning) ||
+        IsWood && (session.SafeMode || session.CalibrationRunning || owner.Fishing.IsRunning));
     public bool CanEditSteps => IsFishing && !IsRunning && !IsBlocked;
     public IReadOnlyList<string> FishingTemplates => owner.FishingTemplates;
     public string? SelectedFishingTemplate
@@ -789,6 +796,7 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool AutoCast { get => owner.AutoCast; set => owner.AutoCast = value; }
     public bool AutoReel { get => owner.AutoReel; set => owner.AutoReel = value; }
     public bool RefillStamina { get => owner.RefillStamina; set => owner.RefillStamina = value; }
+    public bool MonthlyCard { get => owner.MonthlyCard; set => owner.MonthlyCard = value; }
     public string RecognitionRuntime => owner.RecognitionRuntime;
     public int RecognitionTotalCount => owner.RecognitionTotalCount;
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => owner.RecognitionGroups;

@@ -240,8 +240,26 @@
                             </Grid.RowDefinitions>
                             <Border x:Name="Caption" Height="{TemplateBinding CaptionHeight}"
                                     BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
-                                <DockPanel Margin="16,0,9,0">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <DockPanel Margin="16,0,0,0" VerticalAlignment="Center">
+                                        <Image x:Name="CaptionIcon" Source="{TemplateBinding Icon}" Width="24" Height="24"
+                                               Margin="0,0,8,0" />
+                                        <TextBlock Text="{TemplateBinding Title}" TextTrimming="CharacterEllipsis"
+                                                   FontSize="{TemplateBinding CaptionTitleFontSize}" FontWeight="SemiBold"
+                                                   VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <TextBlock Grid.Column="1" Text="按下 Alt 释放鼠标"
+                                               Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                               FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Muted}" />
+                                    <StackPanel Grid.Column="2" Margin="0,0,9,0" Orientation="Horizontal"
+                                                HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <ContentPresenter ContentSource="CaptionActions" VerticalAlignment="Center"
+                                                          shell:WindowChrome.IsHitTestVisibleInChrome="True" />
                                         <Button x:Name="MinimizeButton" Content="&#xE921;" Style="{StaticResource CaptionButton}"
                                                 Command="{x:Static SystemCommands.MinimizeWindowCommand}"
                                                 ToolTip="最小化" AutomationProperties.Name="最小化" />
@@ -277,17 +295,7 @@
                                             </Button.Style>
                                         </Button>
                                     </StackPanel>
-                                    <ContentPresenter DockPanel.Dock="Right" ContentSource="CaptionActions"
-                                                      VerticalAlignment="Center"
-                                                      shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-                                    <DockPanel VerticalAlignment="Center">
-                                        <Image x:Name="CaptionIcon" Source="{TemplateBinding Icon}" Width="24" Height="24"
-                                               Margin="0,0,8,0" />
-                                        <TextBlock Text="{TemplateBinding Title}" TextTrimming="CharacterEllipsis"
-                                                   FontSize="{TemplateBinding CaptionTitleFontSize}" FontWeight="SemiBold"
-                                                   VerticalAlignment="Center" />
-                                    </DockPanel>
-                                </DockPanel>
+                                </Grid>
                             </Border>
                             <ContentPresenter Grid.Row="1" ContentSource="Content" />
                         </Grid>

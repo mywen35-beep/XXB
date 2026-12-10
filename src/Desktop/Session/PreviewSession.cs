@@ -1,5 +1,6 @@
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
+using XXB.Core.Woodcutting;
 using XXB.Desktop.Themes;
 
 namespace XXB.Desktop.Session;
@@ -9,7 +10,8 @@ internal sealed class PreviewSession : IWorkbenchSession
     private readonly Dictionary<ModuleId, bool> running = new()
     {
         [ModuleId.Fishing] = false,
-        [ModuleId.Recognition] = false
+        [ModuleId.Recognition] = false,
+        [ModuleId.Wood] = false
     };
 
     private readonly Dictionary<InferenceTask, InferenceOptions> inference = new()
@@ -49,6 +51,21 @@ internal sealed class PreviewSession : IWorkbenchSession
     public bool LogCleanupEnabled { get; private set; } = true;
     public int LogRetentionDays { get; private set; }
     public FishingOptions FishingOptions { get; private set; } = new();
+    public WoodOptions WoodOptions { get; private set; } = new();
+    public bool WoodPaused { get; private set; }
+    public void SetWoodOptions(WoodOptions options)
+    {
+        WoodOptions = options;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void ToggleWoodPause()
+    {
+        if (!running[ModuleId.Wood])
+            return;
+        WoodPaused = !WoodPaused;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
     public WindowRegion Region { get; private set; } = new(115, 606, 114, 36);
     public PatrolMethod PatrolMethod => FishingOptions.PatrolMethod;
     public bool BackgroundReel { get; private set; }
@@ -61,7 +78,12 @@ internal sealed class PreviewSession : IWorkbenchSession
     public ModuleState GetModule(ModuleId module)
     {
         var active = running[module];
-        var phase = active ? module == ModuleId.Fishing ? "等待咬钩" : "正在识别" : "待启动";
+        var phase = !active ? "待启动" : module switch
+        {
+            ModuleId.Fishing => "等待咬钩",
+            ModuleId.Wood => WoodPaused ? "已暂停" : "第 1 行 · 第 1 棵",
+            _ => "正在识别"
+        };
         return new ModuleState(module, active, phase);
     }
 
@@ -123,7 +145,15 @@ internal sealed class PreviewSession : IWorkbenchSession
             return;
 
         running[module] = value;
-        Notify(module == ModuleId.Fishing ? "钓鱼" : "获取统计", value ? GetModule(module).Phase : "已停止");
+        if (module == ModuleId.Wood)
+            WoodPaused = false;
+        var name = module switch
+        {
+            ModuleId.Fishing => "钓鱼",
+            ModuleId.Wood => "批量砍树",
+            _ => "获取统计"
+        };
+        Notify(name, value ? GetModule(module).Phase : "已停止");
     }
 
     public void SelectTarget(WindowTarget target)
@@ -224,6 +254,8 @@ internal sealed class PreviewSession : IWorkbenchSession
 
         running[ModuleId.Fishing] = false;
         running[ModuleId.Recognition] = false;
+        running[ModuleId.Wood] = false;
+        WoodPaused = false;
         Notify("运行", "已停止全部任务");
     }
 

@@ -42,5 +42,6 @@ publish/
 !/assets/local/templates/
 /assets/local/templates/*
 !/assets/local/templates/bite_icon.png
+!/assets/local/templates/month_card.png
 !/assets/local/templates/tab.png
 !/assets/local/templates/new_catch_dialogue.png

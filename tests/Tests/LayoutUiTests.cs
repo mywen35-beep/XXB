@@ -80,6 +80,7 @@ internal static partial class Program
                 ("Debug", "日志"),
                 ("Fishing", "钓鱼"),
                 ("Recognition", "获取统计"),
+                ("Wood", "批量砍树"),
                 ("Settings", "设置")
             })
             {
@@ -106,6 +107,7 @@ internal static partial class Program
                     Math.Abs(position.Y - firstTitlePosition.Y) <= 1),
                 "all main page titles share the same viewport position");
 
+            CheckHorizontalFit("Wood");
             CheckHorizontalFit("Recognition");
             var recognitionContent = FindVisual<ContentControl>(window,
                 control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)!;

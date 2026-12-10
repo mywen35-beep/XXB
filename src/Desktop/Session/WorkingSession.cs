@@ -6,6 +6,7 @@ using XXB.Core.Abstractions;
 using XXB.Core.CreatureOcr;
 using XXB.Core.Fishing;
 using XXB.Core.Runtime;
+using XXB.Core.Woodcutting;
 using XXB.Windows.Capture;
 using XXB.Windows.Ocr;
 using XXB.Windows.Storage;
@@ -56,6 +57,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             var document = store.Read<JsonElement>(SettingsFile);
             settings = document.ValueKind == JsonValueKind.Object ? document.Deserialize<Settings>() ?? Settings.Default : Settings.Default;
+            RestoreWoodSettings(document);
             var migrateSettings = false;
             var fishing = document.ValueKind == JsonValueKind.Object && document.TryGetProperty("Fishing", out var values) &&
                 values.ValueKind == JsonValueKind.Object
@@ -256,6 +258,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         if (enabled)
         {
             SetCalibration(false);
+            SetModuleRunning(ModuleId.Wood, false);
             ReleaseFishingInput();
         }
         SaveSettings();
@@ -432,17 +435,26 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         Log(LogLevel.Normal, "窗口", $"已选择{target.Name}");
     }
 
-    public ModuleHotkey? GetModuleHotkey(ModuleId module) =>
-        module == ModuleId.Fishing ? settings.FishingHotkey : settings.RecognitionHotkey;
+    public ModuleHotkey? GetModuleHotkey(ModuleId module) => module switch
+    {
+        ModuleId.Fishing => settings.FishingHotkey,
+        ModuleId.Recognition => settings.RecognitionHotkey,
+        ModuleId.Wood => settings.WoodHotkey,
+        _ => throw new ArgumentOutOfRangeException(nameof(module))
+    };
 
     public void SetModuleHotkey(ModuleId module, ModuleHotkey? hotkey)
     {
         if (GetModuleHotkey(module) == hotkey)
             return;
 
-        var candidate = module == ModuleId.Fishing
-            ? settings with { FishingHotkey = hotkey }
-            : settings with { RecognitionHotkey = hotkey };
+        var candidate = module switch
+        {
+            ModuleId.Fishing => settings with { FishingHotkey = hotkey },
+            ModuleId.Recognition => settings with { RecognitionHotkey = hotkey },
+            ModuleId.Wood => settings with { WoodHotkey = hotkey },
+            _ => throw new ArgumentOutOfRangeException(nameof(module))
+        };
         store.Write(SettingsFile, candidate);
         settings = candidate;
     }
@@ -464,8 +476,18 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             }
             return;
         }
-        if (disposed || running.ContainsKey(module) || module == ModuleId.Fishing && CalibrationRunning)
+        if (disposed || running.ContainsKey(module) ||
+            module == ModuleId.Fishing && (CalibrationRunning || running.ContainsKey(ModuleId.Wood)))
             return;
+        if (module == ModuleId.Wood)
+        {
+            if (WoodStartError() is { } error)
+            {
+                SetPhase(module, error);
+                return;
+            }
+            WoodPaused = false;
+        }
 
         var run = new SessionRun();
         var fishingLog = module == ModuleId.Fishing ? new FishingRunLog() : null;
@@ -486,10 +508,13 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             if (module == ModuleId.Recognition)
                 await RunRecognitionAsync(source.Token);
+            else if (module == ModuleId.Wood)
+                await RunWoodAsync(source.Token);
             else
                 await RunFishingAsync(source.Token, fishingLog);
-            phases[module] = "已停止";
-            Log(LogLevel.Normal, ModuleName(module), fishingLog?.Summary("正常结束") ?? "已停止");
+            var summary = module == ModuleId.Wood ? $"已砍完 {WoodOptions.Rows} 行" : "已停止";
+            phases[module] = summary;
+            Log(LogLevel.Normal, ModuleName(module), fishingLog?.Summary("正常结束") ?? summary);
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
@@ -510,6 +535,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             source.Dispose();
             if (module == ModuleId.Fishing)
                 SyncStaminaWorker();
+            if (module == ModuleId.Wood)
+                WoodPaused = false;
             run.Completion.SetResult();
             UpdateCapture();
             Notify();
@@ -610,7 +637,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private void UpdateCapture()
     {
-        if (!disposed && ShouldCapture(PreviewVisible, running.Count, CalibrationRunning))
+        var captureModules = running.Count - (running.ContainsKey(ModuleId.Wood) ? 1 : 0);
+        if (!disposed && ShouldCapture(PreviewVisible, captureModules, CalibrationRunning))
         {
             capture.Start(TargetIdentity);
             timer.Start();
@@ -786,7 +814,12 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private static string ModuleName(ModuleId module) => module == ModuleId.Fishing ? "钓鱼" : "获取统计";
+    private static string ModuleName(ModuleId module) => module switch
+    {
+        ModuleId.Fishing => "钓鱼",
+        ModuleId.Wood => "批量砍树",
+        _ => "获取统计"
+    };
 
     internal async Task<string?> ShutdownAsync()
     {
@@ -853,7 +886,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         Dictionary<string, int>? CreatureTotals = null, bool RunAsAdministrator = false, string? SelectedFishingTemplate = null,
         ModuleHotkey? FishingHotkey = null, ModuleHotkey? RecognitionHotkey = null, string? AccentThemeKey = null,
         string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 0,
-        bool OpenSourceNoticeSeen = false, ScreenshotMethod CaptureMethod = ScreenshotMethod.PrintWindow)
+        bool OpenSourceNoticeSeen = false, ScreenshotMethod CaptureMethod = ScreenshotMethod.PrintWindow,
+        WoodOptions? Wood = null, ModuleHotkey? WoodHotkey = null)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

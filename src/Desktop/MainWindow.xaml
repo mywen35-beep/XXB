@@ -77,6 +77,13 @@
                                 </DataTrigger></Style.Triggers>
                             </Style></Button.Style>
                         </Button>
+                        <Button CommandParameter="Wood" Content="批量砍树" Tag="&#xE8B8;">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Wood">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
                         <TextBlock Text="工具" Margin="11,18,0,5" FontSize="12" FontWeight="Normal"
                                    Foreground="{DynamicResource Muted}" Opacity="0.72" />
                         <Button CommandParameter="FlowerHybridization" Content="花朵杂交" Tag="&#xE90F;">
@@ -132,6 +139,7 @@
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding Page}" Value="Fishing"><Setter Property="ContentTemplate" Value="{StaticResource FishingPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="Recognition"><Setter Property="ContentTemplate" Value="{StaticResource RecognitionPage}" /></DataTrigger>
+                                    <DataTrigger Binding="{Binding Page}" Value="Wood"><Setter Property="ContentTemplate" Value="{StaticResource WoodPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="Debug"><Setter Property="ContentTemplate" Value="{StaticResource DebugPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="DesktopTwin"><Setter Property="ContentTemplate" Value="{StaticResource DesktopTwinPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="Settings"><Setter Property="ContentTemplate" Value="{StaticResource SettingsPage}" /></DataTrigger>

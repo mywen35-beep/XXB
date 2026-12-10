@@ -236,7 +236,7 @@ public sealed class FishingInput
         return width > 0 && height > 0;
     }
 
-    private static bool SendMouse(uint flags, int x = 0, int y = 0) =>
+    internal static bool SendMouse(uint flags, int x = 0, int y = 0) =>
         Send(new NativeInput { Payload = new InputUnion { Mouse = new MouseInput { X = x, Y = y, Flags = flags } } });
 
     public static int MoveRelativeMouse(int deltaX, int deltaY)

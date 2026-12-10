@@ -19,6 +19,12 @@ internal sealed partial class WorkingSession
     private const double CoastTurnScale = 0.55;
     /// <summary>右下角 Tab 缺失时，两次尝试点击恢复之间的间隔（秒）。</summary>
     private const int NavigationTabRetrySeconds = 3;
+    /// <summary>Esc 的键盘扫描码。</summary>
+    private const ushort EscapeScanCode = 0x01;
+    /// <summary>月卡搜图的截图检查间隔。</summary>
+    private static readonly TimeSpan MonthCardScanInterval = TimeSpan.FromMilliseconds(100);
+    /// <summary>05:59:00–05:59:59 视为当天的触发窗口，过点则等次日。</summary>
+    private static readonly TimeSpan MonthCardTriggerWindow = TimeSpan.FromMinutes(1);
     private readonly FishingInput input = new();
     private MouseMotionController? mouseMotion;
     private KeyboardPulseController? keyboard;
@@ -53,10 +59,12 @@ internal sealed partial class WorkingSession
     {
         var options = settings.Fishing ?? new();
         using var fish = options.AutoFind ? new YoloRoute(this, YoloModelKind.Fish, cancellationToken) : null;
-        using var vision = options.Reel || options.Stamina || options.AutoFind || options.AutoPatrol
+        using var vision = options.Reel || options.Stamina || options.AutoFind || options.AutoPatrol ||
+            options.MonthlyCard
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
                 options.ReelVision, options.Reel, store.DataDirectory,
-                toolDetectionEnabled: options.AutoPatrol)
+                toolDetectionEnabled: options.AutoPatrol,
+                monthCardDetectionEnabled: options.MonthlyCard)
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
         var coastOptions = options.Coastline ?? new();
@@ -110,6 +118,10 @@ internal sealed partial class WorkingSession
             ReelVisionOptions.MinimumRedLineClickTimingMilliseconds, ReelVisionOptions.MaximumRedLineClickTimingMilliseconds);
         var currentCaptureDelay = DefaultFishingFrameDelay;
         TimeSpan? transientCaptureMissingSince = null;
+        // 严格按 05:59 触发：启动时已过点则排到次日，正常钓鱼照常运行，到点再暂停并搜图。
+        var monthCardAt = options.MonthlyCard ? NextMonthCardScanAt(DateTime.Now) : (DateTime?)null;
+        var monthCardSearching = false;
+        var monthCardForegroundWarningLogged = false;
         capture.SetFrameDelay(currentCaptureDelay);
         void ResetCycle()
         {
@@ -210,6 +222,76 @@ internal sealed partial class WorkingSession
                     continue;
                 }
                 transientCaptureMissingSince = null;
+                var wallClock = DateTime.Now;
+                var monthCardDue = monthCardAt is { } monthCardTarget &&
+                    wallClock >= monthCardTarget && wallClock < monthCardTarget + MonthCardTriggerWindow;
+                if (options.MonthlyCard && (monthCardSearching || monthCardDue))
+                {
+                    if (!monthCardSearching)
+                    {
+                        if (SafeMode)
+                        {
+                            monthCardAt = wallClock.Date.AddDays(1).AddHours(5).AddMinutes(59);
+                            Log(LogLevel.Warning, "钓鱼", "安全模式已开启，本次月卡跳过未执行");
+                        }
+                        else
+                        {
+                            monthCardSearching = true;
+                            var region = options.ReelVision.MonthCardRegion;
+                            Log(LogLevel.Normal, "钓鱼",
+                                $"月卡跳过：{wallClock:HH:mm:ss} 开始循环搜索｜" +
+                                $"范围 {region.X},{region.Y} {region.Width}x{region.Height}");
+                            ReleaseFishingInput();
+                            patrol = null;
+                            PauseCoastPatrol();
+                            detector.ResetMotion();
+                            previousCoastAction = default;
+                        }
+                    }
+
+                    if (monthCardSearching)
+                    {
+                        if (SafeMode)
+                        {
+                            SetPhase(ModuleId.Fishing, "搜索月卡（安全模式暂停）");
+                            await Task.Delay(MonthCardScanInterval, cancellationToken);
+                            continue;
+                        }
+
+                        if (vision?.DetectMonthCard(liveFrame) == true)
+                        {
+                            if (!FishingInput.IsForeground(liveFrame))
+                            {
+                                if (!monthCardForegroundWarningLogged)
+                                {
+                                    monthCardForegroundWarningLogged = true;
+                                    Log(LogLevel.Warning, "钓鱼", "已检测到月卡，等待游戏窗口回到前台后再按 Esc");
+                                }
+                                SetPhase(ModuleId.Fishing, "月卡已出现，等待游戏前台");
+                                await Task.Delay(MonthCardScanInterval, cancellationToken);
+                                continue;
+                            }
+
+                            var hitAt = DateTime.Now;
+                            await PressEscapeTwiceAsync(cancellationToken);
+                            Log(LogLevel.Normal, "钓鱼",
+                                $"月卡跳过：{hitAt:yyyy-MM-dd HH:mm:ss} 检测到月卡并已按两次 Esc，结束搜图");
+                            monthCardAt = wallClock.Date.AddDays(1).AddHours(5).AddMinutes(59);
+                            monthCardSearching = false;
+                            monthCardForegroundWarningLogged = false;
+                            ReleaseFishingInput();
+                            ResetCycle();
+                            searchCooldown = clock.Elapsed + searchDelay;
+                            SetPhase(ModuleId.Fishing, "月卡已处理");
+                            await Task.Delay(300, cancellationToken);
+                            continue;
+                        }
+
+                        SetPhase(ModuleId.Fishing, "搜索月卡");
+                        await Task.Delay(MonthCardScanInterval, cancellationToken);
+                        continue;
+                    }
+                }
                 if (ShouldWaitForFishingWindow(SafeMode, FishingInput.IsForeground(liveFrame), BackgroundReel))
                 {
                     FishingPreview = null;
@@ -771,10 +853,31 @@ internal sealed partial class WorkingSession
         }
     }
 
+    /// <summary>下一个 05:59：当天窗口内算当天，过点则排到次日。</summary>
+    private static DateTime NextMonthCardScanAt(DateTime now)
+    {
+        var today = now.Date.AddHours(5).AddMinutes(59);
+        return now < today + MonthCardTriggerWindow ? today : today.AddDays(1);
+    }
+
+    private static async Task PressEscapeTwiceAsync(CancellationToken cancellationToken)
+    {
+        await PressEscapeAsync(cancellationToken);
+        await Task.Delay(1500, cancellationToken);
+        await PressEscapeAsync(cancellationToken);
+    }
+
+    private static async Task PressEscapeAsync(CancellationToken cancellationToken)
+    {
+        FishingInput.SendKey(EscapeScanCode, up: false);
+        try { await Task.Delay(30, cancellationToken); }
+        finally { FishingInput.SendKey(EscapeScanCode, up: true); }
+    }
+
     private string FishingStartMessage()
     {
         var options = FishingOptions;
-        var steps = new List<string>(5);
+        var steps = new List<string>(6);
         if (options.AutoPatrol)
             steps.Add(options.PatrolMethod == PatrolMethod.Coastline ? "海岸环行" : "白线巡线");
         if (options.AutoPatrol && options.Sprint) steps.Add("奔跑");
@@ -782,6 +885,7 @@ internal sealed partial class WorkingSession
         if (options.Cast) steps.Add("抛竿");
         if (options.Reel) steps.Add("收线");
         if (options.Stamina) steps.Add("体力检测");
+        if (options.MonthlyCard) steps.Add("月卡跳过");
         return $"已启动｜模板：{SelectedFishingTemplate ?? "未选择"}｜安全模式：{(SafeMode ? "开启" : "关闭")}" +
             $"｜启用项：{(steps.Count == 0 ? "无" : string.Join(" - ", steps))}";
     }

@@ -1,0 +1,38 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:XXB.Desktop.Controls">
+    <DataTemplate x:Key="WoodPage">
+        <StackPanel MaxWidth="600" HorizontalAlignment="Left">
+            <TextBlock Text="批量砍树" Style="{StaticResource PageTitle}" Margin="0,0,0,16" />
+            <WrapPanel Margin="0,0,0,8">
+                <Button Content="{Binding Wood.ToggleLabel}" Command="{Binding Wood.Toggle}"
+                        Style="{StaticResource PrimaryButton}" Margin="0,0,8,6" />
+                <Button Content="{Binding WoodPauseLabel}" Command="{Binding ToggleWoodPause}"
+                        Style="{StaticResource ActionButton}" Margin="0,0,8,6" />
+            </WrapPanel>
+            <TextBlock Text="{Binding Wood.Phase}" Style="{StaticResource Supporting}"
+                       TextWrapping="Wrap" Margin="0,0,0,18" />
+            <TextBlock Text="伐木设置" Style="{StaticResource SectionTitle}" Margin="0,0,0,8" />
+            <ItemsControl ItemsSource="{Binding WoodFields}" IsEnabled="{Binding CanEditWood}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="105" />
+                                <ColumnDefinition Width="34" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <controls:IntegerBox Grid.Column="1" Minimum="{Binding Minimum}" Maximum="2147483647"
+                                                 AutomationProperties.Name="{Binding Name}"
+                                                 Value="{Binding Value, Mode=TwoWay}" />
+                            <TextBlock Grid.Column="2" Text="{Binding Unit}" VerticalAlignment="Center"
+                                       Style="{StaticResource Supporting}" Margin="6,0,0,0" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <controls:ModuleHotkeyEditor DataContext="{Binding Wood}" Margin="0,10,0,0" />
+        </StackPanel>
+    </DataTemplate>
+</ResourceDictionary>

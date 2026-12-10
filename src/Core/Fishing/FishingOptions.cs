@@ -42,6 +42,8 @@ public sealed record FishingOptions
     public bool Cast { get; init; } = true;
     public bool Reel { get; init; } = true;
     public bool Stamina { get; init; } = true;
+    /// <summary>每天 05:59 循环搜索月卡图标，命中后按 Esc 关闭并结束搜图。</summary>
+    public bool MonthlyCard { get; init; }
 }
 
 public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = FishingOptions.DefaultCastArrival,
@@ -89,6 +91,8 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
     public WindowRegion BiteRegion { get; init; } = WindowRegion.Full;
     public WindowRegion TensionRegion { get; init; } = new(400, 300, 1380, 350);
     public WindowRegion NewCatchDialogueRegion { get; init; } = new(1328, 780, 120, 100);
+    /// <summary>月卡图标搜索范围（窗口参考坐标 1100,580–1230,700）。</summary>
+    public WindowRegion MonthCardRegion { get; init; } = new(1100, 580, 130, 120);
     public Dictionary<FishingImageSlot, ImageSearchOptions>? ImageSearches { get; init; }
 
     public ImageSearchOptions ImageSearch(FishingImageSlot slot)
