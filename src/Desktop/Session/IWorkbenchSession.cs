@@ -12,6 +12,7 @@ internal enum ModuleId { Fishing, Recognition, Wood }
 internal enum InferenceTask { Detection, LineSegmentation }
 internal enum Backend { CPU = 0, DirectML = 1, CUDA = 2, TensorRT = 3 }
 internal enum ScreenshotMethod { PrintWindow, WindowsGraphicsCapture }
+internal enum MainWindowCloseBehavior { Ask, Exit, HideToTray }
 internal enum LogLevel { Normal, Warning, Error }
 
 internal sealed record WindowTarget(string Id, string Name);
@@ -22,6 +23,14 @@ internal sealed record RecognitionCount(string Name, int Count);
 internal sealed record RecognitionCountGroup(string Habitat, IReadOnlyList<RecognitionCount> Counts)
 {
     public int TotalCount => Counts.Sum(count => count.Count);
+}
+/// <summary>统计明细的一行：本次运行计数与累计计数并列。</summary>
+internal sealed record RecognitionDetailRow(string Name, int RunCount, int TotalCount);
+/// <summary>统计明细的一类（按栖息地分组），带本次与累计的合计。</summary>
+internal sealed record RecognitionDetailGroup(string Habitat, IReadOnlyList<RecognitionDetailRow> Rows)
+{
+    public int RunTotal => Rows.Sum(row => row.RunCount);
+    public int TotalCount => Rows.Sum(row => row.TotalCount);
 }
 internal sealed record FishingPreset(FishingOptions Options, InferenceOptions Detection, InferenceOptions Line,
     bool BackgroundReel, WindowRegion? Recognition = null, bool KeepInferenceDevices = false);
@@ -90,6 +99,10 @@ internal interface IWorkbenchSession
     void ToggleWoodPause() { }
     IReadOnlyList<LogEntry> Logs { get; }
     IReadOnlyList<RecognitionCountGroup> RecognitionGroups { get; }
+    /// <summary>本次运行（一次启停）的识别统计；不支持时为空。</summary>
+    IReadOnlyList<RecognitionCountGroup> RecognitionRunGroups => [];
+    /// <summary>明细：本次运行与累计并列，供统计页表格使用。</summary>
+    IReadOnlyList<RecognitionDetailGroup> RecognitionDetailGroups => [];
     ModuleState GetModule(ModuleId module);
     ModuleHotkey? GetModuleHotkey(ModuleId module);
     void SetModuleHotkey(ModuleId module, ModuleHotkey? hotkey);

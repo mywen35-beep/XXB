@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
@@ -276,8 +276,8 @@ internal sealed partial class WorkingSession
         var candidate = WithFishingPreset(settings with { SelectedFishingTemplate = name }, preset);
         store.Write(SettingsFile, candidate);
         settings = candidate;
-        SyncStaminaWorker();
         UpdateCapture();
+        SyncStaminaWorker();
         Log(LogLevel.Normal, "钓鱼", $"已应用模板「{name}」");
         Notify();
     }
@@ -359,8 +359,8 @@ internal sealed partial class WorkingSession
         settings = candidate;
         if (preset is not null)
         {
-            SyncStaminaWorker();
             UpdateCapture();
+            SyncStaminaWorker();
         }
         SetFishingTemplates(updated);
         if (preset is not null)

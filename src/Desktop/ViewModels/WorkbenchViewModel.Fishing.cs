@@ -666,6 +666,8 @@ internal sealed class RecognitionRegionEditor : INotifyPropertyChanged
     public string Title { get; }
     public string Summary => $"（{current.X}，{current.Y}）{current.Width} × {current.Height} px";
     public bool IsEditing => draftTarget is not null;
+    /// <summary>当前是否允许框选/微调；统计页的紧凑行用它整体置灰。</summary>
+    public bool CanEdit => session.CanEditRegion(Kind);
     public int X { get; set; }
     public int Y { get; set; }
     public int Width { get; set; }
@@ -687,6 +689,7 @@ internal sealed class RecognitionRegionEditor : INotifyPropertyChanged
         else if (changed)
             Notify(nameof(Summary));
         Edit.Requery();
+        Notify(nameof(CanEdit));
     }
 
     internal void Cancel()

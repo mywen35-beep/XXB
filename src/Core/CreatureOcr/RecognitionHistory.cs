@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace XXB.Core.CreatureOcr;
 
 public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catalog, Dictionary<string, int> existing,
-    Dictionary<string, int>? sessionCounts = null)
+    Dictionary<string, int>? sessionCounts = null, Dictionary<string, int>? runCounts = null)
 {
     private static readonly Regex Spaces = new(@"\s+");
     private static readonly Regex Chinese = new(@"\A[\u3400-\u4dbf\u4e00-\u9fff]+\z");
@@ -40,6 +40,8 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
     private string? lastVote;
     private string? activePopup;
     public Dictionary<string, int> ThisSession { get; } = sessionCounts ?? new();
+    /// <summary>本次运行（模块启动到停止）的计数；未单独传入时与 <see cref="ThisSession"/> 共用。</summary>
+    public Dictionary<string, int> ThisRun { get; } = runCounts ?? sessionCounts ?? new();
     public Dictionary<string, int> Total { get; } = new(existing);
 
     public string? Observe(string text)
@@ -76,14 +78,19 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
         if (activePopup == name || activePopup is not null && !catalog.ContainsKey(name))
             return null;
         if (activePopup is not null)
-        {
-            Change(ThisSession, activePopup, -1);
-            Change(Total, activePopup, -1);
-        }
+            Count(activePopup, -1);
         activePopup = name;
-        Change(ThisSession, name, 1);
-        Change(Total, name, 1);
+        Count(name, 1);
         return name;
+    }
+
+    /// <summary>本次运行、本进程累计、历史总量三份计数同步变更（共用字典时不重复计）。</summary>
+    private void Count(string name, int increment)
+    {
+        Change(ThisSession, name, increment);
+        if (!ReferenceEquals(ThisRun, ThisSession))
+            Change(ThisRun, name, increment);
+        Change(Total, name, increment);
     }
 
     private string Correct(string text)

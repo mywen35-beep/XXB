@@ -977,9 +977,41 @@ internal sealed partial class WorkingSession
 
     private YoloModel OpenYoloModel(YoloModelKind kind, string model, Backend backend, CancellationToken cancellationToken)
     {
-        var settings = this.ResolveYolo(kind, model, backend);
-        return new(settings.Path, settings.Backend, settings.CacheDirectory, cancellationToken);
+        var label = YoloModelLabel(kind);
+        var requested = string.IsNullOrWhiteSpace(model) ? "自动选择" : model;
+        Log(LogLevel.Normal, "模型", $"开始加载{label}：{requested}（{backend}）");
+        var startedAt = Stopwatch.GetTimestamp();
+        try
+        {
+            var settings = this.ResolveYolo(kind, model, backend);
+            var loaded = new YoloModel(settings.Path, settings.Backend, settings.CacheDirectory, cancellationToken);
+            Log(LogLevel.Normal, "模型",
+                $"{label}加载完成：{Path.GetFileName(settings.Path)}（{settings.Backend}），" +
+                $"耗时 {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms");
+            return loaded;
+        }
+        catch (OperationCanceledException)
+        {
+            Log(LogLevel.Warning, "模型", $"{label}加载已取消：{requested}（{backend}）");
+            throw;
+        }
+        catch (Exception error)
+        {
+            Log(LogLevel.Error, "模型",
+                $"{label}加载失败：{requested}（{backend}），" +
+                $"耗时 {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms：" +
+                error.GetBaseException().Message);
+            throw;
+        }
     }
+
+    private static string YoloModelLabel(YoloModelKind kind) => kind switch
+    {
+        YoloModelKind.Fish => "找鱼模型",
+        YoloModelKind.WhiteLine => "白线模型",
+        YoloModelKind.Coastline => "海岸线模型",
+        _ => "YOLO 模型"
+    };
 
     internal sealed class YoloRoute(WorkingSession session, YoloModelKind kind, CancellationToken cancellationToken) : IDisposable
     {

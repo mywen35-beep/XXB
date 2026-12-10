@@ -80,7 +80,7 @@ internal static partial class Program
                 ("Debug", "日志"),
                 ("Fishing", "钓鱼"),
                 ("Recognition", "获取统计"),
-                ("Wood", "批量砍树"),
+                ("Wood", "砍树"),
                 ("Settings", "设置")
             })
             {
@@ -111,30 +111,31 @@ internal static partial class Program
             CheckHorizontalFit("Recognition");
             var recognitionContent = FindVisual<ContentControl>(window,
                 control => ReferenceEquals(control.Content, viewModel) && control.IsVisible)!;
-            var statisticsGrid = FindVisual<Grid>(recognitionContent, grid => grid.ColumnDefinitions.Count == 3)
-                ?? throw new InvalidOperationException("The statistics two-column grid was not rendered.");
-            var statistics = FindVisual<ContentControl>(statisticsGrid, control =>
-                control.Content is IReadOnlyList<RecognitionCountGroup>)
+            var statistics = FindVisual<ContentControl>(recognitionContent, control =>
+                control.Content is IReadOnlyList<RecognitionDetailGroup>)
                 ?? throw new InvalidOperationException("The recognition statistics content was not bound.");
-            var detailExpander = FindVisual<Expander>(statisticsGrid, expander =>
+            var detailExpander = FindVisual<Expander>(recognitionContent, expander =>
                 AutomationProperties.GetAutomationId(expander) == "RecognitionDetails")
                 ?? throw new InvalidOperationException("The recognition details expander was not rendered.");
-            var runtimeValue = FindVisual<TextBlock>(statisticsGrid, text =>
+            var runRuntimeValue = FindVisual<TextBlock>(recognitionContent, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionRunRuntimeValue");
+            var runCountValue = FindVisual<TextBlock>(recognitionContent, text =>
+                AutomationProperties.GetAutomationId(text) == "RecognitionRunCountValue");
+            var runtimeValue = FindVisual<TextBlock>(recognitionContent, text =>
                 AutomationProperties.GetAutomationId(text) == "RecognitionRuntimeValue");
-            var totalValue = FindVisual<TextBlock>(statisticsGrid, text =>
+            var totalValue = FindVisual<TextBlock>(recognitionContent, text =>
                 AutomationProperties.GetAutomationId(text) == "RecognitionTotalCountValue");
-            Check(statisticsGrid.ColumnDefinitions[0].ActualWidth > 0 &&
-                statisticsGrid.ColumnDefinitions[2].ActualWidth > statisticsGrid.ColumnDefinitions[0].ActualWidth &&
-                FindVisual<ContentControl>(statisticsGrid, control => ReferenceEquals(control.Content, viewModel.OcrRegion)) is not null &&
-                FindVisual<Button>(statisticsGrid, button => button.Command == viewModel.EditCatalog) is not null &&
-                runtimeValue is { FontSize: >= 20 } && runtimeValue.FontWeight.ToOpenTypeWeight() >= 600 &&
-                totalValue is { FontSize: >= 20 } && totalValue.FontWeight.ToOpenTypeWeight() >= 600 &&
+            Check(runRuntimeValue is { FontSize: >= 20 } && runRuntimeValue.FontWeight.ToOpenTypeWeight() >= 600 &&
+                runCountValue is { FontSize: >= 20 } && runCountValue.FontWeight.ToOpenTypeWeight() >= 600 &&
+                runtimeValue is { FontSize: >= 16 } && totalValue is { FontSize: >= 16 } &&
+                FindVisual<ContentControl>(recognitionContent, control => ReferenceEquals(control.Content, viewModel.OcrRegion)) is not null &&
+                FindVisual<Button>(recognitionContent, button => button.Command == viewModel.EditCatalog) is not null &&
                 detailExpander.IsExpanded &&
                 FindVisual<TextBlock>(recognitionContent, text =>
                     text.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path?.Path
                         is nameof(ModuleRow.Status) or nameof(ModuleRow.Phase)) is null &&
-                ReferenceEquals(statistics.Content, viewModel.RecognitionGroups),
-                "statistics keeps the recognition area, emphasizes metrics, and omits page status text");
+                ReferenceEquals(statistics.Content, viewModel.RecognitionDetailGroups),
+                "statistics keeps the recognition area, emphasizes this-run metrics, and omits page status text");
 
             CheckHorizontalFit("DesktopTwin");
             var twinNavigation = FindVisual<Button>(window, button => Equals(button.CommandParameter, "DesktopTwin"))
@@ -488,9 +489,9 @@ internal static partial class Program
                 ?? throw new InvalidOperationException("The recognition groups were not rendered.");
             var habitats = Descendants(groups).OfType<Expander>().ToArray();
             var river = habitats.Single(expander =>
-                expander.DataContext is RecognitionCountGroup group && group.Habitat == "河流");
+                expander.DataContext is RecognitionDetailGroup group && group.Habitat == "河流");
             var coast = habitats.Single(expander =>
-                expander.DataContext is RecognitionCountGroup group && group.Habitat == "海岸");
+                expander.DataContext is RecognitionDetailGroup group && group.Habitat == "海岸");
             var riverTotal = FindVisual<TextBlock>(river, text =>
                 AutomationProperties.GetAutomationId(text) == "RecognitionHabitatTotal")
                 ?? throw new InvalidOperationException("The river total was not rendered.");

@@ -131,13 +131,15 @@
                             <controls:ToggleSwitch Content="体力" Style="{StaticResource Switch}" Margin="0,0,0,5"
                                                    IsChecked="{Binding RefillStamina, Mode=TwoWay}"
                                                    IsEnabled="{Binding CanToggleStamina}"
+                                                   Visibility="{Binding SupportsStamina, Converter={StaticResource VisibleWhen}}"
                                                    AutomationProperties.AutomationId="CommonStaminaSwitch"
-                                                   ToolTip="钓鱼时 0 体力自动补充；关闭钓鱼后可修改" />
-                            <controls:ToggleSwitch Content="OCR" Style="{StaticResource Switch}"
+                                                   ToolTip="钓鱼或砍树时体力不足自动补充；模块运行期间不可修改" />
+                            <controls:ToggleSwitch Content="识别统计" Style="{StaticResource Switch}"
                                                    IsChecked="{Binding RecognitionEnabled, Mode=TwoWay}"
                                                    IsEnabled="{Binding CanToggleRecognition}"
+                                                   Visibility="{Binding IsFishing, Converter={StaticResource VisibleWhen}}"
                                                    AutomationProperties.AutomationId="CommonOcrSwitch"
-                                                   ToolTip="启停「获取统计」模块的 OCR 识别" />
+                                                   ToolTip="钓鱼时统计识别结果；跟随钓鱼模块启停，关闭钓鱼后可修改" />
                         </StackPanel>
                         <StackPanel Visibility="{Binding IsFishing, Converter={StaticResource VisibleWhen}}">
                             <TextBlock Text="钓鱼模板" Style="{StaticResource Supporting}" Margin="0,0,0,4" />

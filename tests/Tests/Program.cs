@@ -2230,7 +2230,7 @@ internal static partial class Program
 
         viewModel.Navigate.Execute("Recognition");
         window.UpdateLayout();
-        (Button Capture, TextBlock Summary) CheckRegionRow(RecognitionRegion kind)
+        (Button Capture, TextBlock? Summary) CheckRegionRow(RecognitionRegion kind)
         {
             var row = FindVisual<Grid>(window, grid => AutomationProperties.GetAutomationId(grid) == "RegionSummaryRow" &&
                 grid.DataContext is RecognitionRegionEditor editor && editor.Kind == kind)
@@ -2247,26 +2247,36 @@ internal static partial class Program
             };
             var label = FindVisual<TextBlock>(row, text => text.Text == labelText)
                 ?? throw new Exception($"Region label missing for {kind}.");
-            var summary = FindVisual<TextBlock>(row, text => AutomationProperties.GetAutomationId(text) == "FishingRegionSummary")!;
-            var summaryBox = FindVisual<Viewbox>(row, box => ReferenceEquals(box.Child, summary))!;
+            // 统计页的紧凑行只有文字和两个按钮，不显示坐标摘要。
+            var summary = FindVisual<TextBlock>(row, text => AutomationProperties.GetAutomationId(text) == "FishingRegionSummary");
+            var summaryBox = summary is null ? null : FindVisual<Viewbox>(row, box => ReferenceEquals(box.Child, summary));
             var capture = FindVisual<Button>(row, button => Equals(button.CommandParameter, kind))!;
             var edit = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "微调")!;
             Rect Bounds(FrameworkElement element) =>
                 new(element.TranslatePoint(new Point(), row), element.RenderSize);
             var labelBounds = Bounds(label);
-            var summaryBounds = Bounds(summaryBox);
             var captureBounds = Bounds(capture);
             var editBounds = Bounds(edit);
             double CenterY(Rect bounds) => bounds.Top + bounds.Height / 2;
             var valueRowCenter = CenterY(labelBounds);
-            Check(label.FontWeight == FontWeights.Normal &&
-                Math.Abs(CenterY(summaryBounds) - valueRowCenter) <= 1 &&
-                Math.Abs(CenterY(captureBounds) - valueRowCenter) <= 1 &&
+            var buttonsAligned = Math.Abs(CenterY(captureBounds) - valueRowCenter) <= 1 &&
                 Math.Abs(CenterY(editBounds) - valueRowCenter) <= 1 &&
-                summaryBounds.Width > 0 && labelBounds.Right <= summaryBounds.Left + 1 &&
-                summaryBounds.Right <= captureBounds.Left + 1 && captureBounds.Right <= editBounds.Left + 1 &&
-                editBounds.Right <= row.ActualWidth + 1 && summary.TextWrapping == TextWrapping.NoWrap,
-                $"region label, coordinates and icon buttons share a single row for {kind}");
+                captureBounds.Right <= editBounds.Left + 1 && editBounds.Right <= row.ActualWidth + 1;
+            if (summaryBox is { } box)
+            {
+                var summaryBounds = Bounds(box);
+                Check(label.FontWeight == FontWeights.Normal && buttonsAligned &&
+                    Math.Abs(CenterY(summaryBounds) - valueRowCenter) <= 1 &&
+                    summaryBounds.Width > 0 && labelBounds.Right <= summaryBounds.Left + 1 &&
+                    summaryBounds.Right <= captureBounds.Left + 1 && summary!.TextWrapping == TextWrapping.NoWrap,
+                    $"region label, coordinates and icon buttons share a single row for {kind}");
+            }
+            else
+            {
+                Check(label.FontWeight == FontWeights.Normal && buttonsAligned &&
+                    labelBounds.Right <= captureBounds.Left + 1,
+                    $"region label and icon buttons share a single row for {kind}");
+            }
             Check(Equals(capture.Content, mode.Content) && Equals(capture.FontFamily, mode.FontFamily) &&
                 capture.ToolTip is "在预览中框选" && capture.IsEnabled &&
                 edit is { IsEnabled: true, Content: string { Length: 1 }, ToolTip: "微调" },
@@ -2293,8 +2303,8 @@ internal static partial class Program
         }
 
         var (shortcut, ocrSummary) = CheckRegionRow(RecognitionRegion.Ocr);
-        Check(FindVisual<IntegerBox>(window) is null && ocrSummary.Text == viewModel.OcrRegion.Summary,
-            "statistics starts with a coordinate summary and no exposed numeric editors");
+        Check(FindVisual<IntegerBox>(window) is null && ocrSummary is null,
+            "statistics shows the OCR region as a label with two icon buttons and no coordinates");
         ((IInvokeProvider)new ButtonAutomationPeer(shortcut).GetPattern(PatternInterface.Invoke)!).Invoke();
         Check(PumpUntil(() => mode.IsChecked == true && target.SelectedIndex == 0 && canvas.DisplayedFrame is not null, 6000),
             "parameter shortcut activates the existing preview in OCR mode");
@@ -2321,8 +2331,7 @@ internal static partial class Program
                 "save failure keeps the draft and original values");
         }
         apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Check(mode.IsChecked == false && session.Region == set && viewModel.RoiX == set.X && viewModel.RoiHeight == set.Height &&
-            ocrSummary.Text == "（480，270）480 × 270 px",
+        Check(mode.IsChecked == false && session.Region == set && viewModel.RoiX == set.X && viewModel.RoiHeight == set.Height,
             "applying a region updates all coordinates and resumes live preview");
         var saved = new PortableStore(Path.GetDirectoryName(session.DataDirectory)!).Read<JsonElement>("config/settings.json");
         Check(saved.GetProperty("Region").Deserialize<WindowRegion>() == set, "confirmed coordinates are persisted");
@@ -2333,8 +2342,8 @@ internal static partial class Program
             "OCR fine-tuning reveals numeric fields only while editing");
         (ocrEdit.X, ocrEdit.Y, ocrEdit.Width, ocrEdit.Height) = original;
         ocrEdit.Apply.Execute(null);
-        Check(!ocrEdit.IsEditing && session.Region == original && ocrSummary.Text == ocrEdit.Summary,
-            "OCR fine-tuning applies coordinates together and refreshes the summary");
+        Check(!ocrEdit.IsEditing && session.Region == original,
+            "OCR fine-tuning applies coordinates together closes the editor");
 
         viewModel.Navigate.Execute("Fishing");
         window.UpdateLayout();

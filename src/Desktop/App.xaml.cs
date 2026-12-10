@@ -22,6 +22,7 @@ public partial class App : Application
     private Mutex? childSessionMutex;
     private bool closingSession;
     private bool sessionClosed;
+    private bool exitRequestedFromTray;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -105,7 +106,6 @@ public partial class App : Application
         if (workingSession is not null)
         {
             MainWindow.Closing += OnMainWindowClosing;
-            MainWindow.StateChanged += OnMainWindowStateChanged;
             if (!isChildSession)
                 trayIcon = new TrayIconService(MainWindow, RestoreMainWindow, ExitFromTray);
             viewModel.InitializeUpdates(enabled: !isChildSession);
@@ -126,10 +126,43 @@ public partial class App : Application
         if (sessionClosed || workingSession is not { } session || sender is not Window window)
             return;
 
-        var viewModel = window.DataContext as WorkbenchViewModel;
         e.Cancel = true;
         if (closingSession)
             return;
+
+        var skipClosePrompt = exitRequestedFromTray;
+        exitRequestedFromTray = false;
+        if (!skipClosePrompt && trayIcon is not null)
+        {
+            var trayAvailable = trayIcon.IsAvailable;
+            var behavior = session.CloseBehavior;
+            if (behavior == MainWindowCloseBehavior.HideToTray && trayAvailable)
+            {
+                window.Hide();
+                return;
+            }
+
+            if (behavior != MainWindowCloseBehavior.Exit)
+            {
+                var dialog = new MainWindowCloseDialog(window, trayAvailable,
+                    behavior != MainWindowCloseBehavior.Ask);
+                dialog.ShowDialog();
+                if (dialog.SelectedChoice is not { } choice)
+                    return;
+
+                session.SetCloseBehavior(dialog.RememberChoice ? choice : MainWindowCloseBehavior.Ask);
+                if (choice == MainWindowCloseBehavior.HideToTray && trayAvailable)
+                {
+                    window.Hide();
+                    return;
+                }
+
+                if (choice != MainWindowCloseBehavior.Exit)
+                    return;
+            }
+        }
+
+        var viewModel = window.DataContext as WorkbenchViewModel;
         closingSession = true;
         var updateRestartPending = viewModel?.PrepareForApplicationClosing() == true;
 
@@ -144,16 +177,6 @@ public partial class App : Application
         window.Close();
     }
 
-    private void OnMainWindowStateChanged(object? sender, EventArgs e)
-    {
-        if (sender is Window window &&
-            window.WindowState == WindowState.Minimized &&
-            trayIcon?.IsAvailable == true)
-        {
-            window.Hide();
-        }
-    }
-
     private void RestoreMainWindow()
     {
         if (MainWindow is not { } window)
@@ -166,7 +189,14 @@ public partial class App : Application
         window.Activate();
     }
 
-    private void ExitFromTray() => MainWindow?.Close();
+    private void ExitFromTray()
+    {
+        if (MainWindow is not { } window)
+            return;
+
+        exitRequestedFromTray = true;
+        window.Close();
+    }
 
     protected override void OnExit(ExitEventArgs e)
     {

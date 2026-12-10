@@ -37,6 +37,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     private string? catalogError;
     private long? recognitionStartedTimestamp;
     private TimeSpan? recognitionAccumulatedDuration;
+    private long? recognitionRunStartedTimestamp;
+    private TimeSpan? recognitionRunDuration;
     private bool recognitionWasRunning;
     private readonly DispatcherTimer runtimeTimer;
     private readonly DispatcherTimer logTimer;
@@ -66,7 +68,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         });
         Fishing = new ModuleRow(this, session, ModuleId.Fishing, "钓鱼", "\uE7FC");
         Recognition = new ModuleRow(this, session, ModuleId.Recognition, "获取统计", "\uE8A1");
-        Wood = new ModuleRow(this, session, ModuleId.Wood, "批量砍树", "\uE8B8");
+        Wood = new ModuleRow(this, session, ModuleId.Wood, "砍树", "\uE8B8");
         Modules = [Fishing, Recognition, Wood];
         VisibleModules = [Fishing, Wood];
         InitializeWoodControls();
@@ -340,7 +342,12 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public string RecognitionRuntime => FormatRuntime(recognitionStartedTimestamp is { } started
         ? (recognitionAccumulatedDuration ?? TimeSpan.Zero) + Stopwatch.GetElapsedTime(started)
         : recognitionAccumulatedDuration);
+    /// <summary>本次运行耗时：运行时实时计时，停止后保留最后一次的最终值。</summary>
+    public string RecognitionRunRuntime => FormatRuntime(recognitionRunStartedTimestamp is { } runStarted
+        ? Stopwatch.GetElapsedTime(runStarted)
+        : recognitionRunDuration);
     public int RecognitionTotalCount => RecognitionGroups.Sum(group => group.Counts.Sum(count => count.Count));
+    public int RecognitionRunTotalCount => session.RecognitionRunGroups.Sum(group => group.Counts.Sum(count => count.Count));
     public bool CanSelectTarget => RunningCount == 0 && CanEditFishing;
     public string TargetStatus => CanSelectTarget ? "" : "运行期间锁定";
     public bool SafeMode { get => session.SafeMode; set => session.SetSafeMode(value); }
@@ -424,6 +431,16 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool PreviewVisible => session.PreviewVisible;
     internal IWorkbenchSession Session => session;
     public string DataDirectory => session.DataDirectory;
+    public IReadOnlyList<string> CloseBehaviorChoices { get; } = ["每次询问", "退出软件", "最小化到托盘"];
+    public int CloseBehaviorIndex
+    {
+        get => session is WorkingSession workingSession ? (int)workingSession.CloseBehavior : 0;
+        set
+        {
+            if (session is WorkingSession workingSession && Enum.IsDefined((MainWindowCloseBehavior)value))
+                workingSession.SetCloseBehavior((MainWindowCloseBehavior)value);
+        }
+    }
     public string LogDirectory => session.LogDirectory;
     public bool LogCleanupEnabled
     {
@@ -453,7 +470,6 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public int RoiY { get => session.Region.Y; set => session.SetRegion(session.Region with { Y = value }); }
     public int RoiWidth { get => session.Region.Width; set => session.SetRegion(session.Region with { Width = value }); }
     public int RoiHeight { get => session.Region.Height; set => session.SetRegion(session.Region with { Height = value }); }
-    public bool CanEditRecognitionRegion => session.CanEditRegion(RecognitionRegion.Ocr);
     public bool CanEditFishing => !session.CalibrationRunning;
     public bool CanEditInferenceDevice => CanEditFishing && !Fishing.IsRunning;
     public bool CanEditPatrolMethod => CanEditFishing && !Fishing.IsRunning;
@@ -473,6 +489,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool AutoCast { get => session.FishingOptions.Cast; set => session.SetFishingOptions(session.FishingOptions with { Cast = value }); }
     public bool AutoReel { get => session.FishingOptions.Reel; set => session.SetFishingOptions(session.FishingOptions with { Reel = value }); }
     public bool RefillStamina { get => session.FishingOptions.Stamina; set => session.SetFishingOptions(session.FishingOptions with { Stamina = value }); }
+    public bool RecognitionStatistics { get => session.FishingOptions.Recognition; set => session.SetFishingOptions(session.FishingOptions with { Recognition = value }); }
     public bool MonthlyCard { get => session.FishingOptions.MonthlyCard; set => session.SetFishingOptions(session.FishingOptions with { MonthlyCard = value }); }
     public IReadOnlyList<string> FishingTemplates => session.FishingTemplates;
     public string PreviewLabel => PreviewVisible ? "关闭预览" : "打开预览";
@@ -513,6 +530,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         set { if (!string.IsNullOrEmpty(value)) session.SetInference(InferenceTask.LineSegmentation, session.GetInference(InferenceTask.LineSegmentation) with { Model = value }); }
     }
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => session.RecognitionGroups;
+    public IReadOnlyList<RecognitionDetailGroup> RecognitionDetailGroups => session.RecognitionDetailGroups;
     public ReadOnlyObservableCollection<LogRow> Logs { get; }
 
     private void OnLogAdded(LogEntry entry)
@@ -638,6 +656,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         if (recognitionRunning && !recognitionWasRunning)
         {
             recognitionStartedTimestamp = Stopwatch.GetTimestamp();
+            // 本次运行重新计时；上一轮的最终值先清掉，避免启动瞬间还显示旧时长。
+            recognitionRunStartedTimestamp = recognitionStartedTimestamp;
+            recognitionRunDuration = null;
             runtimeTimer.Start();
         }
         else if (!recognitionRunning && recognitionWasRunning)
@@ -646,6 +667,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
                 recognitionAccumulatedDuration = (recognitionAccumulatedDuration ?? TimeSpan.Zero) +
                     Stopwatch.GetElapsedTime(started);
             recognitionStartedTimestamp = null;
+            if (recognitionRunStartedTimestamp is { } runStarted)
+                recognitionRunDuration = Stopwatch.GetElapsedTime(runStarted);
+            recognitionRunStartedTimestamp = null;
             runtimeTimer.Stop();
         }
         recognitionWasRunning = recognitionRunning;
@@ -799,22 +823,28 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool AutoCast { get => owner.AutoCast; set => owner.AutoCast = value; }
     public bool AutoReel { get => owner.AutoReel; set => owner.AutoReel = value; }
     public bool RefillStamina { get => owner.RefillStamina; set => owner.RefillStamina = value; }
+    /// <summary>补充体力只对会消耗体力的模块有意义（钓鱼、砍树）。</summary>
+    public bool SupportsStamina => IsFishing || IsWood;
     public bool MonthlyCard { get => owner.MonthlyCard; set => owner.MonthlyCard = value; }
+    /// <summary>识别统计的偏好开关：与体力一致，开关只决定要不要，实际启停跟随钓鱼模块。</summary>
     public bool RecognitionEnabled
     {
-        get => owner.Recognition.IsRunning;
+        get => owner.RecognitionStatistics;
         set
         {
-            if (value == owner.Recognition.IsRunning || !owner.Recognition.Toggle.CanExecute(null))
+            if (value == owner.RecognitionStatistics)
                 return;
-            owner.Recognition.Toggle.Execute(null);
+            owner.RecognitionStatistics = value;
         }
     }
-    public bool CanToggleStamina => owner.CanEditFishing && !owner.Fishing.IsRunning;
-    public bool CanToggleRecognition => owner.Recognition.Toggle.CanExecute(null);
+    public bool CanToggleStamina => owner.CanEditFishing && !owner.Fishing.IsRunning && !owner.Wood.IsRunning;
+    public bool CanToggleRecognition => owner.CanEditFishing && !owner.Fishing.IsRunning && !owner.Wood.IsRunning;
     public string RecognitionRuntime => owner.RecognitionRuntime;
+    public string RecognitionRunRuntime => owner.RecognitionRunRuntime;
     public int RecognitionTotalCount => owner.RecognitionTotalCount;
+    public int RecognitionRunTotalCount => owner.RecognitionRunTotalCount;
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => owner.RecognitionGroups;
+    public IReadOnlyList<RecognitionDetailGroup> RecognitionDetailGroups => owner.RecognitionDetailGroups;
     public bool ShowPhase => Phase != "待启动" || IsBlocked;
     public string Phase => session.GetModule(id).Phase;
     public string Status => IsRunning ? "运行中" : IsBlocked ? "不可启动" : "待启动";

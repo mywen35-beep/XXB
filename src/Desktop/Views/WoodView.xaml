@@ -3,7 +3,7 @@
                     xmlns:controls="clr-namespace:XXB.Desktop.Controls">
     <DataTemplate x:Key="WoodPage">
         <StackPanel MaxWidth="600" HorizontalAlignment="Left">
-            <TextBlock Text="批量砍树" Style="{StaticResource PageTitle}" Margin="0,0,0,16" />
+            <TextBlock Text="砍树" Style="{StaticResource PageTitle}" Margin="0,0,0,16" />
             <WrapPanel Margin="0,0,0,8">
                 <Button Content="{Binding Wood.ToggleLabel}" Command="{Binding Wood.Toggle}"
                         Style="{StaticResource PrimaryButton}" Margin="0,0,8,6" />

@@ -3,6 +3,18 @@
     <DataTemplate x:Key="StatisticsTable">
         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
             <StackPanel>
+                <Grid MinHeight="26">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="64" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="名称" Style="{StaticResource Supporting}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="本次" Style="{StaticResource Supporting}"
+                               TextAlignment="Right" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="总数" Style="{StaticResource Supporting}"
+                               TextAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
                 <ItemsControl x:Name="Groups" ItemsSource="{Binding}" Focusable="False" AutomationProperties.Name="识别统计"
                               AutomationProperties.AutomationId="RecognitionCounts">
                     <ItemsControl.ItemTemplate>
@@ -16,28 +28,39 @@
                                         <Grid MinHeight="28">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" MinWidth="48" />
+                                                <ColumnDefinition Width="64" />
+                                                <ColumnDefinition Width="64" />
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Text="{Binding Habitat}" FontWeight="SemiBold"
                                                        TextWrapping="Wrap" VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="1" Text="{Binding TotalCount}"
+                                            <TextBlock Grid.Column="1" Text="{Binding RunTotal}"
+                                                       Style="{StaticResource TableNumber}" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Accent}" VerticalAlignment="Center"
+                                                       AutomationProperties.AutomationId="RecognitionHabitatRunTotal" />
+                                            <TextBlock Grid.Column="2" Text="{Binding TotalCount}"
                                                        Style="{StaticResource TableNumber}" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource Accent}" VerticalAlignment="Center"
                                                        AutomationProperties.AutomationId="RecognitionHabitatTotal" />
                                         </Grid>
                                     </Border>
                                 </Expander.Header>
-                                <ItemsControl ItemsSource="{Binding Counts}" Focusable="False">
+                                <ItemsControl ItemsSource="{Binding Rows}" Focusable="False">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
                                                 <Grid MinHeight="29" Margin="20,0,0,0">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" MinWidth="56" />
+                                                        <ColumnDefinition Width="64" />
+                                                        <ColumnDefinition Width="64" />
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock Text="{Binding Name}" Style="{StaticResource TableText}" TextWrapping="Wrap" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding Count}" Style="{StaticResource TableNumber}" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding RunCount}"
+                                                               Style="{StaticResource TableNumber}"
+                                                               AutomationProperties.AutomationId="RecognitionRowRunCount" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding TotalCount}"
+                                                               Style="{StaticResource TableNumber}"
+                                                               AutomationProperties.AutomationId="RecognitionRowTotalCount" />
                                                 </Grid>
                                             </Border>
                                         </DataTemplate>
@@ -64,52 +87,99 @@
     </DataTemplate>
     <DataTemplate x:Key="RecognitionPage">
         <StackPanel>
-            <TextBlock Text="获取统计" Style="{StaticResource PageTitle}" Margin="0,0,0,16" />
-            <Grid>
+            <!-- 标题、目录、识别区域同一行；下面不再分栏，统计与明细通栏。 -->
+            <Grid Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="4*" />
-                    <ColumnDefinition Width="20" />
-                    <ColumnDefinition Width="6*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <ContentControl Content="{Binding OcrRegion}" ContentTemplate="{StaticResource RegionEditor}"
-                                    IsEnabled="{Binding CanEditRecognitionRegion}" Focusable="False" />
-                    <TextBlock Text="目录" Style="{StaticResource SectionTitle}" Margin="0,12,0,8" />
-                    <Button Content="编辑目录" Command="{Binding EditCatalog}" HorizontalAlignment="Left" />
-                    <TextBlock Text="{Binding CatalogError}" Style="{StaticResource InputErrorText}" TextWrapping="Wrap" />
-                </StackPanel>
-                <Border Grid.Column="1" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0"
-                        Width="1" HorizontalAlignment="Center" />
-                <StackPanel Grid.Column="2" DataContext="{Binding Recognition}">
-                    <Grid Margin="0,0,0,16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Margin="0,0,12,0">
-                            <TextBlock Text="运行时间" Style="{StaticResource Supporting}" />
-                            <TextBlock Text="{Binding RecognitionRuntime}" FontSize="20" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Accent}" TextWrapping="Wrap"
-                                       AutomationProperties.AutomationId="RecognitionRuntimeValue" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="1">
-                            <TextBlock Text="统计总数" Style="{StaticResource Supporting}" />
-                            <TextBlock Text="{Binding RecognitionTotalCount}" FontSize="20" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Accent}"
-                                       AutomationProperties.AutomationId="RecognitionTotalCountValue" />
-                        </StackPanel>
-                    </Grid>
-                    <Expander Style="{StaticResource Foldout}" IsExpanded="True"
-                              AutomationProperties.Name="识别统计"
-                              AutomationProperties.AutomationId="RecognitionDetails">
-                        <Expander.Header>
-                            <TextBlock Text="识别统计" Style="{StaticResource SectionTitle}" />
-                        </Expander.Header>
-                        <ContentControl Content="{Binding RecognitionGroups}"
-                                        ContentTemplate="{StaticResource StatisticsTable}" Focusable="False" />
-                    </Expander>
-                </StackPanel>
+                <TextBlock Text="获取统计" Style="{StaticResource PageTitle}" Margin="0,0,18,0" />
+                <Button Grid.Column="1" Content="目录" Command="{Binding EditCatalog}" VerticalAlignment="Center" />
+                <Grid Grid.Column="3" DataContext="{Binding OcrRegion}" VerticalAlignment="Center"
+                      IsEnabled="{Binding CanEdit}" AutomationProperties.AutomationId="RegionSummaryRow">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Title}" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <Button Grid.Column="1" Style="{StaticResource RegionPickerButton}"
+                            Command="{Binding PickRegion}" CommandParameter="{Binding Kind}" />
+                    <Button Grid.Column="2" Command="{Binding Edit}" ToolTip="微调"
+                            AutomationProperties.Name="微调" Margin="3,0,0,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource RegionIconButton}">
+                                <Setter Property="Content" Value="&#xE70F;" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                                        <Setter Property="Background" Value="{DynamicResource HoverSurface}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </Grid>
             </Grid>
+            <ContentControl Content="{Binding OcrRegion}" Focusable="False" Margin="0,0,0,10">
+                <ContentControl.Style>
+                    <Style TargetType="ContentControl">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding OcrRegion.IsEditing}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Setter Property="ContentTemplate" Value="{StaticResource FishingRegionDraft}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ContentControl.Style>
+            </ContentControl>
+            <TextBlock Text="{Binding CatalogError}" Style="{StaticResource InputErrorText}"
+                       TextWrapping="Wrap" Margin="0,0,0,10" />
+            <StackPanel DataContext="{Binding Recognition}">
+                <Grid Margin="0,0,0,16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,12,0">
+                        <TextBlock Text="本次运行" Style="{StaticResource Supporting}" />
+                        <TextBlock Text="{Binding RecognitionRunRuntime}" FontSize="20" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Accent}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="RecognitionRunRuntimeValue" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                        <TextBlock Text="本次计数" Style="{StaticResource Supporting}" />
+                        <TextBlock Text="{Binding RecognitionRunTotalCount}" FontSize="20" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Accent}"
+                                   AutomationProperties.AutomationId="RecognitionRunCountValue" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Margin="0,0,12,0">
+                        <TextBlock Text="累计时间" Style="{StaticResource Supporting}" />
+                        <TextBlock Text="{Binding RecognitionRuntime}" FontSize="18" FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="RecognitionRuntimeValue" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="3">
+                        <TextBlock Text="累计总数" Style="{StaticResource Supporting}" />
+                        <TextBlock Text="{Binding RecognitionTotalCount}" FontSize="18" FontWeight="SemiBold"
+                                   AutomationProperties.AutomationId="RecognitionTotalCountValue" />
+                    </StackPanel>
+                </Grid>
+                <Expander Style="{StaticResource Foldout}" IsExpanded="True"
+                          AutomationProperties.Name="识别统计"
+                          AutomationProperties.AutomationId="RecognitionDetails">
+                    <Expander.Header>
+                        <TextBlock Text="识别统计" Style="{StaticResource SectionTitle}" />
+                    </Expander.Header>
+                    <ContentControl Content="{Binding RecognitionDetailGroups}"
+                                    ContentTemplate="{StaticResource StatisticsTable}" Focusable="False" />
+                </Expander>
+            </StackPanel>
         </StackPanel>
     </DataTemplate>
 </ResourceDictionary>

@@ -40,7 +40,7 @@ internal static partial class Program
                 var moduleList = FindVisual<ListBox>(window, item => AutomationProperties.GetName(item) == "模块清单")!;
                 var fishingName = FindVisual<TextBlock>(moduleList, item => item.Text == "钓鱼");
                 var recognitionName = FindVisual<TextBlock>(moduleList, item => item.Text == "获取统计");
-                var woodName = FindVisual<TextBlock>(moduleList, item => item.Text == "批量砍树");
+                var woodName = FindVisual<TextBlock>(moduleList, item => item.Text == "砍树");
                 var detailRows = (StackPanel)details.Child;
 
                 Check(viewModel.Modules.All(module => module.Hotkey is null) && !clear.IsEnabled &&

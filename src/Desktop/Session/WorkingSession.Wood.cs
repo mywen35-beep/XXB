@@ -84,7 +84,7 @@ internal sealed partial class WorkingSession
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException)
         {
-            Log(LogLevel.Warning, "批量砍树", $"读取原版设置失败：{error.Message}");
+            Log(LogLevel.Warning, "砍树", $"读取原版设置失败：{error.Message}");
         }
     }
 }

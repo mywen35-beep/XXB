@@ -36,11 +36,11 @@ public sealed class FishingBehaviorTests
     }
 
     [Test]
-    public void StaminaWorkerFollowsFishingModuleAndStaminaOption()
+    public void StaminaWorkerFollowsStaminaModulesAndStaminaOption()
     {
-        Assert.That(WorkingSession.ShouldRunStaminaWorker(fishingModuleRunning: false, staminaEnabled: true), Is.False);
-        Assert.That(WorkingSession.ShouldRunStaminaWorker(fishingModuleRunning: true, staminaEnabled: false), Is.False);
-        Assert.That(WorkingSession.ShouldRunStaminaWorker(fishingModuleRunning: true, staminaEnabled: true), Is.True);
+        Assert.That(WorkingSession.ShouldRunStaminaWorker(staminaModuleRunning: false, staminaEnabled: true), Is.False);
+        Assert.That(WorkingSession.ShouldRunStaminaWorker(staminaModuleRunning: true, staminaEnabled: false), Is.False);
+        Assert.That(WorkingSession.ShouldRunStaminaWorker(staminaModuleRunning: true, staminaEnabled: true), Is.True);
 
         Assert.That(WorkingSession.ShouldCapture(false, 0, false), Is.False);
         Assert.That(WorkingSession.ShouldCapture(false, 1, false), Is.True);

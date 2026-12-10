@@ -45,6 +45,27 @@
                             </Grid>
                         </Border>
                         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
+                            <Grid AutomationProperties.AutomationId="SettingsCloseBehavior">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="关闭方式" Style="{StaticResource SectionTitle}"
+                                           VerticalAlignment="Top" Margin="0,1,12,0" />
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="关闭主窗口时" FontWeight="SemiBold" />
+                                    <ComboBox MinWidth="220" HorizontalAlignment="Left"
+                                              ItemsSource="{Binding CloseBehaviorChoices}"
+                                              SelectedIndex="{Binding CloseBehaviorIndex, Mode=TwoWay}"
+                                              ItemContainerStyle="{StaticResource PickerItem}"
+                                              AutomationProperties.Name="关闭主窗口时"
+                                              AutomationProperties.AutomationId="CloseBehaviorSelector" />
+                                    <TextBlock Text="可在关闭弹窗中记住选择，也可随时在此恢复为每次询问。"
+                                               Style="{StaticResource Supporting}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">
                             <Grid AutomationProperties.AutomationId="SettingsCapture">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="100" />

@@ -37,6 +37,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private Dictionary<string, int> totals = [];
     private IReadOnlyList<FishingTemplateEntry> templates = [];
     private Dictionary<string, int> sessionCounts = [];
+    /// <summary>本次运行（识别统计模块一次启停）的计数，模块启动时清零。</summary>
+    private Dictionary<string, int> runCounts = [];
     private string? captureIssue;
     private bool logWriteFailed;
     private bool logDiskWritesStopped;
@@ -137,6 +139,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     public WindowTarget Target { get; private set; } = Default;
     public bool SafeMode => settings.SafeMode;
     public bool RunAsAdministrator => settings.RunAsAdministrator;
+    public MainWindowCloseBehavior CloseBehavior =>
+        Enum.IsDefined(settings.CloseBehavior) ? settings.CloseBehavior : MainWindowCloseBehavior.Ask;
     public ScreenshotMethod CaptureMethod => settings.CaptureMethod;
     public string CaptureMethodStatus
     {
@@ -175,6 +179,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
     }
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups { get; private set; } = [];
+    /// <summary>本次运行的识别统计（分组后）。模块停止后保留最后一次的结果。</summary>
+    public IReadOnlyList<RecognitionCountGroup> RecognitionRunGroups { get; private set; } = [];
+    /// <summary>明细表数据：本次运行与累计并列（沿用累计的分组与排序）。</summary>
+    public IReadOnlyList<RecognitionDetailGroup> RecognitionDetailGroups { get; private set; } = [];
     public CapturedFrame? PreviewFrame => PreviewVisible ? capture.PreviewFrame : null;
     public FishingPreviewFrame? FishingPreview { get; private set; }
     public PreviewPreferences PreviewPreferences { get; private set; } = new();
@@ -274,6 +282,14 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         Log(LogLevel.Normal, "设置", enabled ? "已开启管理员启动" : "已关闭管理员启动");
     }
 
+    public void SetCloseBehavior(MainWindowCloseBehavior behavior)
+    {
+        if (!Enum.IsDefined(behavior) || CloseBehavior == behavior)
+            return;
+        settings = settings with { CloseBehavior = behavior };
+        SaveSettings();
+    }
+
     public void SetCaptureMethod(ScreenshotMethod method)
     {
         if (disposed || !Enum.IsDefined(method) || CaptureMethod == method)
@@ -361,8 +377,9 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         if (options == FishingOptions || CalibrationRunning || running.ContainsKey(ModuleId.Fishing))
             return;
         settings = settings with { Fishing = options };
-        SyncStaminaWorker();
+        // 先让截图跟上（砍树时开体力检测要靠它取帧），再决定体力线程的启停。
         UpdateCapture();
+        SyncStaminaWorker();
         SaveSettings();
     }
 
@@ -461,16 +478,21 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     public void SetModuleRunning(ModuleId module, bool enabled)
     {
+        // 识别统计不是独立模块：跟随钓鱼启停，不单独开关。
+        if (module == ModuleId.Fishing && !enabled)
+            SetModuleRunning(ModuleId.Recognition, false);
+
         if (!enabled)
         {
             if (running.TryGetValue(module, out var current))
             {
                 phases[module] = "正在停止";
                 current.Source.Cancel();
-                if (module == ModuleId.Fishing)
+                if (module is ModuleId.Fishing or ModuleId.Wood)
                 {
                     SyncStaminaWorker();
-                    ReleaseFishingInput();
+                    if (module == ModuleId.Fishing)
+                        ReleaseFishingInput();
                 }
                 Notify();
             }
@@ -478,6 +500,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
         if (disposed || running.ContainsKey(module) ||
             module == ModuleId.Fishing && (CalibrationRunning || running.ContainsKey(ModuleId.Wood)))
+            return;
+        // 识别统计只能跟着钓鱼跑，且开关要打开；不接受单独启动。
+        if (module == ModuleId.Recognition &&
+            (!running.ContainsKey(ModuleId.Fishing) || !FishingOptions.Recognition))
             return;
         if (module == ModuleId.Wood)
         {
@@ -494,11 +520,14 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         running.Add(module, run);
         phases[module] = "正在初始化";
         UpdateCapture();
-        if (module == ModuleId.Fishing)
+        if (module is ModuleId.Fishing or ModuleId.Wood)
             SyncStaminaWorker();
         Log(LogLevel.Normal, ModuleName(module), fishingLog is null ? "已启动" : FishingStartMessage());
         Notify();
         _ = RunModuleAsync(module, run, fishingLog);
+        // 识别统计跟随钓鱼启停；钓鱼若已同步失败退出（run 已移除），不再补启动。
+        if (module == ModuleId.Fishing && running.ContainsKey(ModuleId.Fishing))
+            SetModuleRunning(ModuleId.Recognition, true);
     }
 
     private async Task RunModuleAsync(ModuleId module, SessionRun run, FishingRunLog? fishingLog)
@@ -533,8 +562,13 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             running.Remove(module);
             source.Dispose();
-            if (module == ModuleId.Fishing)
+            if (module is ModuleId.Fishing or ModuleId.Wood)
                 SyncStaminaWorker();
+            if (module == ModuleId.Fishing)
+            {
+                // 钓鱼自行结束时（异常/自然结束/被取消）也要收掉识别统计，避免残留。
+                SetModuleRunning(ModuleId.Recognition, false);
+            }
             if (module == ModuleId.Wood)
                 WoodPaused = false;
             run.Completion.SetResult();
@@ -547,9 +581,11 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     {
         var modelDirectory = Path.Combine(AppContext.BaseDirectory, "assets", "ocr");
         var catalog = CreatureCatalog.Locations(GetCatalog());
-        var history = new RecognitionHistory(catalog, totals, sessionCounts);
+        // 本次运行从零开始计数；本进程累计（sessionCounts）与历史总量（totals）继续累加。
+        runCounts = [];
+        var history = new RecognitionHistory(catalog, totals, sessionCounts, runCounts);
         UpdateCounts(catalog);
-        using var recognizer = await Task.Run(() => new PaddleTextRecognizer(modelDirectory), ct);
+        using var recognizer = await LoadOcrRecognizerAsync(modelDirectory, ct);
         phases[ModuleId.Recognition] = "等待画面";
         Notify();
         long sequence = 0;
@@ -581,7 +617,54 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
     }
 
-    private void UpdateCounts(IReadOnlyDictionary<string, string> catalog) => RecognitionGroups = sessionCounts
+    private async Task<PaddleTextRecognizer> LoadOcrRecognizerAsync(
+        string modelDirectory, CancellationToken cancellationToken)
+    {
+        Log(LogLevel.Normal, "模型",
+            "开始加载 OCR 模型：ch_PP-OCRv6_det.onnx + ch_PP-OCRv6_rec.onnx");
+        var startedAt = Stopwatch.GetTimestamp();
+        try
+        {
+            var recognizer = await Task.Run(() => new PaddleTextRecognizer(modelDirectory), cancellationToken);
+            Log(LogLevel.Normal, "模型",
+                $"OCR 模型加载完成，耗时 {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms");
+            return recognizer;
+        }
+        catch (OperationCanceledException)
+        {
+            Log(LogLevel.Warning, "模型", "OCR 模型加载已取消");
+            throw;
+        }
+        catch (Exception error)
+        {
+            Log(LogLevel.Error, "模型",
+                $"OCR 模型加载失败，耗时 {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms：" +
+                error.GetBaseException().Message);
+            throw;
+        }
+    }
+
+    private void UpdateCounts(IReadOnlyDictionary<string, string> catalog)
+    {
+        RecognitionGroups = GroupCounts(sessionCounts, catalog);
+        RecognitionRunGroups = GroupCounts(runCounts, catalog);
+        RecognitionDetailGroups = MergeDetailGroups(RecognitionGroups, RecognitionRunGroups);
+    }
+
+    /// <summary>按累计的分组与顺序生成明细，本次计数按名字对上；本次是累计的子集，不会漏行。</summary>
+    private static IReadOnlyList<RecognitionDetailGroup> MergeDetailGroups(
+        IReadOnlyList<RecognitionCountGroup> total, IReadOnlyList<RecognitionCountGroup> run) =>
+        total.Select(group =>
+        {
+            var runs = run.FirstOrDefault(item => item.Habitat == group.Habitat)?.Counts
+                .ToDictionary(item => item.Name, item => item.Count);
+            return new RecognitionDetailGroup(group.Habitat, group.Counts
+                .Select(item => new RecognitionDetailRow(item.Name,
+                    runs?.GetValueOrDefault(item.Name) ?? 0, item.Count)).ToArray());
+        }).ToArray();
+
+    private static IReadOnlyList<RecognitionCountGroup> GroupCounts(Dictionary<string, int> counts,
+        IReadOnlyDictionary<string, string> catalog) => counts
         .GroupBy(item => catalog.GetValueOrDefault(item.Key, "未收录"))
         .OrderBy(group => group.Key == "未收录").ThenBy(group => group.Key)
         .Select(group => new RecognitionCountGroup(group.Key, group
@@ -612,11 +695,13 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             .ToDictionary(group => group.Key, group => byId[group.First().Id].Name);
         var renamedTotals = RenameCounts(totals, renames);
         var renamedSession = RenameCounts(sessionCounts, renames);
+        var renamedRun = RenameCounts(runCounts, renames);
         candidate = candidate with { CreatureTotals = renamedTotals };
         store.Write(SettingsFile, candidate);
         settings = candidate;
         totals = renamedTotals;
         sessionCounts = renamedSession;
+        runCounts = renamedRun;
         UpdateCounts(CreatureCatalog.Locations(entries));
     }
 
@@ -637,7 +722,9 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private void UpdateCapture()
     {
-        var captureModules = running.Count - (running.ContainsKey(ModuleId.Wood) ? 1 : 0);
+        // 砍树本身是盲操作、不需要画面；但开了补充体力时它要靠截图判定体力条，所以不能剔除。
+        var blindModules = running.ContainsKey(ModuleId.Wood) && !FishingOptions.Stamina ? 1 : 0;
+        var captureModules = running.Count - blindModules;
         if (!disposed && ShouldCapture(PreviewVisible, captureModules, CalibrationRunning))
         {
             capture.Start(TargetIdentity);
@@ -654,14 +741,17 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     internal static bool ShouldCapture(bool previewVisible, int runningModules, bool calibrationRunning) =>
         previewVisible || runningModules > 0 || calibrationRunning;
 
-    internal static bool ShouldRunStaminaWorker(bool fishingModuleRunning, bool staminaEnabled) =>
-        fishingModuleRunning && staminaEnabled;
+    /// <summary>补充体力跟随消耗体力的模块启停：钓鱼与砍树都算。</summary>
+    internal static bool ShouldRunStaminaWorker(bool staminaModuleRunning, bool staminaEnabled) =>
+        staminaModuleRunning && staminaEnabled;
+
+    private bool IsModuleActive(ModuleId module) =>
+        running.TryGetValue(module, out var run) && !run.Source.IsCancellationRequested;
 
     private void SyncStaminaWorker()
     {
-        var fishingRunActive = running.TryGetValue(ModuleId.Fishing, out var fishingRun) &&
-            !fishingRun.Source.IsCancellationRequested;
-        if (disposed || !ShouldRunStaminaWorker(fishingRunActive, FishingOptions.Stamina))
+        var staminaModuleActive = IsModuleActive(ModuleId.Fishing) || IsModuleActive(ModuleId.Wood);
+        if (disposed || !ShouldRunStaminaWorker(staminaModuleActive, FishingOptions.Stamina))
         {
             staminaWorker?.Dispose();
             staminaWorker = null;
@@ -817,7 +907,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private static string ModuleName(ModuleId module) => module switch
     {
         ModuleId.Fishing => "钓鱼",
-        ModuleId.Wood => "批量砍树",
+        ModuleId.Wood => "砍树",
         _ => "获取统计"
     };
 
@@ -887,7 +977,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         ModuleHotkey? FishingHotkey = null, ModuleHotkey? RecognitionHotkey = null, string? AccentThemeKey = null,
         string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 0,
         bool OpenSourceNoticeSeen = false, ScreenshotMethod CaptureMethod = ScreenshotMethod.PrintWindow,
-        WoodOptions? Wood = null, ModuleHotkey? WoodHotkey = null)
+        WoodOptions? Wood = null, ModuleHotkey? WoodHotkey = null,
+        MainWindowCloseBehavior CloseBehavior = MainWindowCloseBehavior.Ask)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

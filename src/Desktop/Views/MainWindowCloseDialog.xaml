@@ -1,0 +1,36 @@
+<controls:WorkbenchWindow x:Class="XXB.Desktop.Views.MainWindowCloseDialog"
+        x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+        Title="关闭 XXB" Width="470" MinWidth="470" SizeToContent="Height"
+        ResizeMode="NoResize" CaptionHeight="38" CaptionTitleFontSize="14"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Style="{StaticResource WorkbenchWindowStyle}">
+    <Grid Margin="20,14,20,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="请选择关闭 XXB 后的处理方式。"
+                   TextWrapping="Wrap" Margin="0,0,0,10" />
+        <CheckBox x:Name="RememberChoiceCheckBox" Grid.Row="1"
+                  Content="记住本次选择，下次不再询问"
+                  AutomationProperties.AutomationId="RememberCloseChoice" />
+        <TextBlock x:Name="TrayUnavailableNote" Grid.Row="2"
+                   Text="托盘图标当前不可用，无法最小化到托盘。"
+                   Style="{StaticResource Supporting}" TextWrapping="Wrap"
+                   Margin="0,4,0,0" Visibility="Collapsed" />
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button x:Name="HideToTrayButton" Content="最小化到托盘"
+                    Click="HideToTray" Style="{StaticResource PrimaryButton}"
+                    AutomationProperties.AutomationId="HideToTray"
+                    Margin="0,0,8,0" MinWidth="112" />
+            <Button Content="退出软件" Click="Exit"
+                    Style="{StaticResource DangerButton}"
+                    AutomationProperties.AutomationId="ExitApplication" MinWidth="92" />
+        </StackPanel>
+    </Grid>
+</controls:WorkbenchWindow>

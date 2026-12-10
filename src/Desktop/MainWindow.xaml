@@ -70,16 +70,16 @@
                                 </DataTrigger></Style.Triggers>
                             </Style></Button.Style>
                         </Button>
-                        <Button CommandParameter="Recognition" Content="获取统计" Tag="&#xE8A1;">
+                        <Button CommandParameter="Wood" Content="砍树" Tag="&#xE8B8;">
                             <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
-                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Recognition">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Wood">
                                     <Setter Property="Selector.IsSelected" Value="True" />
                                 </DataTrigger></Style.Triggers>
                             </Style></Button.Style>
                         </Button>
-                        <Button CommandParameter="Wood" Content="批量砍树" Tag="&#xE8B8;">
+                        <Button CommandParameter="Recognition" Content="获取统计" Tag="&#xE8A1;">
                             <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
-                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Wood">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Recognition">
                                     <Setter Property="Selector.IsSelected" Value="True" />
                                 </DataTrigger></Style.Triggers>
                             </Style></Button.Style>

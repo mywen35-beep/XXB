@@ -72,6 +72,12 @@ internal sealed class PreviewSession : IWorkbenchSession
     public IReadOnlyList<LogEntry> Logs => logs.ToArray();
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups { get; } =
         [new("河流", [new("溪鱼", 6), new("河螺", 2)]), new("海岸", [new("银鳍鱼", 4)])];
+    public IReadOnlyList<RecognitionCountGroup> RecognitionRunGroups => RecognitionGroups;
+    public IReadOnlyList<RecognitionDetailGroup> RecognitionDetailGroups { get; } =
+    [
+        new("河流", [new("溪鱼", 6, 6), new("河螺", 2, 2)]),
+        new("海岸", [new("银鳍鱼", 4, 4)])
+    ];
 
     private bool IsBusy => running.Values.Any(active => active);
 
@@ -150,7 +156,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         var name = module switch
         {
             ModuleId.Fishing => "钓鱼",
-            ModuleId.Wood => "批量砍树",
+            ModuleId.Wood => "砍树",
             _ => "获取统计"
         };
         Notify(name, value ? GetModule(module).Phase : "已停止");
