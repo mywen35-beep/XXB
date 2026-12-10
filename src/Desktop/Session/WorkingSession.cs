@@ -27,6 +27,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private readonly PortableStore store;
     private readonly DispatcherTimer timer;
     private StaminaScanWorker? staminaWorker;
+    /// <summary>最近一次检测到体力耗尽的时间戳（Stopwatch）。寻路时据此短暂停掉右下角 Tab 采样。</summary>
+    private long staminaEmptyAt;
     private readonly object logsLock = new();
     private readonly object logWriteLock = new();
     private readonly List<LogEntry> logs = [];
@@ -762,9 +764,13 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             () => capture.Latest.Frame,
             () => FishingOptions.StaminaVision,
             () => SafeMode || CalibrationRunning,
-            onDetected: inputSent => Log(LogLevel.Normal, "体力", inputSent
-                ? "检测到体力不足，已发送补充按键"
-                : "检测到体力不足，当前安全条件下未发送补充按键"),
+            onDetected: inputSent =>
+            {
+                Volatile.Write(ref staminaEmptyAt, Stopwatch.GetTimestamp());
+                Log(LogLevel.Normal, "体力", inputSent
+                    ? "检测到体力不足，已发送补充按键"
+                    : "检测到体力不足，当前安全条件下未发送补充按键");
+            },
             onError: error => Log(LogLevel.Error, "体力", $"独立检测失败：{error.Message}"));
     }
 

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Reflection;
 using System.Windows;
+using XXB.Desktop.ChildSession;
 using XXB.Desktop.Controls;
 using XXB.Desktop.Session;
 using XXB.Desktop.ViewModels;
@@ -209,13 +210,41 @@ public partial class MainWindow : WorkbenchWindow
         }
     }
 
+    internal async Task<string?> ShutdownChildSessionAsync()
+    {
+        if (DataContext is not WorkbenchViewModel { IsChildSession: false })
+            return null;
+
+        if (childSessionWindow is { } childWindow)
+            return await childWindow.ShutdownAsync();
+
+        var childSessionId = ChildSessionRuntime.GetChildSessionId(out var queryError);
+        if (childSessionId is null)
+            return queryError is { } errorCode
+                ? $"无法检查桌面分身子会话状态：{new Win32Exception(errorCode).Message}"
+                : null;
+
+        try
+        {
+            await ChildSessionRuntime.LogoffAndWaitAsync(childSessionId.Value);
+            return null;
+        }
+        catch (Exception error)
+        {
+            var remainingSessionId = ChildSessionRuntime.GetChildSessionId(out var remainingQueryError);
+            if (remainingQueryError is null && remainingSessionId != childSessionId)
+                return null;
+
+            return $"退出时注销桌面分身子会话失败：{error.GetBaseException().Message}";
+        }
+    }
+
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
         if (!e.Cancel)
         {
             ReleaseModuleHotkeys();
-            childSessionWindow?.Shutdown();
             previewWindow?.Close();
         }
     }

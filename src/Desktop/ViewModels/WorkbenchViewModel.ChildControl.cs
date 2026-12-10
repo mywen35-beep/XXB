@@ -14,12 +14,10 @@ internal sealed partial class WorkbenchViewModel
     private readonly ObservableCollection<string> childControlLogs = [];
     private readonly ChildSessionControlClient childControlClient = new();
     private IReadOnlyList<string> childFishingTemplates = [];
-    private ChildControlRecognitionGroup[] childRecognitionGroups = [];
     private DispatcherTimer? childControlTimer;
     private uint? childControlSessionId;
     private long childControlLastLogSequence;
     private string childControlStatus = "尚未连接到分身会话";
-    private string childRecognitionRuntime = "尚未运行";
     private string? childSelectedFishingTemplate;
     private string? pendingChildFishingTemplate;
     private bool childCanSelectFishingTemplate;
@@ -30,12 +28,10 @@ internal sealed partial class WorkbenchViewModel
     private bool childSessionGameLaunchInProgress;
     private uint? automaticChildGameLaunchAttemptedSessionId;
     private uint? pendingAutomaticChildGameLaunchSessionId;
-    private int childRecognitionTotalCount;
 
     private void InitializeChildControl()
     {
         childControlModules.Add(new ChildModuleControl(this, ModuleId.Fishing, "钓鱼"));
-        childControlModules.Add(new ChildModuleControl(this, ModuleId.Recognition, "分身获取统计"));
         ToggleChildModule = new UiCommand(parameter =>
         {
             if (parameter is ChildModuleControl module)
@@ -85,9 +81,6 @@ internal sealed partial class WorkbenchViewModel
     public bool CanSelectChildFishingTemplate =>
         !isChildSession && childControlXxbRunning && childCanSelectFishingTemplate &&
         !childTemplateRequestInProgress;
-    public string ChildRecognitionRuntime => childRecognitionRuntime;
-    public int ChildRecognitionTotalCount => childRecognitionTotalCount;
-    public IReadOnlyList<ChildControlRecognitionGroup> ChildRecognitionGroups => childRecognitionGroups;
     internal event EventHandler? ChildXxbLaunchRequested;
     internal event EventHandler? ChildSessionGameLaunchRequested;
 
@@ -132,9 +125,6 @@ internal sealed partial class WorkbenchViewModel
         childFishingTemplates = [];
         childSelectedFishingTemplate = null;
         childCanSelectFishingTemplate = false;
-        childRecognitionRuntime = "尚未运行";
-        childRecognitionTotalCount = 0;
-        childRecognitionGroups = [];
         NotifyChildSnapshot();
         if (sessionId is not null)
         {
@@ -325,21 +315,6 @@ internal sealed partial class WorkbenchViewModel
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
         }
         childCanSelectFishingTemplate = response.CanSelectFishingTemplate;
-        if (childRecognitionRuntime != response.RecognitionRuntime)
-        {
-            childRecognitionRuntime = response.RecognitionRuntime;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionRuntime)));
-        }
-        if (childRecognitionTotalCount != response.RecognitionTotalCount)
-        {
-            childRecognitionTotalCount = response.RecognitionTotalCount;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionTotalCount)));
-        }
-        if (!RecognitionGroupsEqual(childRecognitionGroups, response.RecognitionGroups))
-        {
-            childRecognitionGroups = response.RecognitionGroups;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionGroups)));
-        }
 
         foreach (var entry in response.Logs.OrderBy(entry => entry.Sequence))
         {
@@ -477,9 +452,6 @@ internal sealed partial class WorkbenchViewModel
         childCanSelectFishingTemplate = false;
         childFishingTemplates = [];
         childSelectedFishingTemplate = null;
-        childRecognitionRuntime = "尚未运行";
-        childRecognitionTotalCount = 0;
-        childRecognitionGroups = [];
         foreach (var module in childControlModules)
             module.UpdateRemoteState(false, "未连接");
         NotifyChildSnapshot();
@@ -527,18 +499,7 @@ internal sealed partial class WorkbenchViewModel
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildFishingTemplates)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionRuntime)));
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionTotalCount)));
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognitionGroups)));
     }
-
-    private static bool RecognitionGroupsEqual(
-        IReadOnlyList<ChildControlRecognitionGroup> current,
-        IReadOnlyList<ChildControlRecognitionGroup> updated) =>
-        current.Count == updated.Count && current.Zip(updated).All(pair =>
-            pair.First.Habitat == pair.Second.Habitat &&
-            pair.First.TotalCount == pair.Second.TotalCount &&
-            pair.First.Counts.SequenceEqual(pair.Second.Counts));
 
     private static bool IsChildControlTransportError(Exception error) =>
         error is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException or

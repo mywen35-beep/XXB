@@ -84,8 +84,17 @@ internal static class ChildSessionRuntime
     }
 
     public static void Logoff(uint sessionId)
+        => Logoff(sessionId, wait: false);
+
+    public static async Task LogoffAndWaitAsync(uint sessionId)
     {
-        if (!WTSLogoffSession(nint.Zero, sessionId, false))
+        await Task.Run(() => Logoff(sessionId, wait: true))
+            .WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    private static void Logoff(uint sessionId, bool wait)
+    {
+        if (!WTSLogoffSession(nint.Zero, sessionId, wait))
             throw LastError("无法注销桌面分身子会话");
     }
 

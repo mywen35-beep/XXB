@@ -477,15 +477,22 @@ public partial class ChildSessionWindow : WorkbenchWindow
     private static extern int DwmSetWindowAttribute(
         nint windowHandle, int attribute, ref int attributeValue, int attributeSize);
 
-    internal void Shutdown()
+    internal async Task<string?> ShutdownAsync()
     {
         closeAfterShutdown = true;
         userStopRequested = true;
-        var error = StopSession();
-        Close();
-        if (error is not null)
-            MessageBox.Show(Application.Current?.MainWindow, error, "停止桌面分身",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+        var error = await StopSessionAsync(waitForLogoff: true);
+        var remainingSessionId = ChildSessionRuntime.GetChildSessionId(out var queryError);
+        if (remainingSessionId is null && queryError is null)
+        {
+            Close();
+            return null;
+        }
+
+        closeAfterShutdown = false;
+        return error ?? (queryError is { } errorCode
+            ? $"无法确认桌面分身子会话是否已结束：{new Win32Exception(errorCode).Message}"
+            : "Windows 尚未结束桌面分身子会话。");
     }
 
     internal void StopFromToolPage()
@@ -751,11 +758,14 @@ public partial class ChildSessionWindow : WorkbenchWindow
     }
 
     private string? StopSession()
+        => StopSessionAsync(waitForLogoff: false).GetAwaiter().GetResult();
+
+    private async Task<string?> StopSessionAsync(bool waitForLogoff)
     {
         StopMouseCapture();
         StopMouseInput();
         sessionGeneration++;
-        var sessionId = ChildSessionRuntime.GetChildSessionId();
+        var sessionId = ChildSessionRuntime.GetChildSessionId(out var queryError);
         if (sessionId is { } pendingSession)
             pendingLogoffSessionId = pendingSession;
         connectionStartedAt = null;
@@ -768,6 +778,9 @@ public partial class ChildSessionWindow : WorkbenchWindow
         automaticLaunchAttemptedSessionId = null;
 
         var errors = new List<string>();
+        if (sessionId is null && queryError is { } sessionQueryError)
+            errors.Add($"无法检查分身会话状态：{new Win32Exception(sessionQueryError).Message}");
+
         try
         {
             rdpHost?.Disconnect();
@@ -781,13 +794,16 @@ public partial class ChildSessionWindow : WorkbenchWindow
         {
             try
             {
-                ChildSessionRuntime.Logoff(id);
+                if (waitForLogoff)
+                    await ChildSessionRuntime.LogoffAndWaitAsync(id);
+                else
+                    ChildSessionRuntime.Logoff(id);
             }
             catch (Exception error)
             {
                 var detail = error.GetBaseException();
-                var sessionAlreadyEnded = detail is Win32Exception { NativeErrorCode: 2 }
-                    && ChildSessionRuntime.GetChildSessionId() != id;
+                var remainingSessionId = ChildSessionRuntime.GetChildSessionId(out var remainingQueryError);
+                var sessionAlreadyEnded = remainingQueryError is null && remainingSessionId != id;
                 if (!sessionAlreadyEnded)
                 {
                     var reason = detail is Win32Exception win32Error

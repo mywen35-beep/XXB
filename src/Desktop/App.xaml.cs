@@ -115,8 +115,8 @@ public partial class App : Application
             viewModel.InitializeUpdates(enabled: false);
         }
         MainWindow.Show();
-        viewModel.StartUpdateChecks();
         UpdateService.SignalUpdatedStartup(e.Args, succeeded: true);
+        viewModel.StartUpdateChecks();
         if (restoreShutdownMode)
             ShutdownMode = originalShutdownMode;
     }
@@ -130,7 +130,8 @@ public partial class App : Application
         if (closingSession)
             return;
 
-        var skipClosePrompt = exitRequestedFromTray;
+        var viewModel = window.DataContext as WorkbenchViewModel;
+        var skipClosePrompt = exitRequestedFromTray || viewModel?.IsUpdateRestartPending == true;
         exitRequestedFromTray = false;
         if (!skipClosePrompt && trayIcon is not null)
         {
@@ -162,7 +163,6 @@ public partial class App : Application
             }
         }
 
-        var viewModel = window.DataContext as WorkbenchViewModel;
         closingSession = true;
         var updateRestartPending = viewModel?.PrepareForApplicationClosing() == true;
 

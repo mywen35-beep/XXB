@@ -118,11 +118,6 @@
                     <TabItem Header="分身日志" Style="{StaticResource ChildSessionPageTab}">
                         <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildControlLogsPage}" />
                     </TabItem>
-                    <TabItem Header="分身获取统计" Style="{StaticResource ChildSessionPageTab}"
-                             controls:SlidingTabControl.SkipContentTransition="True">
-                        <ContentControl Content="{Binding}"
-                                        ContentTemplate="{StaticResource ChildRecognitionStatisticsPage}" />
-                    </TabItem>
                 </controls:SlidingTabControl>
             </StackPanel>
         </Grid>

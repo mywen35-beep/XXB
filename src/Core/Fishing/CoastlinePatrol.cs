@@ -5,7 +5,7 @@ public enum CoastlineDirection { Left = 0, Right = 1, Auto = 2 }
 
 public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
     int TargetX = 50, int ShoreGap = 120, double DockBack = 1.5, double DockRight = 3, double DockForward = 3,
-    double DockCooldown = 3, int DockConfirm = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
+    double DockCooldown = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
     bool AllowSeaOnlyNavigation = false, int MouseStepMilliseconds = 40)
 {
     public CoastlineDirection Direction { get; init; } = CoastlineDirection.Right;
@@ -13,7 +13,7 @@ public sealed record CoastlineOptions(string Model = "", int Confidence = 35, in
 
 public readonly record struct CoastlineObservation(double? Heading, double? Gap, bool DockInLane,
     bool Footing, bool RightClear, bool BackClear, bool ForwardClear,
-    bool BackRightClear = false, bool ForwardRightClear = false, CoastlineMotionState Motion = CoastlineMotionState.Unknown)
+    bool BackRightClear = false, bool ForwardRightClear = false)
 {
     public bool SeaOnlyFallback { get; init; }
     /// <summary>巡线带内没拟合到岸线、改由全屏拟合得到的定向（此时不转视角，只按方向键走）。</summary>
@@ -318,7 +318,6 @@ public readonly record struct CoastlineDecision(MovementKeys Keys, int Turn, str
     public bool SprintAllowed => !DockDetour && !Stop &&
         (Keys & (MovementKeys.Left | MovementKeys.Right)) != MovementKeys.None;
 }
-public enum CoastlineMotionState { Unknown, Moving, Stuck }
 
 public sealed class CoastlinePatrol(CoastlineOptions options)
 {
@@ -349,7 +348,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     private CoastlineDirection activeDirection = options.Direction == CoastlineDirection.Auto
         ? CoastlineDirection.Left
         : options.Direction;
-    private int dockHits;
     private int turnDirection = -1;
     private bool steering;
     private bool autoReverseLatched;
@@ -368,7 +366,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         unresolvedSince = null;
         previousUpdate = null;
         unresolvedPhase = null;
-        dockHits = 0;
         turnDirection = -1;
         steering = false;
         heading = null;
@@ -419,7 +416,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             return ReverseDirection(now);
         }
 
-        var stuck = !safeMode && sample.Motion == CoastlineMotionState.Stuck;
         var direction = activeDirection == CoastlineDirection.Left ? -1 : 1;
         var sideKey = direction < 0 ? MovementKeys.Left : MovementKeys.Right;
         var sideLabel = direction < 0 ? "左移" : "右移";
@@ -429,8 +425,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         var forwardSideClear = direction < 0 ? sample.ForwardLeftClear : sample.ForwardRightClear;
         if (dockSince is { } start)
         {
-            if (stuck)
-                return new(MovementKeys.None, 0, "绕行码头时人物卡住", Stop: true) { DockDetour = true };
             // 自动换向模式用固定节奏（S 1.0s → A/D 2.0s → W 3.0s，无冷却）；手动左/右巡线仍读界面上的码头动作参数。
             var autoDock = options.Direction == CoastlineDirection.Auto;
             var backSeconds = autoDock ? AutoDockBack.TotalSeconds : options.DockBack;
@@ -447,7 +441,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             if (elapsed < backSeconds + sideSeconds + forwardSeconds + cooldownSeconds)
                 return new(MovementKeys.None, 0, "绕行码头：等待") { DockDetour = true };
             dockSince = null;
-            dockHits = 0;
             if (pendingAutoReverse)
             {
                 pendingAutoReverse = false;
@@ -456,18 +449,11 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         }
         if (dockInLane)
         {
-            if (++dockHits >= options.DockConfirm)
-            {
-                dockSince = now;
-                unresolvedSince = null;
-                return new(MovementKeys.Back, 0, "绕行码头：后退") { DockDetour = true };
-            }
-            return new(MovementKeys.None, 0, direction < 0 ? "确认左前方码头" : "确认右前方码头")
-            {
-                DockDetour = true
-            };
+            // 只要巡线带上出现码头，立刻进入绕码头序列，不再做多帧确认。
+            dockSince = now;
+            unresolvedSince = null;
+            return new(MovementKeys.Back, 0, "绕行码头：后退") { DockDetour = true };
         }
-        dockHits = 0;
         if (sample.Heading is not { } observed)
         {
             heading = null;
@@ -670,7 +656,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             : CoastlineDirection.Left;
         autoReverseCooldownUntil = now + AutoReverseCooldown;
         heading = null;
-        dockHits = 0;
         steering = false;
         unresolvedSince = null;
         unresolvedPhase = null;

@@ -29,6 +29,8 @@ internal sealed partial class WorkbenchViewModel
     public string UpdateReleaseNotesHeading => availableUpdate is { } update
         ? $"XXB {update.Version} 更新内容"
         : "更新内容";
+    internal bool IsUpdateRestartPending => updateRestartPending;
+
     internal bool PrepareForApplicationClosing()
     {
         if (updateRestartPending)
@@ -92,15 +94,20 @@ internal sealed partial class WorkbenchViewModel
 
             if (manual || (promptOnUpdate && automaticallyPromptedVersions.Add(update.Version)))
             {
-                if (ShowUpdateActionDialog(update, result.SourceWarning) is { } action)
+                while (ShowUpdateActionDialog(update, result.SourceWarning) is { } action)
                 {
                     if (action == UpdateAvailableDialog.UpdateAction.AutomaticUpdate)
-                        await DownloadAndApplyUpdateAsync(update);
+                    {
+                        if (await DownloadAndApplyUpdateAsync(update))
+                            return;
+                    }
                     else
+                    {
                         await DownloadPortablePackageAsync(update);
+                        return;
+                    }
                 }
-                else
-                    SetUpdateStatus($"已跳过版本 {update.Version}，软件可继续使用。");
+                SetUpdateStatus($"已跳过版本 {update.Version}，软件可继续使用。");
             }
             else if (!manual)
             {
@@ -118,7 +125,7 @@ internal sealed partial class WorkbenchViewModel
         }
     }
 
-    private async Task DownloadAndApplyUpdateAsync(
+    private async Task<bool> DownloadAndApplyUpdateAsync(
         UpdateService.AvailableUpdate update)
     {
         while (true)
@@ -128,7 +135,7 @@ internal sealed partial class WorkbenchViewModel
             try
             {
                 if (updateService is null)
-                    return;
+                    return true;
 
                 var progress = new Progress<UpdateService.UpdateDownloadProgress>(value =>
                 {
@@ -138,21 +145,23 @@ internal sealed partial class WorkbenchViewModel
                     SetUpdateStatus(
                         $"正在从 {GetUpdateSourceName(value.Source)} 下载 {value.AssetName}{percent}");
                 });
-                SetUpdateStatus("正在准备自动更新（优先尝试 GitCode，失败后切换 GitHub）…");
+                SetUpdateStatus("正在查找增量包（优先尝试 GitCode，失败后切换 GitHub）…");
                 var downloaded = await updateService.DownloadAsync(update, progress, cancellation.Token);
-                if (downloaded.FallbackMessage is { } fallback)
-                    SetUpdateStatus(fallback);
-
                 updateService.StartUpdater(downloaded);
                 updateRestartPending = true;
                 SetUpdateStatus("更新包已校验，正在关闭并替换程序…");
                 Application.Current.MainWindow?.Close();
-                return;
+                return true;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 SetUpdateStatus("更新下载已取消，软件可继续使用。");
-                return;
+                return true;
+            }
+            catch (UpdateService.LocalSaveException error)
+            {
+                ShowLocalSaveFailure(error);
+                return false;
             }
             catch (Exception error)
             {
@@ -160,15 +169,14 @@ internal sealed partial class WorkbenchViewModel
                 SetUpdateStatus($"更新失败：{message}");
                 var choice = MessageBox.Show(
                     Application.Current.MainWindow,
-                    $"{message}\n\n重试：再次按 GitCode 优先、GitHub 备用尝试\n取消：取消更新",
+                    $"{message}\n\n重试：重新尝试下载增量包\n取消：返回更新窗口",
                     "XXB 更新失败",
                     MessageBoxButton.RetryCancel,
                     MessageBoxImage.Error);
                 if (choice == MessageBoxResult.Retry)
                     continue;
 
-                SetUpdateStatus($"已取消更新版本 {update.Version}，软件可继续使用。");
-                return;
+                return false;
             }
             finally
             {
@@ -209,6 +217,11 @@ internal sealed partial class WorkbenchViewModel
                 SetUpdateStatus("便携包下载已取消，软件可继续使用。");
                 return;
             }
+            catch (UpdateService.LocalSaveException error)
+            {
+                ShowLocalSaveFailure(error);
+                return;
+            }
             catch (Exception error)
             {
                 var message = error.GetBaseException().Message;
@@ -231,6 +244,13 @@ internal sealed partial class WorkbenchViewModel
                     updateDownloadCancellation = null;
             }
         }
+    }
+
+    private void ShowLocalSaveFailure(UpdateService.LocalSaveException error)
+    {
+        SetUpdateStatus(error.Message);
+        MessageBox.Show(Application.Current.MainWindow, error.Message,
+            "XXB 更新包保存失败", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     private static string GetUpdateSourceName(UpdateService.UpdateDownloadSource source) =>

@@ -9,7 +9,8 @@ using System.Text.Json.Serialization;
 
 namespace XXB.Desktop.Updates;
 
-internal sealed class UpdateService(string packageRoot, string updaterPath, Version currentVersion)
+internal sealed class UpdateService(
+    string packageRoot, string updaterPath, Version currentVersion, HttpClient? downloadClient = null)
 {
     private const string GitCodeApiRoot = "https://api.gitcode.com/api/v5/repos/MYWENT/XXB";
     private const string GitHubApiRoot = "https://api.github.com/repos/mywen35-beep/XXB";
@@ -24,18 +25,22 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
 
     public static UpdateService? CreateForPortableInstall()
     {
-        var appDirectory = Path.GetFullPath(AppContext.BaseDirectory)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var appInfo = new DirectoryInfo(appDirectory);
-        if (!appInfo.Name.Equals("app", StringComparison.OrdinalIgnoreCase) ||
-            appInfo.Parent is not { } packageRoot ||
-            !File.Exists(Path.Combine(appInfo.FullName, ".xxb-portable")))
+        if (GetPortableRoot(AppContext.BaseDirectory) is not { } packageRoot)
             return null;
 
-        var updaterPath = Path.Combine(packageRoot.FullName, "XXB.Updater.exe");
+        var updaterPath = Path.Combine(packageRoot, "XXB.Updater.exe");
         var currentVersion = Assembly.GetEntryAssembly()?.GetName().Version;
         return currentVersion is not null && File.Exists(updaterPath)
-            ? new UpdateService(packageRoot.FullName, updaterPath, currentVersion)
+            ? new UpdateService(packageRoot, updaterPath, currentVersion)
+            : null;
+    }
+
+    internal static string? GetPortableRoot(string baseDirectory)
+    {
+        var appDirectory = new DirectoryInfo(Path.GetFullPath(baseDirectory));
+        return appDirectory.Name.Equals("app", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(Path.Combine(appDirectory.FullName, ".xxb-portable"))
+            ? appDirectory.Parent?.FullName
             : null;
     }
 
@@ -107,20 +112,28 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         var failures = new List<string>();
         foreach (var source in Enum.GetValues<UpdateDownloadSource>())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var assets = await GetDownloadAssetsAsync(update, source, cancellationToken);
-                return await DownloadUpdateFromSourceAsync(
-                    assets, update.Version, source, progress, cancellationToken);
+                if (assets.Delta is not { } delta)
+                {
+                    failures.Add($"{GetSourceName(source)}：没有从 v{CurrentVersion} 到 v{update.Version} 的增量包。");
+                    continue;
+                }
+
+                var path = Path.Combine(updateDirectory, $"{Guid.NewGuid():N}.zip");
+                await DownloadAssetAsync(delta, path, source, progress, cancellationToken);
+                return new DownloadedUpdate(path, delta.Sha256, update.Version);
             }
-            catch (Exception error) when (error is not OperationCanceledException)
+            catch (Exception error) when (IsSourceFailure(error, cancellationToken))
             {
                 failures.Add($"{GetSourceName(source)}：{error.GetBaseException().Message}");
             }
         }
 
         throw new InvalidOperationException(
-            $"GitCode 和 GitHub 都未能提供有效的更新包。\n{string.Join(Environment.NewLine, failures)}");
+            $"增量更新不可用。可返回更新窗口，选择下载完整便携包。\n{string.Join(Environment.NewLine, failures)}");
     }
 
     public async Task<DownloadedPortablePackage> DownloadPortablePackageAsync(
@@ -131,6 +144,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         var failures = new List<string>();
         foreach (var source in Enum.GetValues<UpdateDownloadSource>())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var assets = await GetDownloadAssetsAsync(update, source, cancellationToken);
@@ -138,7 +152,7 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
                 await DownloadAssetAsync(assets.Full, destination, source, progress, cancellationToken);
                 return new DownloadedPortablePackage(destination, source);
             }
-            catch (Exception error) when (error is not OperationCanceledException)
+            catch (Exception error) when (IsSourceFailure(error, cancellationToken))
             {
                 failures.Add($"{GetSourceName(source)}：{error.GetBaseException().Message}");
             }
@@ -147,6 +161,10 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         throw new InvalidOperationException(
             $"GitCode 和 GitHub 都未能下载完整便携包。\n{string.Join(Environment.NewLine, failures)}");
     }
+
+    private static bool IsSourceFailure(Exception error, CancellationToken cancellationToken) =>
+        error is HttpRequestException or IOException or InvalidDataException or JsonException or TimeoutException ||
+        error is OperationCanceledException && !cancellationToken.IsCancellationRequested;
 
     public void StartUpdater(DownloadedUpdate update)
     {
@@ -183,13 +201,9 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
             !Guid.TryParseExact(args[tokenIndex + 1], "N", out _))
             return;
 
-        var appDirectory = Path.GetFullPath(AppContext.BaseDirectory);
-        if (!Path.GetFileName(appDirectory).Equals("app", StringComparison.OrdinalIgnoreCase) ||
-            !File.Exists(Path.Combine(appDirectory, ".xxb-portable")))
+        if (GetPortableRoot(AppContext.BaseDirectory) is not { } packageRoot)
             return;
 
-        var packageRoot = Directory.GetParent(appDirectory)?.FullName
-            ?? throw new InvalidOperationException("无法确定便携版目录。");
         var suffix = succeeded ? "ack" : "failed";
         var signalPath = Path.Combine(packageRoot, ".xxb-update", $"started-{args[tokenIndex + 1]}.{suffix}");
         using var signal = new FileStream(signalPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
@@ -315,36 +329,6 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         return candidate.Assets;
     }
 
-    private async Task<DownloadedUpdate> DownloadUpdateFromSourceAsync(
-        UpdateAssets assets,
-        string targetVersion,
-        UpdateDownloadSource source,
-        IProgress<UpdateDownloadProgress>? progress,
-        CancellationToken cancellationToken)
-    {
-        Exception? deltaFailure = null;
-        if (assets.Delta is { } delta)
-        {
-            try
-            {
-                var deltaPath = GetUpdatePackagePath();
-                await DownloadAssetAsync(delta, deltaPath, source, progress, cancellationToken);
-                return new DownloadedUpdate(deltaPath, delta.Sha256, targetVersion, source, true, null);
-            }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                deltaFailure = error;
-            }
-        }
-
-        var fullPath = GetUpdatePackagePath();
-        await DownloadAssetAsync(assets.Full, fullPath, source, progress, cancellationToken);
-        var fallbackMessage = assets.Delta is null
-            ? "当前版本没有匹配的增量包，已改用完整包。"
-            : $"增量包下载或校验失败，已改用完整包：{deltaFailure?.GetBaseException().Message}";
-        return new DownloadedUpdate(fullPath, assets.Full.Sha256, targetVersion, source, false, fallbackMessage);
-    }
-
     private UpdateAssets CreateGitCodeAssets(UpdateManifest manifest, Version releaseVersion)
     {
         ValidateManifest(manifest, releaseVersion, "GitCode");
@@ -448,45 +432,58 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
         return new GitHubReleaseAsset(asset.Name, uri.AbsoluteUri);
     }
 
-    private async Task<string> DownloadAssetAsync(
+    private async Task DownloadAssetAsync(
         UpdateAsset asset,
         string destination,
         UpdateDownloadSource source,
         IProgress<UpdateDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var temporaryPath = $"{destination}.{Guid.NewGuid():N}.download";
+        using var response = await (downloadClient ?? Client).GetAsync(
+            asset.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength is > MaximumDownloadBytes)
+            throw new InvalidDataException("更新包超过允许大小。");
+
+        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+        var ownsTemporaryFile = false;
         try
         {
-            using var response = await Client.GetAsync(
-                asset.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength is > MaximumDownloadBytes)
-                throw new InvalidDataException("更新包超过允许大小。");
-
-            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                131_072, FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[131_072];
             long total = 0;
-            while (true)
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            await using (var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write,
+                             FileShare.None, buffer.Length, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                var read = await ReadWithIdleTimeoutAsync(input, buffer, cancellationToken);
-                if (read == 0)
-                    break;
-                total += read;
-                if (total > MaximumDownloadBytes)
-                    throw new InvalidDataException("更新包超过允许大小。");
+                ownsTemporaryFile = true;
+                while (true)
+                {
+                    int read;
+                    try
+                    {
+                        read = await ReadWithIdleTimeoutAsync(input, buffer, cancellationToken);
+                    }
+                    catch (IOException error)
+                    {
+                        throw new HttpRequestException("更新包下载连接中断。", error);
+                    }
+                    if (read == 0)
+                        break;
+                    total += read;
+                    if (total > MaximumDownloadBytes)
+                        throw new InvalidDataException("更新包超过允许大小。");
 
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                hash.AppendData(buffer, 0, read);
-                progress?.Report(new UpdateDownloadProgress(source, asset.Name, total,
-                    response.Content.Headers.ContentLength ?? asset.SizeBytes));
+                    await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    hash.AppendData(buffer, 0, read);
+                    progress?.Report(new UpdateDownloadProgress(source, asset.Name, total,
+                        response.Content.Headers.ContentLength ?? asset.SizeBytes));
+                }
+
+                await output.FlushAsync(cancellationToken);
             }
 
-            await output.FlushAsync(cancellationToken);
             if (asset.SizeBytes > 0 && total != asset.SizeBytes)
                 throw new InvalidDataException("更新包大小与清单不一致。");
 
@@ -495,20 +492,28 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
                     Convert.FromHexString(actualHash), Convert.FromHexString(asset.Sha256)))
                 throw new InvalidDataException("更新包 SHA-256 校验失败。");
 
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, destination);
-            return destination;
+            ownsTemporaryFile = false;
         }
-        catch
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            File.Delete(temporaryPath);
-            throw;
+            throw new LocalSaveException(destination, error);
         }
-    }
-
-    private string GetUpdatePackagePath()
-    {
-        Directory.CreateDirectory(updateDirectory);
-        return Path.Combine(updateDirectory, $"{Guid.NewGuid():N}.zip");
+        finally
+        {
+            if (ownsTemporaryFile)
+            {
+                try
+                {
+                    File.Delete(temporaryPath);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Debug.WriteLine(error);
+                }
+            }
+        }
     }
 
     private string GetUniquePortablePackagePath(string assetName)
@@ -528,7 +533,8 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
                 return path;
         }
 
-        throw new IOException("当前文件夹中已有过多同名便携包。");
+        throw new LocalSaveException(Path.Combine(packageRoot, fileName),
+            new IOException("当前文件夹中已有过多同名便携包。"));
     }
 
     private static string GetSourceName(UpdateDownloadSource source) =>
@@ -778,10 +784,12 @@ internal sealed class UpdateService(string packageRoot, string updaterPath, Vers
     internal sealed record DownloadedUpdate(
         string PackagePath,
         string Sha256,
-        string Version,
-        UpdateDownloadSource Source,
-        bool IsDelta,
-        string? FallbackMessage);
+        string Version);
+
+    internal sealed class LocalSaveException(string path, Exception error)
+        : Exception($"无法保存更新包到 {path}：{error.Message}", error)
+    {
+    }
 
     internal sealed record DownloadedPortablePackage(
         string PackagePath,

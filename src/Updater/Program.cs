@@ -14,7 +14,7 @@ internal static class Program
     private const long MaximumArchiveBytes = 4L * 1024 * 1024 * 1024;
     private const string PortableMarker = ".xxb-portable";
     private static readonly TimeSpan ApplicationExitTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan UpdatedStartupTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan UpdatedStartupTimeout = TimeSpan.FromMinutes(2);
     private static readonly string[] RequiredRuntimeFiles =
     [
         "XXB.exe",
@@ -106,8 +106,8 @@ internal static class Program
 
             PreserveNvidiaRuntime(appDirectory, stageDirectory);
             ValidateStagedApplication(stageDirectory, arguments.TargetVersion);
-            SwapAndRestart(appDirectory, stageDirectory, backupDirectory, failedDirectory,
-                arguments.StartupToken, workDirectory);
+            SwapAndRestart(appDirectory, stageDirectory, backupDirectory, failedDirectory, packagePath,
+                arguments.StartupToken, workDirectory, currentVersion, arguments.TargetVersion);
         }
         finally
         {
@@ -420,8 +420,11 @@ internal static class Program
         string stageDirectory,
         string backupDirectory,
         string failedDirectory,
+        string packagePath,
         string startupToken,
-        string workDirectory)
+        string workDirectory,
+        string previousVersion,
+        string targetVersion)
     {
         var originalMoved = false;
         RestartManagerSession? restartManager = null;
@@ -481,17 +484,7 @@ internal static class Program
 
             originalMoved = true;
             MoveDirectoryWithRetry(stageDirectory, appDirectory);
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = Path.Combine(appDirectory, "XXB.exe"),
-                WorkingDirectory = appDirectory,
-                UseShellExecute = false
-            };
-            startInfo.ArgumentList.Add("--update-startup-token");
-            startInfo.ArgumentList.Add(startupToken);
-            using var updatedProcess = Process.Start(startInfo);
-            if (updatedProcess is null)
-                throw new InvalidOperationException("无法重新启动 XXB。");
+            StartApplication(appDirectory, startupToken);
             WaitForUpdatedStartup(signalPath, failurePath);
         }
         catch (Exception updateFailure)
@@ -525,15 +518,16 @@ internal static class Program
             {
                 try
                 {
+                    if (ReadApplicationVersion(backupDirectory) != previousVersion)
+                        throw new InvalidDataException($"本次备份的版本与预期的 v{previousVersion} 不符。");
                     MoveDirectoryWithRetry(backupDirectory, appDirectory);
+                    restored = ReadApplicationVersion(appDirectory) == previousVersion;
                 }
                 catch (Exception error)
                 {
                     rollbackFailure = CombineFailures(rollbackFailure, error.Message);
                 }
             }
-            restored = Directory.Exists(appDirectory) && !Directory.Exists(backupDirectory);
-
             if (!restored)
             {
                 var backupMessage = Directory.Exists(backupDirectory)
@@ -544,27 +538,22 @@ internal static class Program
                     updateFailure);
             }
 
+            var restoredMessage = $"已恢复 v{previousVersion}，程序目录：{appDirectory}";
+            TraceUpdateResult(appDirectory, $"v{targetVersion} 启动失败：{updateFailure.Message}\n{restoredMessage}");
             TryDeleteDirectory(failedDirectory);
             try
             {
-                using var restoredProcess = Process.Start(new ProcessStartInfo
-                {
-                    FileName = Path.Combine(appDirectory, "XXB.exe"),
-                    WorkingDirectory = appDirectory,
-                    UseShellExecute = false
-                });
-                if (restoredProcess is null)
-                    throw new InvalidOperationException("Windows 未能启动已恢复的程序。");
+                StartApplication(appDirectory);
             }
             catch (Exception error)
             {
                 throw new IOException(
-                    $"新版本启动失败，旧版本文件已恢复到：{appDirectory}，但自动启动旧版本失败：{error.Message}",
+                    $"新版本启动失败。{restoredMessage}。自动启动旧版本失败：{error.Message}",
                     updateFailure);
             }
 
             throw new InvalidOperationException(
-                $"新版本启动失败，旧版本已恢复并重新启动。{updateFailure.Message}",
+                $"新版本启动失败。{restoredMessage}，并已重新启动。\n{updateFailure.Message}",
                 updateFailure);
         }
         finally
@@ -580,8 +569,30 @@ internal static class Program
         }
 
         TryDeleteDirectory(backupDirectory);
-        if (!Directory.Exists(backupDirectory))
-            TryDeleteDirectory(workDirectory);
+        try
+        {
+            File.Delete(signalPath);
+            File.Delete(packagePath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Debug.WriteLine(error);
+        }
+    }
+
+    private static void TraceUpdateResult(string appDirectory, string message)
+    {
+        var logDirectory = Path.Combine(Path.GetDirectoryName(appDirectory)!, "data", "logs");
+        try
+        {
+            Directory.CreateDirectory(logDirectory);
+            File.AppendAllText(Path.Combine(logDirectory, "update.log"),
+                $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Debug.WriteLine(error);
+        }
     }
 
     private static DialogResult ShowLockedDirectoryDialog(
@@ -629,16 +640,24 @@ internal static class Program
             MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
     }
 
-    private static void StartApplication(string appDirectory)
+    private static void StartApplication(string appDirectory, string? startupToken = null)
     {
-        using var process = Process.Start(new ProcessStartInfo
+        var packageRoot = Path.GetDirectoryName(appDirectory)!;
+        var startInfo = new ProcessStartInfo
         {
-            FileName = Path.Combine(appDirectory, "XXB.exe"),
-            WorkingDirectory = appDirectory,
+            FileName = Path.Combine(packageRoot, "XXB.exe"),
+            WorkingDirectory = packageRoot,
             UseShellExecute = false
-        });
+        };
+        if (startupToken is not null)
+        {
+            startInfo.ArgumentList.Add("--update-startup-token");
+            startInfo.ArgumentList.Add(startupToken);
+        }
+
+        using var process = Process.Start(startInfo);
         if (process is null)
-            throw new InvalidOperationException("Windows 未能重新启动旧版程序。");
+            throw new InvalidOperationException("Windows 未能重新启动 XXB。");
     }
 
     private static void WaitForUpdatedStartup(string signalPath, string failurePath)

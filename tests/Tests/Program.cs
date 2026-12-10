@@ -309,8 +309,8 @@ internal static partial class Program
         frame = frame with { Fish = fish };
         At(0.6, frame);
         Check(At(1.2, frame).Select(action => action.Kind)
-                .SequenceEqual([ActionKind.ReleaseLeft, ActionKind.PressLeft]),
-            "cast after range dwell releases any stale press before clicking");
+                .SequenceEqual([ActionKind.PressLeft]),
+            "cast after range dwell presses once without releasing first");
         frame = frame with { Float = new FishingPoint(668, 382, 2) };
         At(1.8, frame);
         At(1.9, frame);
@@ -466,11 +466,10 @@ internal static partial class Program
         Check(At(0, frame with { Fish = new(900, 400, 0) }).Length == 0 &&
             !cycle.IsFishConfirmed(TimeSpan.Zero),
             "a single hit does not confirm the target");
-        Check(At(.33, frame with { Fish = new(900, 400, 0) }).Length == 0 &&
-            !cycle.IsFishConfirmed(TimeSpan.FromSeconds(.33)),
-            "two hits still wait for the 400ms confirmation span");
-        Check(At(.66, frame with { Fish = new(900, 400, 0) }).Single() == new FishingAction(ActionKind.Move, 0, 750),
-            "a 3Hz window confirms the target by elapsed time instead of a five-frame count");
+        Check(At(.33, frame with { Fish = new(900, 400, 0) }).Single() ==
+            new FishingAction(ActionKind.Move, 0, 750) &&
+            cycle.IsFishConfirmed(TimeSpan.FromSeconds(.33)),
+            "two hits confirm the target once the 200ms confirmation span is reached");
 
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         At(0, frame with { Fish = new(200, 400, 0) });
@@ -484,7 +483,7 @@ internal static partial class Program
         for (var index = 0; index <= 5; index++)
             At(index / 10d, frame with { Fish = new(960, 400, 0) });
         At(.6, frame);
-        Check(At(1.2, frame with { Float = null }).Single().Kind == ActionKind.ReleaseLeft &&
+        Check(At(1.7, frame with { Float = null }).Single().Kind == ActionKind.ReleaseLeft &&
             cycle.Stage == FishingStage.Align && cycle.LastTransition?.Reason == FishingTransitionReason.FloatTimeout,
             "missing bobber is a timeout with the original rollback action");
 
@@ -513,15 +512,18 @@ internal static partial class Program
             cycle.LastTransition?.Reason == FishingTransitionReason.BiteTimeout, "no bite keeps the existing retrial action");
 
         cycle = new FishingCycle(new() { Reel = false, RangeDwell = 0, CastMotion = new(ClosedLoop: false) });
-        frame = frame with { Fish = new FishingPoint(960, 400, 0), Bite = true };
+        frame = frame with { Fish = new FishingPoint(960, 400, 0), Bite = true, Float = null };
         for (var index = 0; index <= 5; index++)
             At(index / 10d, frame);
         frame = frame with { Fish = fish };
         Check(At(.6, frame).Select(action => action.Kind)
-                .SequenceEqual([ActionKind.ReleaseLeft, ActionKind.PressLeft]),
+                .SequenceEqual([ActionKind.PressLeft]),
             "reel off does not suppress casting");
-        At(1.2, frame);
-        Check(At(1.3, frame).Last().Kind == ActionKind.ReleaseLeft && cycle.Stage == FishingStage.Search,
+        Check(At(1.2, frame).Length == 0 && cycle.Stage == FishingStage.Cast,
+            "the cast keeps watching for the bobber inside the first second");
+        Check(At(1.7, frame).Single().Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Align &&
+            cycle.LastTransition?.Reason == FishingTransitionReason.FloatTimeout,
             "reel off skips waiting for a bite after casting");
         Console.WriteLine("PASS fishing cycle replay");
     }
@@ -590,7 +592,7 @@ internal static partial class Program
         using var cancellation = new CancellationTokenSource();
         capture.Start(new WindowIdentity("first", "test.exe", ""));
 
-        var detector = new FishingDetectionLoop(capture, null, null, null, null,
+        var detector = new FishingDetectionLoop(capture, null, null, null,
             lineOptions, coastOptions, useCoast: false, cancellation.Token);
         try
         {
@@ -914,12 +916,6 @@ internal static partial class Program
         Check(leftPatrol.Update(blockedLeft, TimeSpan.FromSeconds(.2), false) is
             { Keys: MovementKeys.None, Stop: false },
             "do not substitute the right-side route when the selected left route is blocked");
-        // 卡住与「无可走线路」都不再触发停止：运动判定被忽略，照常巡线（按键为空时只保持转向）。
-        var stuck = sample with { Motion = CoastlineMotionState.Stuck };
-        Check(patrol.Update(stuck, TimeSpan.FromSeconds(2), false) is { Keys: MovementKeys.Right, Stop: false } &&
-            patrol.Update(stuck with { BackClear = false }, TimeSpan.FromSeconds(2.1), false) is { Stop: false },
-            "ignore stuck motion and keep patrolling without stopping");
-
         var dock = sample with { DockInLane = true };
         patrol = new CoastlinePatrol(options);
         patrol.Update(dock, TimeSpan.FromSeconds(1), false);
@@ -946,7 +942,6 @@ internal static partial class Program
                 DockDetour = true
             }.SprintAllowed == false,
             "only lateral shoreline patrol legs may sprint (pure W/S distance fixes and dock bypass may not)");
-        Check(patrol.Update(stuck, TimeSpan.FromSeconds(9.1), false).Stop, "interrupt dock sequence when stuck");
         var dockOnLeft = sample with { LeftDockInLane = true };
         leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
         leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1), false);
@@ -1020,47 +1015,6 @@ internal static partial class Program
         Console.WriteLine("PASS coastline geometry, directional movement, dock bypass and recovery replay");
     }
 
-    private static void TestCoastlineMotion()
-    {
-        const int width = 160, height = 90;
-        var ground = Enumerable.Repeat((byte)2, width * height).ToArray();
-        CapturedFrame Pattern(int offset)
-        {
-            var pixels = new byte[width * height * 4];
-            for (var y = 0; y < height; y++)
-            for (var x = 0; x < width; x++)
-            {
-                var color = (byte)(((x + offset) / 10 + y / 10) % 2 * 255);
-                var pixel = (y * width + x) * 4;
-                pixels[pixel] = pixels[pixel + 1] = pixels[pixel + 2] = color;
-            }
-            return new(1, width, height, pixels);
-        }
-        using var tracker = new CoastlineMotion();
-        var frame = Pattern(0);
-        var movement = new CoastlineDecision(MovementKeys.Right, 0, "");
-        CoastlineMotionState At(CapturedFrame image, double time) =>
-            tracker.Observe(image, ground, width, height, 80, 60, TimeSpan.FromSeconds(time), movement);
-        for (var index = 0; index < 10; index++)
-            Check(At(frame, index * .25) == CoastlineMotionState.Unknown, "wait for sustained lack of motion");
-        Check(At(frame, 2.5) == CoastlineMotionState.Stuck, "detect a stationary ground image while moving");
-        Check(At(Pattern(5), 2.75) == CoastlineMotionState.Moving, "detect ground movement");
-        using var seaOnlyTracker = new CoastlineMotion();
-        var noBeach = new byte[width * height];
-        var landEdge = new CoastlineObservation(null, null, false, false, false, false, false)
-        {
-            SeaOnlyFallback = true,
-            SeaEdge = (0, width / 2d, height * .2)
-        };
-        CoastlineMotionState SeaOnlyAt(CapturedFrame image, double time) =>
-            seaOnlyTracker.Observe(image, noBeach, width, height, 80, 60, TimeSpan.FromSeconds(time), movement, landEdge);
-        for (var index = 0; index < 10; index++)
-            Check(SeaOnlyAt(frame, index * .25) == CoastlineMotionState.Unknown,
-                "collect land-side motion features without beach labels");
-        Check(SeaOnlyAt(frame, 2.5) == CoastlineMotionState.Stuck,
-            "detect a sea-only character stall from the landward area");
-        Console.WriteLine("PASS native coastline motion tracking");
-    }
 
     private static void TestLegacyFishingTemplateCompatibility()
     {
@@ -2513,6 +2467,7 @@ internal static partial class Program
                     firstRun.ReadFishingTemplate("海钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     firstRun.ReadFishingTemplate("湖钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     firstRun.ReadFishingTemplate("仅识别拉线（后台）")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
+                    firstRun.ReadFishingTemplate("湖钓")!.Options.CastMotion.DragSpeed == 1200 &&
                     firstRun.BackgroundReel && firstRun.PatrolMethod == PatrolMethod.Coastline &&
                     firstRun.FishingOptions.Coastline.DockRight == 2.3 &&
                     firstRun.FishingOptions.ReelVision.SegmentPixels == 20 &&
@@ -2541,6 +2496,7 @@ internal static partial class Program
                 region["Y"] = 886;
                 region["Width"] = 41;
                 region["Height"] = 31;
+                template["params"]!["csharpPreset"]!["Options"]!["CastMotion"]!["DragSpeed"] = 800;
             }
             var currentStamina = staleTemplates["Fishing"]!["StaminaVision"]!["Region"]!.AsObject();
             currentStamina["X"] = 1500;
@@ -2558,6 +2514,7 @@ internal static partial class Program
                     restarted.ReadFishingTemplate("海钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     restarted.ReadFishingTemplate("湖钓")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     restarted.ReadFishingTemplate("仅识别拉线（后台）")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
+                    restarted.ReadFishingTemplate("湖钓")!.Options.CastMotion.DragSpeed == 1200 &&
                     restarted.ReadFishingTemplate("湖钓")!.Options.WhiteLine.OuterRadius == 531 &&
                     freshStore.Read<JsonElement>("config/settings.json").GetProperty("Templates")
                         .GetProperty("builtinPresetVersion").GetInt32() == WorkingSession.BuiltinPresetVersion,

@@ -13,13 +13,15 @@ internal sealed partial class WorkingSession
     private static readonly WindowRegion PreviousBuiltinStaminaRegion = new(1561, 886, 41, 31);
     private const int PreviousDefaultBiteCaptureIntervalMilliseconds = 5;
     private const int PreviousDefaultCastArrival = 50;
+    /// <summary>拖漂移动速度的上一个内置默认值，仅用于把内置模板迁到新的 1200。</summary>
+    private const int PreviousDefaultCastDragSpeed = 800;
     /// <summary>旧的「寻路时找鱼」纵向起点与旧的鼠标发送周期，仅用于把内置模板迁到新默认值。</summary>
     private static readonly WindowRegion PreviousDefaultPatrolFindRegion =
         new(0, 211, WindowRegion.ReferenceWidth, 469);
     private const int PreviousDefaultMouseStepMilliseconds = 8;
     /// <summary>停巡线命中率的上一个默认值（70%），仅用于把内置模板迁到新的 50%。</summary>
     private const int PreviousDefaultSightingHitPercent = 70;
-    internal const int BuiltinPresetVersion = 9;
+    internal const int BuiltinPresetVersion = 10;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -37,6 +39,7 @@ internal sealed partial class WorkingSession
             templates = MigrateBuiltinCastArrivals(templates);
             templates = MigrateBuiltinFindRegionAndMouseStep(templates);
             templates = MigrateBuiltinSightingHitPercent(templates);
+            templates = MigrateBuiltinCastDragSpeeds(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -77,7 +80,7 @@ internal sealed partial class WorkingSession
             WhiteLine = new(OuterRadius: 531, RadiusGrowth: 182, FeetGap: 58, MinimumPoints: 86,
                 MaximumHalfWidth: 35, TopComponents: 2, ResumeTo: 170),
             ReelVision = new() { BiteRegion = new(206, 123, 1531, 724) },
-            CastMotion = new(DragSpeed: 800, HoldMilliseconds: 120),
+            CastMotion = new(DragSpeed: 1200, HoldMilliseconds: 120),
             Coastline = new(TurnSpeed: 4500)
         };
         var sea = lake with
@@ -214,6 +217,27 @@ internal sealed partial class WorkingSession
                     Options = preset.Options with
                     {
                         Find = find with { SightingHitPercent = FindFishOptions.DefaultSightingHitPercent }
+                    }
+                }
+            };
+        }).ToArray();
+
+    /// <summary>内置模板的拖漂移动速度从 800 调到 1200；只迁移仍是旧内置值的项。</summary>
+    private static FishingTemplateEntry[] MigrateBuiltinCastDragSpeeds(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { Options.CastMotion: { DragSpeed: PreviousDefaultCastDragSpeed } cast } preset)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        CastMotion = cast with { DragSpeed = new CastMotionOptions().DragSpeed }
                     }
                 }
             };

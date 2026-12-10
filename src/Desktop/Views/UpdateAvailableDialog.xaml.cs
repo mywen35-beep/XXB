@@ -24,6 +24,7 @@ internal partial class UpdateAvailableDialog : WorkbenchWindow
             {
                 sourceWarning,
                 "两个操作都会优先尝试 GitCode，失败后自动切换 GitHub。",
+                "增量包不可用时，可手动选择下载便携包。",
                 "便携包会保存到当前 XXB 所在文件夹，不会自动解压。"
             }.Where(message => !string.IsNullOrWhiteSpace(message)));
     }

@@ -19,11 +19,6 @@ internal sealed record ChildControlRequest(
     string? ExecutablePath = null);
 internal sealed record ChildControlModuleState(string Id, string Name, bool IsRunning, string Phase);
 internal sealed record ChildControlLog(DateTime Time, string Level, string Source, string Message, long Sequence);
-internal sealed record ChildControlRecognitionCount(string Name, int Count);
-internal sealed record ChildControlRecognitionGroup(
-    string Habitat,
-    int TotalCount,
-    ChildControlRecognitionCount[] Counts);
 internal sealed record ChildControlResponse(
     bool Succeeded,
     string? Error,
@@ -32,10 +27,7 @@ internal sealed record ChildControlResponse(
     ChildControlLog[] Logs,
     string[] FishingTemplates,
     string? SelectedFishingTemplate,
-    bool CanSelectFishingTemplate,
-    string RecognitionRuntime,
-    int RecognitionTotalCount,
-    ChildControlRecognitionGroup[] RecognitionGroups);
+    bool CanSelectFishingTemplate);
 
 internal static class ChildSessionControlPipe
 {
@@ -132,7 +124,7 @@ internal sealed class ChildSessionControlServer : IDisposable
             case "set-module":
                 if (request.ModuleId is not { } moduleName ||
                     !Enum.TryParse<ModuleId>(moduleName, ignoreCase: false, out var module) ||
-                    !Enum.IsDefined(module) ||
+                    !Enum.IsDefined(module) || module != ModuleId.Fishing ||
                     request.IsRunning is not { } isRunning)
                     return CreateResponse(false, "模块控制请求无效。");
 
@@ -196,19 +188,10 @@ internal sealed class ChildSessionControlServer : IDisposable
 
     private ChildControlResponse CreateResponse(bool succeeded, string? error)
     {
-        var modules = Enum.GetValues<ModuleId>()
-            .Select(module =>
-            {
-                var state = session.GetModule(module);
-                var name = module switch
-                {
-                    ModuleId.Fishing => "钓鱼",
-                    ModuleId.Recognition => "获取统计",
-                    _ => module.ToString()
-                };
-                return new ChildControlModuleState(module.ToString(), name, state.IsRunning, state.Phase);
-            })
-            .ToArray();
+        // 分身只保留钓鱼：识别统计已改版，旧的「获取统计」模块不再对外暴露。
+        var state = session.GetModule(ModuleId.Fishing);
+        ChildControlModuleState[] modules =
+            [new ChildControlModuleState(ModuleId.Fishing.ToString(), "钓鱼", state.IsRunning, state.Phase)];
         var logs = session.Logs
             .OrderByDescending(entry => entry.Sequence)
             .Take(80)
@@ -216,14 +199,9 @@ internal sealed class ChildSessionControlServer : IDisposable
             .Select(entry => new ChildControlLog(entry.Time, entry.Level.ToString(), entry.Source,
                 entry.Message, entry.Sequence))
             .ToArray();
-        var recognitionGroups = viewModel.RecognitionGroups
-            .Select(group => new ChildControlRecognitionGroup(group.Habitat, group.TotalCount,
-                group.Counts.Select(count => new ChildControlRecognitionCount(count.Name, count.Count)).ToArray()))
-            .ToArray();
         return new ChildControlResponse(succeeded, error, sessionId, modules, logs,
             viewModel.FishingTemplates.ToArray(), viewModel.SelectedFishingTemplate,
-            viewModel.CanEditPatrolMethod, viewModel.RecognitionRuntime, viewModel.RecognitionTotalCount,
-            recognitionGroups);
+            viewModel.CanEditPatrolMethod);
     }
 
     public void Dispose()

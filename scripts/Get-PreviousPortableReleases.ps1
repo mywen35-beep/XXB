@@ -1,4 +1,4 @@
-# Downloads recent update-capable GitCode releases for direct delta generation.
+# Downloads verified portable releases for direct delta generation.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
@@ -8,8 +8,11 @@ param(
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
     [string] $Repository,
     [Parameter(Mandatory)]
+    [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
+    [string] $GitHubRepository,
     [string] $GitCodeToken,
-    [ValidateRange(0, 10)]
+    [string] $GitHubToken,
+    [ValidateRange(1, 10)]
     [int] $Count = 3
 )
 
@@ -18,118 +21,130 @@ $artifactDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts'
 $downloadDirectory = Join-Path $artifactDirectory 'previous-packages'
 $indexPath = Join-Path $artifactDirectory 'previous-packages.json'
 $null = New-Item -ItemType Directory -Force -Path $downloadDirectory
-$apiRoot = "https://api.gitcode.com/api/v5/repos/$Repository"
-$apiHeaders = @{
-    Authorization = "Bearer $GitCodeToken"
-    Accept = 'application/json'
-    'User-Agent' = 'XXB-release-workflow'
-}
-
 $current = [version]$CurrentVersion
 $minimumBaseVersion = [version]'1.1.0'
-$selected = [System.Collections.Generic.List[object]]::new()
-$page = 1
-$rateLimited = $false
-while ($selected.Count -lt $Count) {
+$releasesByVersion = @{}
+
+$sources = @(
+    @{ Name = 'GitCode'; Api = "https://api.gitcode.com/api/v5/repos/$Repository"; Token = $GitCodeToken },
+    @{ Name = 'GitHub'; Api = "https://api.github.com/repos/$GitHubRepository"; Token = $GitHubToken }
+)
+
+foreach ($source in $sources) {
+    $headers = @{ Accept = 'application/json'; 'User-Agent' = 'XXB-release-workflow' }
+    if ($source.Token) { $headers['Authorization'] = "Bearer $($source.Token)" }
+    $sourceVersions = [System.Collections.Generic.HashSet[string]]::new()
     try {
-        $releases = @(
-            Invoke-RestMethod -Uri "$apiRoot/releases?direction=desc&per_page=100&page=$page" `
-                -Headers $apiHeaders
-        )
+        for ($page = 1; $sourceVersions.Count -lt $Count; $page++) {
+            $response = Invoke-WebRequest -Uri "$($source.Api)/releases?per_page=100&page=$page" `
+                -Headers $headers -TimeoutSec 60
+            $releases = ConvertFrom-Json -InputObject $response.Content -NoEnumerate
+            if ($releases -isnot [array]) {
+                throw 'The releases API did not return an array.'
+            }
+            if ($releases.Count -eq 0) { break }
+
+            foreach ($release in $releases) {
+                if ($release.draft -or $release.prerelease -or $release.release_status -eq 'pre' -or
+                    $release.tag_name -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
+                    continue
+                }
+                $baseVersion = $Matches.version
+                if ([version]$baseVersion -lt $minimumBaseVersion -or [version]$baseVersion -ge $current) {
+                    continue
+                }
+                if (!$sourceVersions.Add($baseVersion)) { continue }
+                if (!$releasesByVersion.ContainsKey($baseVersion)) {
+                    $releasesByVersion[$baseVersion] = @{}
+                }
+                $releasesByVersion[$baseVersion][$source.Name] = $release
+            }
+            if ($releases.Count -lt 100) { break }
+        }
     }
     catch {
-        $statusCode = 0
-        if ($_.Exception.Response) {
-            $statusCode = [int]$_.Exception.Response.StatusCode
-        }
-        if ($statusCode -ne 429) { throw }
-        Write-Warning 'GitCode Releases API rate limit reached; preparing a full-package-only release.'
-        $rateLimited = $true
-        break
-    }
-    if ($releases.Count -eq 0) { break }
-    $page++
-
-    foreach ($release in $releases) {
-        if ($selected.Count -ge $Count) { break }
-        if ($release.release_status -eq 'pre' -or $release.prerelease -or
-            $release.tag_name -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
-            continue
-        }
-        $baseVersion = $Matches.version
-        if ([version]$baseVersion -lt $minimumBaseVersion) { continue }
-        if ([version]$baseVersion -ge $current) { continue }
-
-        $manifestAsset = @($release.assets | Where-Object name -EQ 'XXB-update.json')
-        if ($manifestAsset.Count -ne 1) { continue }
-
-        $releaseManifestPath = Join-Path $downloadDirectory "XXB-update-v$baseVersion.json"
-        $encodedTag = [Uri]::EscapeDataString($release.tag_name)
-        $encodedManifestName = [Uri]::EscapeDataString($manifestAsset[0].name)
-        $manifestUrl = "$apiRoot/releases/$encodedTag/attach_files/$encodedManifestName/download"
-        Invoke-WebRequest -Uri $manifestUrl `
-            -OutFile $releaseManifestPath -UseBasicParsing
-        $manifest = Get-Content -LiteralPath $releaseManifestPath -Raw | ConvertFrom-Json
-        if ($manifest.schemaVersion -ne 1 -or $manifest.version -ne $baseVersion -or
-            !$manifest.full -or !$manifest.full.name -or
-            $manifest.full.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
-            $manifest.full.sizeBytes -le 0) {
-            throw "Release v$baseVersion has an invalid update manifest."
-        }
-
-        $fullAsset = @($release.assets | Where-Object name -EQ $manifest.full.name)
-        if ($fullAsset.Count -ne 1) {
-            throw "Release v$baseVersion is missing its manifest-declared full package."
-        }
-        if ($fullAsset[0].size -ne $manifest.full.sizeBytes) {
-            throw "Release v$baseVersion full package size does not match its update manifest."
-        }
-
-        $archivePath = Join-Path $downloadDirectory $manifest.full.name
-        $encodedAssetName = [Uri]::EscapeDataString($manifest.full.name)
-        $assetUrl = "$apiRoot/releases/$encodedTag/attach_files/$encodedAssetName/download"
-        Invoke-WebRequest -Uri $assetUrl `
-            -OutFile $archivePath -UseBasicParsing
-        $archiveInfo = Get-Item -LiteralPath $archivePath
-        if ($archiveInfo.Length -ne $manifest.full.sizeBytes) {
-            throw "Downloaded v$baseVersion portable package has an unexpected size."
-        }
-        $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-        if (!$actualHash.Equals($manifest.full.sha256, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Downloaded v$baseVersion portable package failed SHA-256 verification."
-        }
-
-        $extractDirectory = Join-Path $downloadDirectory "extract-v$baseVersion"
-        $null = New-Item -ItemType Directory -Force -Path $extractDirectory
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDirectory -Force
-        $portableDirectory = Join-Path $extractDirectory 'XXB'
-        $assemblyPath = Join-Path $portableDirectory 'app/XXB.dll'
-        $updaterPath = Join-Path $portableDirectory 'XXB.Updater.exe'
-        if (!(Test-Path -LiteralPath $assemblyPath -PathType Leaf) -or
-            !(Test-Path -LiteralPath $updaterPath -PathType Leaf)) {
-            throw "Release v$baseVersion is not an update-capable portable package."
-        }
-
-        $assemblyVersion = [Reflection.AssemblyName]::GetAssemblyName($assemblyPath).Version
-        $extractedVersion = '{0}.{1}.{2}' -f $assemblyVersion.Major, $assemblyVersion.Minor,
-            [Math]::Max($assemblyVersion.Build, 0)
-        if ($extractedVersion -ne $baseVersion) {
-            throw "Release v$baseVersion contains application version $extractedVersion."
-        }
-
-        $selected.Add([ordered]@{
-            version = $baseVersion
-            directory = $portableDirectory
-        })
-        Write-Host "已验证增量基线 v$baseVersion"
+        $status = $_.Exception.Response.StatusCode
+        Write-Warning "$($source.Name) release history is unavailable (HTTP status: $status)."
     }
 }
 
-[IO.File]::WriteAllText(
-    $indexPath,
-    (ConvertTo-Json -InputObject @($selected.ToArray()) -Depth 4),
-    [Text.UTF8Encoding]::new($false))
-Write-Host "已准备 $($selected.Count) 个历史增量基线。"
-if ($rateLimited) {
-    Write-Host '本次发布将使用完整包，不生成增量包。'
+function Get-ReleaseAsset {
+    param($Source, $Release, [string] $Name, [string] $Destination)
+
+    $assets = @($Release.assets | Where-Object name -CEQ $Name)
+    if ($assets.Count -ne 1) {
+        throw "$($Source.Name) $($Release.tag_name) is missing a unique $Name asset."
+    }
+    $tag = [Uri]::EscapeDataString($Release.tag_name)
+    $asset = [Uri]::EscapeDataString($Name)
+    $uri = if ($Source.Name -eq 'GitCode') {
+        "$($Source.Api)/releases/$tag/attach_files/$asset/download"
+    }
+    else {
+        "https://github.com/$GitHubRepository/releases/download/$tag/$asset"
+    }
+    Invoke-WebRequest -Uri $uri -OutFile $Destination -TimeoutSec 900
+    return $assets[0]
 }
+
+$baseVersions = @($releasesByVersion.Keys | Sort-Object { [version]$_ } -Descending | Select-Object -First $Count)
+if ($current -gt $minimumBaseVersion -and $baseVersions.Count -eq 0) {
+    throw "No eligible portable release was found for v$CurrentVersion. Check both release histories."
+}
+
+$selected = @(
+    foreach ($baseVersion in $baseVersions) {
+        $directory = $null
+        foreach ($source in $sources) {
+            $release = $releasesByVersion[$baseVersion][$source.Name]
+            if (!$release) { continue }
+            try {
+                $sourceDirectory = Join-Path $downloadDirectory "$($source.Name)-v$baseVersion"
+                $null = New-Item -ItemType Directory -Force -Path $sourceDirectory
+                $manifestPath = Join-Path $sourceDirectory 'XXB-update.json'
+                $null = Get-ReleaseAsset $source $release 'XXB-update.json' $manifestPath
+                $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+                $archiveName = "XXBv$baseVersion-win-x64-portable.zip"
+                if ($manifest.schemaVersion -ne 1 -or $manifest.version -cne $baseVersion -or
+                    $manifest.full.name -cne $archiveName -or $manifest.full.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+                    $manifest.full.sizeBytes -le 0) {
+                    throw 'Invalid baseline update manifest.'
+                }
+
+                $archivePath = Join-Path $sourceDirectory $archiveName
+                $asset = Get-ReleaseAsset $source $release $archiveName $archivePath
+                if ($asset.size -ne $manifest.full.sizeBytes -or
+                    (Get-Item -LiteralPath $archivePath).Length -ne $manifest.full.sizeBytes -or
+                    (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ne $manifest.full.sha256) {
+                    throw 'Baseline archive failed size or SHA-256 verification.'
+                }
+
+                $extractDirectory = Join-Path $sourceDirectory "extract-$([Guid]::NewGuid().ToString('N'))"
+                Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDirectory
+                $portableDirectory = Join-Path $extractDirectory 'XXB'
+                $assemblyPath = Join-Path $portableDirectory 'app/XXB.dll'
+                $updaterPath = Join-Path $portableDirectory 'XXB.Updater.exe'
+                if (!(Test-Path -LiteralPath $assemblyPath -PathType Leaf) -or
+                    !(Test-Path -LiteralPath $updaterPath -PathType Leaf)) {
+                    throw 'Baseline archive is not an update-capable portable package.'
+                }
+                $assemblyVersion = [Reflection.AssemblyName]::GetAssemblyName($assemblyPath).Version
+                if ($assemblyVersion.ToString(3) -cne $baseVersion) {
+                    throw "Baseline archive contains application version $assemblyVersion."
+                }
+
+                $directory = $portableDirectory
+                Write-Host "Verified v$baseVersion baseline from $($source.Name)."
+                break
+            }
+            catch {
+                Write-Warning "$($source.Name) v$baseVersion baseline failed verification: $($_.Exception.Message)"
+            }
+        }
+        if (!$directory) { throw "Could not verify the v$baseVersion baseline from either release host." }
+        [ordered]@{ version = $baseVersion; directory = $directory }
+    }
+)
+
+[IO.File]::WriteAllText($indexPath, (ConvertTo-Json -InputObject $selected -Depth 4))
+Write-Host "Prepared $($selected.Count) incremental baselines."

@@ -132,31 +132,20 @@ jobs:
         with:
           arch: x64
       - name: Download previous portable releases
-        continue-on-error: true
         shell: pwsh
         env:
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
           RELEASE_REPOSITORY: ${{ env.GITCODE_REPOSITORY }}
         run: |
-          $scriptPath = './scripts/Get-PreviousPortableReleases.ps1'
-          $scriptCommand = Get-Command $scriptPath -ErrorAction Stop
-          if ($scriptCommand.Parameters.ContainsKey('GitCodeToken')) {
-            & $scriptPath `
-              -CurrentVersion $env:RELEASE_VERSION `
-              -Repository $env:RELEASE_REPOSITORY `
-              -GitCodeToken $env:GITCODE_TOKEN `
-              -Count 3
-          }
-          else {
-            Write-Host 'The release tag predates authenticated history lookup; preparing a full package.'
-            $null = New-Item -ItemType Directory -Force -Path './artifacts'
-            [IO.File]::WriteAllText(
-              './artifacts/previous-packages.json',
-              '[]',
-              [Text.UTF8Encoding]::new($false)
-            )
-          }
+          ./scripts/Get-PreviousPortableReleases.ps1 `
+            -CurrentVersion $env:RELEASE_VERSION `
+            -Repository $env:RELEASE_REPOSITORY `
+            -GitHubRepository $env:GITHUB_REPOSITORY `
+            -GitCodeToken $env:GITCODE_TOKEN `
+            -GitHubToken $env:GITHUB_TOKEN `
+            -Count 3
       - name: Build full and delta packages
         shell: pwsh
         env:
@@ -165,34 +154,26 @@ jobs:
         run: |
           $version = $env:RELEASE_VERSION
           $packageName = "XXBv$version-win-x64-portable"
-          $packageArguments = @(
-            '-NoProfile',
-            '-File', './scripts/New-PortablePackage.ps1',
-            '-CreatePackage',
-            '-SkipVisualStudioInitialization',
-            '-VersionOverride', $version,
-            '-PackageName', $packageName,
-            '-ReleaseRepository', $env:RELEASE_REPOSITORY
-          )
+          $previousPackages = ConvertFrom-Json -NoEnumerate -InputObject (
+            Get-Content -LiteralPath './artifacts/previous-packages.json' -Raw)
+          $previousVersions = @($previousPackages | ForEach-Object version)
+          $previousDirectories = @($previousPackages | ForEach-Object directory)
+          ./scripts/New-PortablePackage.ps1 -CreatePackage -SkipVisualStudioInitialization `
+            -VersionOverride $version -PackageName $packageName -ReleaseRepository $env:RELEASE_REPOSITORY `
+            -PreviousVersion $previousVersions -PreviousPackageDirectory $previousDirectories
 
-          if (Test-Path -LiteralPath './artifacts/previous-packages.json') {
-            $previousPackages = Get-Content -LiteralPath './artifacts/previous-packages.json' -Raw |
-              ConvertFrom-Json
-            $previousVersions = @()
-            $previousDirectories = @()
-            foreach ($previousPackage in $previousPackages) {
-              $previousVersions += $previousPackage.version
-              $previousDirectories += $previousPackage.directory
-            }
-            if ($previousVersions.Count -gt 0) {
-              $packageArguments += @('-PreviousVersion') + $previousVersions +
-                @('-PreviousPackageDirectory') + $previousDirectories
-            }
+          $manifest = Get-Content -LiteralPath './artifacts/XXB-update.json' -Raw | ConvertFrom-Json
+          $patchVersions = @($manifest.patches | ForEach-Object fromVersion | Sort-Object)
+          if ($manifest.version -ne $version -or $manifest.full.name -cne "$packageName.zip" -or
+              ($patchVersions -join ',') -cne (($previousVersions | Sort-Object) -join ',')) {
+            throw "The v$version manifest does not match the selected incremental baselines."
           }
-
-          & pwsh @packageArguments
-          if ($LASTEXITCODE -ne 0) {
-            throw "Portable package generation failed with exit code $LASTEXITCODE."
+          foreach ($asset in @($manifest.full) + @($manifest.patches | ForEach-Object asset)) {
+            $path = Join-Path './artifacts' $asset.name
+            if ((Get-Item -LiteralPath $path).Length -ne $asset.sizeBytes -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $asset.sha256) {
+              throw "The staged asset $($asset.name) does not match the manifest."
+            }
           }
       - name: Prepare release notes
         shell: pwsh
@@ -256,7 +237,9 @@ jobs:
         with:
           name: portable-release-assets-v${{ needs.build.outputs.release_version }}
           path: artifacts
-      - name: Publish GitHub Release and assets
+      - &upload_github_release
+        name: Upload GitHub Release draft and assets
+        id: github_release
         uses: softprops/action-gh-release@v3.0.5
         with:
           tag_name: ${{ needs.build.outputs.release_tag }}
@@ -267,8 +250,33 @@ jobs:
             artifacts/XXB-update.json
           fail_on_unmatched_files: true
           overwrite_files: true
-          make_latest: true
+          draft: true
           token: ${{ github.token }}
+      - &verify_github_release
+        name: Verify and publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.github_release.outputs.id }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $releaseEndpoint = "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
+          $release = gh api $releaseEndpoint | ConvertFrom-Json
+          if ($release.tag_name -cne $env:RELEASE_TAG) { throw 'GitHub release tag mismatch.' }
+          $manifest = Get-Content -LiteralPath './artifacts/XXB-update.json' -Raw | ConvertFrom-Json
+          $names = @('XXB-update.json', $manifest.full.name) + @($manifest.patches | ForEach-Object { $_.asset.name })
+          foreach ($name in $names) {
+            $path = Join-Path './artifacts' $name
+            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            $matching = @($release.assets | Where-Object name -CEQ $name)
+            if ($matching.Count -ne 1 -or $matching[0].size -ne (Get-Item -LiteralPath $path).Length -or
+                $matching[0].digest -ne "sha256:$digest") {
+              throw "GitHub release asset $name failed size or SHA-256 verification."
+            }
+          }
+          gh api --method PATCH $releaseEndpoint -F draft=false -f make_latest=true --silent
 
   publish-github-release-from-artifact:
     if: github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.github_assets_run_id != ''
@@ -285,16 +293,5 @@ jobs:
           path: artifacts
           github-token: ${{ github.token }}
           run-id: ${{ inputs.github_assets_run_id }}
-      - name: Publish GitHub Release and assets
-        uses: softprops/action-gh-release@v3.0.5
-        with:
-          tag_name: ${{ needs.build.outputs.release_tag }}
-          name: XXB ${{ needs.build.outputs.release_tag }}
-          body_path: artifacts/release-notes.md
-          files: |
-            artifacts/XXBv${{ needs.build.outputs.release_version }}-win-x64-portable*.zip
-            artifacts/XXB-update.json
-          fail_on_unmatched_files: true
-          overwrite_files: true
-          make_latest: true
-          token: ${{ github.token }}
+      - *upload_github_release
+      - *verify_github_release

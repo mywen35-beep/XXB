@@ -16,8 +16,8 @@ public sealed record FishingOptions
     public int LeftEnd { get; init; } = 40;
     public int RightStart { get; init; } = 60;
     public int RightEnd { get; init; } = 80;
-    public double RangeDwell { get; init; } = 0.5;
-    public double FloatTimeout { get; init; } = 0.5;
+    public double RangeDwell { get; init; } = 0.15;
+    public double FloatTimeout { get; init; } = 1.0;
     public double BiteTimeout { get; init; } = 12;
     public int BiteCaptureIntervalMilliseconds { get; init; } = DefaultBiteCaptureIntervalMilliseconds;
     public int FishSchoolMinimumCount { get; init; } = DefaultFishSchoolMinimumCount;
@@ -48,7 +48,7 @@ public sealed record FishingOptions
     public bool MonthlyCard { get; init; }
 }
 
-public sealed record CastMotionOptions(int DragSpeed = 1400, int Arrival = FishingOptions.DefaultCastArrival,
+public sealed record CastMotionOptions(int DragSpeed = 1200, int Arrival = FishingOptions.DefaultCastArrival,
     int HoldMilliseconds = 300, bool ClosedLoop = true);
 
 public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold = 45, int TurnSpeed = 1400)

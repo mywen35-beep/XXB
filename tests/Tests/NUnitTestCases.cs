@@ -24,7 +24,6 @@ internal enum NUnitTestCase
     FirstRunNotice,
     PrintWindow,
     BackgroundInput,
-    CoastlineMotion,
     RegionPreview,
     PreviewOverlay,
     InferenceDeviceLock,
@@ -102,9 +101,6 @@ internal static partial class Program
                 break;
             case NUnitTestCase.BackgroundInput:
                 TestBackgroundInput();
-                break;
-            case NUnitTestCase.CoastlineMotion:
-                TestCoastlineMotion();
                 break;
             case NUnitTestCase.RegionPreview:
                 TestRegionPreview();
@@ -284,11 +280,6 @@ public sealed class NUnitTestCases
     [Test]
     [Category("NativeIntegration")]
     public void BackgroundInput_respects_window_and_safety_gates() => Run(NUnitTestCase.BackgroundInput);
-
-    [Test]
-    [Category("VisionIntegration")]
-    [Explicit("Runs native image motion analysis.")]
-    public void CoastlineMotion_detects_movement_and_stalls() => Run(NUnitTestCase.CoastlineMotion);
 
     [Test]
     [Category("UI")]

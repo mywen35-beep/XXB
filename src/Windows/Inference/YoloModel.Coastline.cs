@@ -11,7 +11,7 @@ public sealed partial class YoloModel
     private static readonly Regex ClassNames = new("""(\d+)\s*:\s*['"]([^'"]+)['"]""");
 
     public CoastlineObservation ObserveCoastline(CapturedFrame frame, WhiteLineOptions reference, CoastlineOptions options,
-        CoastlineMotion? motion = null, TimeSpan now = default, CoastlineDecision previous = default, PatrolPreview? preview = null)
+        PatrolPreview? preview = null)
     {
         if (!CaptureCoordinateMapper.TryGetClientArea(frame, out var clientArea))
             return default;
@@ -144,13 +144,7 @@ public sealed partial class YoloModel
             preview.Mask = new(masks, gridWidth, 0, 0, 4, Coastline: true);
         var observation = CoastlineObservation.FromMasks(masks, gridWidth, gridHeight, feetX, feetY,
             options.AllowSeaOnlyNavigation);
-        return observation with
-        {
-            AutoReverseSignal = autoReverseSignal,
-            Motion = motion is null
-                ? observation.Motion
-                : motion.Observe(frame, masks, gridWidth, gridHeight, feetX, feetY, now, previous, observation)
-        };
+        return observation with { AutoReverseSignal = autoReverseSignal };
     }
 
     private static bool FindRole(Dictionary<string, int> roles, out int label, params string[] aliases)

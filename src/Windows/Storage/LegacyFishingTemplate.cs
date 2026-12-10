@@ -139,7 +139,6 @@ public sealed record LegacyFishingTemplate(string Name, JsonElement Values)
         DockRight = Number("dock_d_sec", previous.DockRight, 0, 15),
         DockForward = Number("dock_w_sec", previous.DockForward, 0, 15),
         DockCooldown = Number("dock_cool_sec", previous.DockCooldown, 0, 15),
-        DockConfirm = Int("dock_enter_frames", previous.DockConfirm, 1, 60),
         TurnSpeed = Int("coast_turn_speed", previous.TurnSpeed, 200, 8000),
         MinimumTurnSpeed = Int("coast_turn_speed_min", previous.MinimumTurnSpeed, 200, 8000)
     };

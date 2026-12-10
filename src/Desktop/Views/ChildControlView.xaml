@@ -94,44 +94,4 @@
             </Border>
         </Grid>
     </DataTemplate>
-    <DataTemplate x:Key="ChildRecognitionStatisticsPage">
-        <Grid MaxWidth="900" AutomationProperties.AutomationId="ChildRecognitionStatisticsContent">
-            <ScrollViewer Height="320" VerticalScrollBarVisibility="Auto">
-                <StackPanel>
-                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1"
-                            Padding="0,12">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Margin="0,0,12,0">
-                                <TextBlock Text="运行时间" Style="{StaticResource Supporting}" />
-                                <TextBlock Text="{Binding ChildRecognitionRuntime}" FontSize="20"
-                                           FontWeight="SemiBold" Foreground="{DynamicResource Accent}"
-                                           TextWrapping="Wrap"
-                                           AutomationProperties.AutomationId="ChildRecognitionRuntimeValue" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1">
-                                <TextBlock Text="统计总数" Style="{StaticResource Supporting}" />
-                                <TextBlock Text="{Binding ChildRecognitionTotalCount}" FontSize="20"
-                                           FontWeight="SemiBold" Foreground="{DynamicResource Accent}"
-                                           AutomationProperties.AutomationId="ChildRecognitionTotalCountValue" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-                    <Expander Style="{StaticResource Foldout}" IsExpanded="True"
-                              AutomationProperties.Name="分身获取明细"
-                              AutomationProperties.AutomationId="ChildRecognitionDetails">
-                        <Expander.Header>
-                            <TextBlock Text="获取明细" Style="{StaticResource SectionTitle}" />
-                        </Expander.Header>
-                        <ContentControl Content="{Binding ChildRecognitionGroups}"
-                                        ContentTemplate="{StaticResource StatisticsTable}"
-                                        Focusable="False" />
-                    </Expander>
-                </StackPanel>
-            </ScrollViewer>
-        </Grid>
-    </DataTemplate>
 </ResourceDictionary>

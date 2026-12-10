@@ -28,7 +28,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     /// <summary>鱼消失时按「最后位置到水漂的距离」放行的倍数：小于 1.5 倍到位阈值即松手等咬钩。</summary>
     private const double DragLostReleaseFactor = 1.5;
     /// <summary>确认目标所需的观察跨度；低帧率下也能凑齐样本，替代原先「≥5 帧」的绝对帧数门槛。</summary>
-    private const int ConfirmSpanMilliseconds = 400;
+    private const int ConfirmSpanMilliseconds = 200;
     /// <summary>确认目标时允许的命中点漂移上限（px）；超过视为在两条鱼/误检之间跳动。</summary>
     private const double ConfirmPointTolerance = 150;
     /// <summary>巡线停手窗口与命中率的合法范围，供参数页复用。</summary>
@@ -111,7 +111,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     }
 
     /// <summary>
-    /// 是否已确认目标：观察跨度 ≥400ms、≥2 帧命中、命中率 ≥50%，且命中点不跳。
+    /// 是否已确认目标：观察跨度 ≥200ms、≥2 帧命中、命中率 ≥50%，且命中点不跳。
     /// 时间制判据在 3Hz 低帧率下同样成立，原先「≥5 帧」在低帧率下永远凑不齐。
     /// </summary>
     public bool IsFishConfirmed(TimeSpan now)
@@ -238,19 +238,19 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 if (now - readySince >= TimeSpan.FromSeconds(options.RangeDwell))
                 {
                     Enter(FishingStage.Cast, now, FishingTransitionReason.CastAligned);
-                    // 抛竿前先抬起再按下：残留的按下状态会被输入层的去重吞掉，游戏端表现为"根本没点"。
-                    return [new(ActionKind.ReleaseLeft), new(ActionKind.PressLeft)];
+                    return [new(ActionKind.PressLeft)];
                 }
                 return [];
 
             case FishingStage.Cast:
-                if (now - entered < TimeSpan.FromSeconds(options.FloatTimeout))
-                    return [];
+                // 按下后一直盯着水漂：任何一拍出现就进拖漂，不用等到超时。
                 if (frame.Float.HasValue)
                 {
                     Enter(FishingStage.Drag, now, FishingTransitionReason.FloatLocated);
                     return [];
                 }
+                if (now - entered < TimeSpan.FromSeconds(options.FloatTimeout))
+                    return [];
                 Enter(FishingStage.Align, now, FishingTransitionReason.FloatTimeout);
                 return [new(ActionKind.ReleaseLeft)];
 

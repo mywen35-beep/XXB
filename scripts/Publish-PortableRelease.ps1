@@ -30,7 +30,7 @@ if (!(Test-Path -LiteralPath $requiredAssets[0] -PathType Leaf) -or
 $patchAssets = @(
     Get-ChildItem -LiteralPath $artifacts -File -Filter "XXBv$Version-win-x64-portable-v$Version-from-v*.patch.zip"
 )
-$assetPaths = @($requiredAssets) + @($patchAssets | ForEach-Object FullName)
+$assetPaths = @($requiredAssets[0]) + @($patchAssets | ForEach-Object FullName) + @($requiredAssets[1])
 foreach ($assetPath in $assetPaths) {
     if ((Get-Item -LiteralPath $assetPath).Length -le 0) {
         throw "Release asset is empty: $assetPath"
@@ -233,8 +233,10 @@ $publishedAssets = @($release.assets)
 foreach ($assetPath in $assetPaths) {
     $assetName = [IO.Path]::GetFileName($assetPath)
     $asset = @($publishedAssets | Where-Object name -EQ $assetName)
-    if ($asset.Count -ne 1 -or $asset[0].size -ne (Get-Item -LiteralPath $assetPath).Length) {
-        throw "GitCode Release $tag is missing the uploaded asset $assetName or reports an incorrect size."
+    $localDigest = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash
+    if ($asset.Count -ne 1 -or $asset[0].size -ne (Get-Item -LiteralPath $assetPath).Length -or
+        (([string]$asset[0].digest) -replace '^sha256:', '') -ne $localDigest) {
+        throw "GitCode Release $tag asset $assetName failed size or SHA-256 verification."
     }
 }
 

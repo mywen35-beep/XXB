@@ -71,8 +71,12 @@ public sealed class FishingInput
                 SetForward(frame, true, false);
                 break;
             case ActionKind.PressLeft when !mouseDown:
-                if (backgroundWindow != 0)
-                    ReleaseMouse();
+                // 只清残留的后台收线状态，不发抬起：抛竿这一拍必须只产生一个 down 事件。
+                // 走 ReleaseMouse() 会 PostMessage 一个孤立的 WM_LBUTTONUP，和下面 SendInput 的按下
+                // 挤在同一帧，两条通道顺序不保证，游戏可能卡在抛竿动画里。
+                backgroundWindow = 0;
+                backgroundProcess = 0;
+                backgroundMouseCoordinates = 0;
                 mouseDown = SendMouse(2);
                 break;
         }

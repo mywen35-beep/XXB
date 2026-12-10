@@ -213,7 +213,6 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             CoastTime("侧移", o => o.DockRight, (o, x) => o with { DockRight = x }, "A/D"),
             CoastTime("前进", o => o.DockForward, (o, x) => o with { DockForward = x }, "W"),
             CoastTime("动作结束后等待", o => o.DockCooldown, (o, x) => o with { DockCooldown = x }),
-            Field("触发确认帧数", 1, 60, o => o.Coastline.DockConfirm, (o, x) => o with { Coastline = o.Coastline with { DockConfirm = x } }),
             Field("鼠标发送周期", 4, 200, o => o.Coastline.MouseStepMilliseconds,
                 (o, x) => o with { Coastline = o.Coastline with { MouseStepMilliseconds = x } }, "ms")
         ];

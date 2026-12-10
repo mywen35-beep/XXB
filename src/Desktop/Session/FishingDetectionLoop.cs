@@ -28,7 +28,6 @@ internal sealed record FishingDetectionRequest
     public float LineThreshold { get; init; }
     public int LineRadius { get; init; }
     public bool SafeMode { get; init; }
-    public CoastlineDecision PreviousCoastAction { get; init; }
     public InferenceOptions? FishModel { get; init; }
     public InferenceOptions? LineModel { get; init; }
 }
@@ -64,7 +63,6 @@ internal sealed class FishingDetectionLoop : IDisposable
     private readonly WorkingSession.YoloRoute? fish;
     private readonly WorkingSession.YoloRoute? line;
     private readonly FishingVision? vision;
-    private readonly CoastlineMotion? coastMotion;
     private readonly WhiteLineOptions lineOptions;
     private readonly CoastlineOptions coastOptions;
     private readonly bool useCoast;
@@ -75,7 +73,6 @@ internal sealed class FishingDetectionLoop : IDisposable
     private readonly SemaphoreSlim published = new(0, 1);
 
     private FishingDetectionRequest request = new();
-    private volatile bool resetMotion;
     private FishingDetectionSnapshot? latest;
     private long lastSequence = -1;
     private TimeSpan nextBiteScan;
@@ -86,14 +83,13 @@ internal sealed class FishingDetectionLoop : IDisposable
     private bool disposed;
 
     public FishingDetectionLoop(SharedCapture capture, WorkingSession.YoloRoute? fish, WorkingSession.YoloRoute? line,
-        FishingVision? vision, CoastlineMotion? coastMotion, WhiteLineOptions lineOptions,
+        FishingVision? vision, WhiteLineOptions lineOptions,
         CoastlineOptions coastOptions, bool useCoast, CancellationToken cancellationToken)
     {
         this.capture = capture;
         this.fish = fish;
         this.line = line;
         this.vision = vision;
-        this.coastMotion = coastMotion;
         this.lineOptions = lineOptions;
         this.coastOptions = coastOptions;
         this.useCoast = useCoast;
@@ -112,13 +108,6 @@ internal sealed class FishingDetectionLoop : IDisposable
     public void Submit(FishingDetectionRequest next)
     {
         Volatile.Write(ref request, next);
-        Release();
-    }
-
-    /// <summary>请求检测线程在下一次推理前复位海岸运动状态。</summary>
-    public void ResetMotion()
-    {
-        resetMotion = true;
         Release();
     }
 
@@ -185,12 +174,6 @@ internal sealed class FishingDetectionLoop : IDisposable
                 var current = Volatile.Read(ref request);
                 var producedAt = clock.Elapsed;
 
-                if (resetMotion)
-                {
-                    resetMotion = false;
-                    coastMotion?.Reset();
-                }
-
                 var result = Detect(frame, current, producedAt);
                 if (result is not null)
                 {
@@ -212,10 +195,6 @@ internal sealed class FishingDetectionLoop : IDisposable
     {
         var wantsPatrol = current.DetectLine || current.DetectCoast;
         var patrolPreview = current.ShowPreview && wantsPatrol ? new PatrolPreview() : null;
-
-        // 安全模式不参与运动判定，清空光流历史，避免恢复后拿旧帧做位移比较。
-        if (current.SafeMode)
-            coastMotion?.Reset();
 
         var modelError = RouteModels(current);
 
@@ -303,9 +282,8 @@ internal sealed class FishingDetectionLoop : IDisposable
         if (!current.DetectCoast || line?.Model is not { } model)
             return Task.FromResult<CoastlineObservation?>(null);
 
-        var tracking = current.SafeMode ? null : coastMotion;
         return Task.Run<CoastlineObservation?>(() => model.ObserveCoastline(frame, lineOptions, coastOptions,
-            tracking, clock.Elapsed, current.PreviousCoastAction, preview), cancellationToken);
+            preview), cancellationToken);
     }
 
     private Task<FishingDetections> DetectFish(CapturedFrame frame, FishingDetectionRequest current)
