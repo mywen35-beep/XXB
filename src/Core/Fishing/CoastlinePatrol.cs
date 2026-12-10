@@ -309,11 +309,11 @@ public readonly record struct CoastlineDecision(MovementKeys Keys, int Turn, str
     int HoldMilliseconds = 500)
 {
     public bool DirectionChanged { get; init; }
-    /// <summary>绕行码头流程（后退 / 侧移 / 前进 / 等待），这段不按 Shift 奔跑。</summary>
+    /// <summary>绕行码头流程（后退 / 侧移 / 前进 / 等待）。</summary>
     public bool DockDetour { get; init; }
     /// <summary>
-    /// 只有带横向按键（A/D）的贴岸巡路才奔跑。纯 W / 纯 S 是对准离岸距的修正动作，
-    /// 跑了会冲过头，所以不按 Shift。
+    /// 诊断用：是否属于带横向按键（A/D）的贴岸巡路。奔跑已由主循环全程按住 Shift，
+    /// 不再用这个值门控，仅在日志/测试里描述当前动作类型。
     /// </summary>
     public bool SprintAllowed => !DockDetour && !Stop &&
         (Keys & (MovementKeys.Left | MovementKeys.Right)) != MovementKeys.None;
@@ -377,7 +377,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         latchedUntil = TimeSpan.Zero;
     }
 
-    public CoastlineDecision Update(CoastlineObservation sample, TimeSpan now, bool safeMode, bool sprintHeld = false)
+    public CoastlineDecision Update(CoastlineObservation sample, TimeSpan now, bool safeMode)
     {
         var interval = previousUpdate is { } previousTime ? (now - previousTime).TotalSeconds : .05;
         previousUpdate = now;
@@ -458,10 +458,6 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
         {
             if (++dockHits >= options.DockConfirm)
             {
-                // 绕码头全程不允许奔跑：Shift 还按着就先松手，等物理状态确认为松开再开始后退。
-                if (sprintHeld)
-                    return new(MovementKeys.None, 0, "绕行码头：松开奔跑") { DockDetour = true };
-
                 dockSince = now;
                 unresolvedSince = null;
                 return new(MovementKeys.Back, 0, "绕行码头：后退") { DockDetour = true };

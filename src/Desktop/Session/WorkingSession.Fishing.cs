@@ -489,8 +489,7 @@ internal sealed partial class WorkingSession
                     {
                         coast ??= new CoastlinePatrol(coastOptions);
                         coastPatrolActive = true;
-                        decision = coast.Update(observation, now, SafeMode,
-                            input.IsSprintHeld || FishingInput.IsLeftShiftHeld());
+                        decision = coast.Update(observation, now, SafeMode);
                         if (decision.Phase != lastCoastPhase)
                         {
                             lastCoastPhase = decision.Phase;

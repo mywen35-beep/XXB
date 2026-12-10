@@ -68,6 +68,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         Recognition = new ModuleRow(this, session, ModuleId.Recognition, "获取统计", "\uE8A1");
         Wood = new ModuleRow(this, session, ModuleId.Wood, "批量砍树", "\uE8B8");
         Modules = [Fishing, Recognition, Wood];
+        VisibleModules = [Fishing, Wood];
         InitializeWoodControls();
         SelectedModule = Fishing;
         runtimeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -320,6 +321,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public ModuleRow Fishing { get; }
     public ModuleRow Recognition { get; }
     public IReadOnlyList<ModuleRow> Modules { get; }
+    /// <summary>运行页左侧显示的模块；获取统计改为通用 OCR 开关，不再占一行。</summary>
+    public IReadOnlyList<ModuleRow> VisibleModules { get; }
     public ModuleRow? SelectedModule
     {
         get => selectedModule;
@@ -797,6 +800,18 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool AutoReel { get => owner.AutoReel; set => owner.AutoReel = value; }
     public bool RefillStamina { get => owner.RefillStamina; set => owner.RefillStamina = value; }
     public bool MonthlyCard { get => owner.MonthlyCard; set => owner.MonthlyCard = value; }
+    public bool RecognitionEnabled
+    {
+        get => owner.Recognition.IsRunning;
+        set
+        {
+            if (value == owner.Recognition.IsRunning || !owner.Recognition.Toggle.CanExecute(null))
+                return;
+            owner.Recognition.Toggle.Execute(null);
+        }
+    }
+    public bool CanToggleStamina => owner.CanEditFishing && !owner.Fishing.IsRunning;
+    public bool CanToggleRecognition => owner.Recognition.Toggle.CanExecute(null);
     public string RecognitionRuntime => owner.RecognitionRuntime;
     public int RecognitionTotalCount => owner.RecognitionTotalCount;
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => owner.RecognitionGroups;

@@ -508,7 +508,6 @@
                                 <controls:ToggleSwitch Content="找鱼" Style="{StaticResource FishingSwitch}" IsChecked="{Binding AutoFind}" />
                                 <controls:ToggleSwitch Content="抛竿" Style="{StaticResource FishingSwitch}" IsChecked="{Binding AutoCast}" />
                                 <controls:ToggleSwitch Content="拉线" Style="{StaticResource FishingSwitch}" IsChecked="{Binding AutoReel}" />
-                                <controls:ToggleSwitch Content="体力" Style="{StaticResource FishingSwitch}" IsChecked="{Binding RefillStamina}" />
                                 <controls:ToggleSwitch Content="月卡跳过" Style="{StaticResource FishingSwitch}"
                                                        IsChecked="{Binding MonthlyCard}"
                                                        ToolTip="每天 05:59 开始循环搜索月卡，命中后按两次 Esc 跳过并记录时间"

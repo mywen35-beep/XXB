@@ -368,10 +368,17 @@ internal static partial class Program
             });
             session.SaveFishingTemplate("运行页步骤测试", false);
             window.UpdateLayout();
+            var commonStamina = FindVisual<ToggleSwitch>(moduleDetail,
+                control => AutomationProperties.GetAutomationId(control) == "CommonStaminaSwitch");
+            var commonOcr = FindVisual<ToggleSwitch>(moduleDetail,
+                control => AutomationProperties.GetAutomationId(control) == "CommonOcrSwitch");
             Check(Equals(runTemplateSelector?.SelectedItem, "运行页步骤测试") &&
                 enabledSteps.Text == "白线巡线 - 找鱼 - 收线 - 体力检测" &&
-                FindVisual<ToggleSwitch>(moduleDetail, _ => true) is null,
-                "the Run detail shows enabled steps as text after selecting a template, without step switches");
+                commonStamina is not null && commonOcr is not null && fishingStepsLabel is not null &&
+                commonStamina.TranslatePoint(new Point(), moduleDetail).Y <
+                fishingStepsLabel.TranslatePoint(new Point(), moduleDetail).Y &&
+                FindVisual<ToggleSwitch>(moduleDetail, control => Equals(control.Content, "寻路")) is null,
+                "the Run detail shows common stamina/OCR switches above the enabled steps, without fishing step switches");
             session.SetFishingOptions(session.FishingOptions with
             {
                 AutoPatrol = false,

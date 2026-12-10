@@ -267,14 +267,20 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     readySince = null;
                     if (frame.Fish is null)
                     {
-                        // 鱼消失：最后出现的位置若仍在 1.5n 内，说明这次拖漂其实已经贴到鱼了，
-                        // 松手就地等咬钩；否则按住原地监测 1.5 秒，鱼回来继续拖，超时才放弃本次抛竿。
+                        // 鱼消失：最后出现的位置若仍在 1.5n 内，说明这次拖漂其实已经贴到鱼了。
+                        // 松手前先补一次「水漂 → 消失前鱼框中心」的移动，把水漂真正落到框中心，
+                        // 同一拍再抬左键等咬钩；不够近才按住原地监测 1.5 秒。
                         // 只认 id1 正常水漂（失败水漂 id2 等咬钩没有意义，见到位判定同一约束）。
                         if (options.Reel && frame.Float is { ClassId: 1 } floatPos &&
                             lastDragTarget is { } last && WithinDragLostReach(last, floatPos))
                         {
                             Enter(FishingStage.Bite, now, FishingTransitionReason.DragFishLost);
-                            return [new(ActionKind.ReleaseLeft)];
+                            return
+                            [
+                                new(ActionKind.Move,
+                                    (int)(last.Point.X - floatPos.X), (int)(last.Point.Y - floatPos.Y)),
+                                new(ActionKind.ReleaseLeft)
+                            ];
                         }
                         if (LostFor(ref fishLostSince, now, DragLostMonitorMilliseconds))
                         {
@@ -295,26 +301,17 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     Enter(options.Reel ? FishingStage.Bite : FishingStage.Search, now, FishingTransitionReason.DragUnverified);
                     return [new(ActionKind.Move, (int)dx, (int)dy), new(ActionKind.ReleaseLeft)];
                 }
-                // 到位停留复核只看水漂类别：停留期间不发移动指令，距离不会自己变；
-                // 而距离在阈值附近抖动会让计时反复清零、永远松不了手（原版同一处只复核 id）。
-                if (readySince.HasValue)
+                // 进入到位阈值（框边缘距离 ≤ Arrival）后不马上松手，也不原地干等：
+                // 同一拍先补一次「水漂 → 鱼框中心」的移动，把水漂真正落到框中心，再直接松手。
+                // 这一步不限速（不走 DragSpeed），要一次落点；动作顺序由输入层保证：先移动、后抬左键。
+                if (IsAtDragArrival(frame.FishTarget ?? new FishCandidate(target, 0, 0, 0), bobber))
                 {
-                    if (bobber.ClassId != 1)
-                        readySince = null;
-                }
-                else if (IsAtDragArrival(frame.FishTarget ?? new FishCandidate(target, 0, 0, 0), bobber))
-                {
-                    readySince = now;
-                }
-
-                if (readySince.HasValue)
-                {
-                    if (now - readySince >= TimeSpan.FromMilliseconds(cast.HoldMilliseconds))
-                    {
-                        Enter(options.Reel ? FishingStage.Bite : FishingStage.Search, now, FishingTransitionReason.DragAligned);
-                        return [new(ActionKind.ReleaseLeft)];
-                    }
-                    return [];
+                    Enter(options.Reel ? FishingStage.Bite : FishingStage.Search, now, FishingTransitionReason.DragAligned);
+                    return
+                    [
+                        new(ActionKind.Move, (int)(target.X - bobber.X), (int)(target.Y - bobber.Y)),
+                        new(ActionKind.ReleaseLeft)
+                    ];
                 }
                 if (++moves > 200)
                 {

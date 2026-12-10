@@ -316,8 +316,10 @@ internal static partial class Program
         At(1.9, frame);
         Check(cycle.Stage == FishingStage.Drag, "untrusted bobber cannot release");
         frame = frame with { Float = new FishingPoint(668, 382, 1) };
-        At(2.0, frame);
-        Check(At(2.4, frame).Single().Kind == ActionKind.ReleaseLeft && cycle.Stage == FishingStage.Bite, "release after bobber dwell");
+        var arrival = At(2.0, frame);
+        Check(arrival.Length == 2 && arrival[0].Kind == ActionKind.Move && arrival[1].Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Bite,
+            "arrival nudges the bobber to the fish box centre and releases in the same tick");
         At(2.5, frame with { Bite = true });
         Check(cycle.LastTransition?.Reason == FishingTransitionReason.BiteDetected, "record why reeling began");
         Check(At(2.6, frame).Single() == new FishingAction(ActionKind.PressLeft, ReelOnly: true), "gate reel action");
@@ -349,8 +351,10 @@ internal static partial class Program
         At(2.0, nearDrag);
         Check(cycle.Stage == FishingStage.Drag, "the near drag setup reaches the drag stage");
         var nearMissing = nearDrag with { Fish = null };
-        Check(At(2.033, nearMissing).Single().Kind == ActionKind.ReleaseLeft && cycle.Stage == FishingStage.Bite,
-            "a target lost inside 1.5n releases immediately and waits for the bite");
+        var nearLost = At(2.033, nearMissing);
+        Check(nearLost.Length == 2 && nearLost[0].Kind == ActionKind.Move && nearLost[1].Kind == ActionKind.ReleaseLeft &&
+            cycle.Stage == FishingStage.Bite,
+            "a target lost inside 1.5n nudges the bobber to its last box centre, then releases to the bite");
         Check(cycle.LastTransition?.Reason == FishingTransitionReason.DragFishLost,
             "record the release caused by a lost target inside the reach");
         At(2.1, nearMissing with { Bite = true });
@@ -373,9 +377,10 @@ internal static partial class Program
         var slackTick = At(2.1, slackDrag);
         Check(slackTick.Length == 1 && slackTick[0].Kind == ActionKind.Move,
             "a target at 1.1n is still out of the arrival threshold and keeps dragging");
-        Check(At(2.2, slackDrag with { Fish = null }).Single().Kind == ActionKind.ReleaseLeft &&
+        var slackLost = At(2.2, slackDrag with { Fish = null });
+        Check(slackLost.Length == 2 && slackLost[0].Kind == ActionKind.Move && slackLost[1].Kind == ActionKind.ReleaseLeft &&
             cycle.Stage == FishingStage.Bite,
-            "the same target lost at 1.1n is inside the slack band and releases to the bite");
+            "the same target lost at 1.1n is inside the slack band and is nudged to its box centre before releasing");
 
         // 未启用收线时没有咬钩阶段，凑近也继续监测到 1.5 秒
         cycle = new FishingCycle(options with { RangeDwell = 0, Reel = false });
@@ -953,14 +958,12 @@ internal static partial class Program
             "replay dock bypass with the selected left side");
         // 绕码头必须先确认 Shift 已松开：按住时原地等待，松开后才开始第一段后退。
         var sprintDock = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
-        sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1), false, sprintHeld: true);
-        sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.1), false, sprintHeld: true);
-        var sprintBlocked = sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false, sprintHeld: true);
-        var sprintReleased = sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.3), false, sprintHeld: false);
-        Check(sprintBlocked.Phase == "绕行码头：松开奔跑" && sprintBlocked.Keys == MovementKeys.None &&
-            sprintBlocked.DockDetour && sprintReleased.Keys == MovementKeys.Back &&
-            sprintReleased.Phase == "绕行码头：后退",
-            "dock detour holds still until the sprint key is confirmed released");
+        sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1), false);
+        sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.1), false);
+        var sprintDockStart = sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false);
+        Check(sprintDockStart.Phase == "绕行码头：后退" && sprintDockStart.Keys == MovementKeys.Back &&
+            sprintDockStart.DockDetour,
+            "dock detour starts immediately on confirmation, without a sprint-release gate");
         // 自动换向模式绕码头走固定节奏：S 1.0s → A/D 2.0s → W 3.0s，三段结束立刻回到巡线，不再等冷却。
         // 自动模式从「向左」起步，因此码头要落在左带才会被确认。
         var autoPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Auto });

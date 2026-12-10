@@ -40,11 +40,12 @@ internal static partial class Program
                 var moduleList = FindVisual<ListBox>(window, item => AutomationProperties.GetName(item) == "模块清单")!;
                 var fishingName = FindVisual<TextBlock>(moduleList, item => item.Text == "钓鱼");
                 var recognitionName = FindVisual<TextBlock>(moduleList, item => item.Text == "获取统计");
+                var woodName = FindVisual<TextBlock>(moduleList, item => item.Text == "批量砍树");
                 var detailRows = (StackPanel)details.Child;
 
                 Check(viewModel.Modules.All(module => module.Hotkey is null) && !clear.IsEnabled &&
-                    fishingName is not null && recognitionName is not null,
-                    "unbound modules show their names without a hotkey suffix");
+                    fishingName is not null && woodName is not null && recognitionName is null,
+                    "the module list keeps fishing and wood while statistics is hidden");
                 Check(detailRows.Children[0] is ModuleHotkeyEditor &&
                     FindVisual<ComboBox>(details, item => AutomationProperties.GetName(item) == "钓鱼模板") is { IsVisible: true } &&
                     FindVisual<TextBlock>(details, item => item.Text is "找鱼推理设备和模型" or "寻路推理设备和模型") is null,
@@ -97,8 +98,10 @@ internal static partial class Program
                 Check(detailRows.Children[0] is ModuleHotkeyEditor && edit.IsVisible && !clear.IsEnabled &&
                     FindVisual<Button>(details, item => item.Content is "打开钓鱼参数" or "打开获取统计") is null,
                     "statistics details put their hotkey editor first instead of showing the old page link");
-                Check(window.ChangeModuleHotkey(viewModel.Recognition, recognition) is null, "statistics hotkey registers");
-                Check(recognitionName?.Text == "获取统计（F21）", "saving the statistics shortcut updates its module name");
+                Check(window.ChangeModuleHotkey(viewModel.Recognition, recognition) is null,
+                    "the hidden statistics module can still register its hotkey");
+                Check(recognitionName is null && viewModel.Recognition.Hotkey == recognition,
+                    "the statistics shortcut is saved without adding a module row");
 
                 window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
                 {

@@ -59,7 +59,7 @@
                 </StackPanel>
                 <Border Grid.Column="1" Grid.RowSpan="2" Width="1" Background="{DynamicResource Line}" />
                 <Border Grid.Row="1" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
-                    <ListBox ItemsSource="{Binding Modules}" SelectedItem="{Binding SelectedModule, Mode=TwoWay}"
+                    <ListBox ItemsSource="{Binding VisibleModules}" SelectedItem="{Binding SelectedModule, Mode=TwoWay}"
                              AutomationProperties.Name="模块清单" Background="Transparent" BorderThickness="0" Padding="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
                         <ListBox.ItemContainerStyle>
@@ -126,6 +126,19 @@
                         DataContext="{Binding SelectedModule}" AutomationProperties.AutomationId="ModuleDetailPane">
                     <StackPanel>
                         <controls:ModuleHotkeyEditor Margin="0,0,0,10" />
+                        <StackPanel Margin="0,0,0,10">
+                            <TextBlock Text="通用功能" Style="{StaticResource Supporting}" Margin="0,0,0,4" />
+                            <controls:ToggleSwitch Content="体力" Style="{StaticResource Switch}" Margin="0,0,0,5"
+                                                   IsChecked="{Binding RefillStamina, Mode=TwoWay}"
+                                                   IsEnabled="{Binding CanToggleStamina}"
+                                                   AutomationProperties.AutomationId="CommonStaminaSwitch"
+                                                   ToolTip="钓鱼时 0 体力自动补充；关闭钓鱼后可修改" />
+                            <controls:ToggleSwitch Content="OCR" Style="{StaticResource Switch}"
+                                                   IsChecked="{Binding RecognitionEnabled, Mode=TwoWay}"
+                                                   IsEnabled="{Binding CanToggleRecognition}"
+                                                   AutomationProperties.AutomationId="CommonOcrSwitch"
+                                                   ToolTip="启停「获取统计」模块的 OCR 识别" />
+                        </StackPanel>
                         <StackPanel Visibility="{Binding IsFishing, Converter={StaticResource VisibleWhen}}">
                             <TextBlock Text="钓鱼模板" Style="{StaticResource Supporting}" Margin="0,0,0,4" />
                             <ComboBox ItemsSource="{Binding FishingTemplates}" AutomationProperties.Name="钓鱼模板"
