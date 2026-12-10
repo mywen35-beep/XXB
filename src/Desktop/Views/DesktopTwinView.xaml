@@ -115,6 +115,9 @@
                     <TabItem Header="分身控制" Style="{StaticResource ChildSessionPageTab}">
                         <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildControlPage}" />
                     </TabItem>
+                    <TabItem Header="分身获取统计" Style="{StaticResource ChildSessionPageTab}">
+                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildRecognitionPage}" />
+                    </TabItem>
                     <TabItem Header="分身日志" Style="{StaticResource ChildSessionPageTab}">
                         <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildControlLogsPage}" />
                     </TabItem>

@@ -28,9 +28,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     /// <summary>鱼消失时按「最后位置到水漂的距离」放行的倍数：小于 1.5 倍到位阈值即松手等咬钩。</summary>
     private const double DragLostReleaseFactor = 1.5;
     /// <summary>确认目标所需的观察跨度；低帧率下也能凑齐样本，替代原先「≥5 帧」的绝对帧数门槛。</summary>
-    private const int ConfirmSpanMilliseconds = 200;
-    /// <summary>确认目标时允许的命中点漂移上限（px）；超过视为在两条鱼/误检之间跳动。</summary>
-    private const double ConfirmPointTolerance = 150;
+    public const int ConfirmSpanMilliseconds = 200;
     /// <summary>巡线停手窗口与命中率的合法范围，供参数页复用。</summary>
     public const int MinimumSightingWindowMilliseconds = 200;
     public const int MaximumSightingWindowMilliseconds = 5000;
@@ -111,18 +109,15 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     }
 
     /// <summary>
-    /// 是否已确认目标：观察跨度 ≥200ms、≥2 帧命中、命中率 ≥50%，且命中点不跳。
+    /// 是否已确认目标：观察跨度 ≥200ms、≥2 帧命中、命中率 ≥50%。
     /// 时间制判据在 3Hz 低帧率下同样成立，原先「≥5 帧」在低帧率下永远凑不齐。
+    /// 不再限制命中点跳动：鱼本来就在游、巡线时视角也在转，跳动限制会让确认一直卡住。
     /// </summary>
     public bool IsFishConfirmed(TimeSpan now)
     {
         var samples = 0;
         var hits = 0;
         var firstSample = now;
-        var minX = double.PositiveInfinity;
-        var maxX = double.NegativeInfinity;
-        var minY = double.PositiveInfinity;
-        var maxY = double.NegativeInfinity;
 
         foreach (var sample in detections)
         {
@@ -135,19 +130,12 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 continue;
 
             hits++;
-            minX = Math.Min(minX, sample.X);
-            maxX = Math.Max(maxX, sample.X);
-            minY = Math.Min(minY, sample.Y);
-            maxY = Math.Max(maxY, sample.Y);
         }
 
-        if (samples < 2 ||
-            now - firstSample < TimeSpan.FromMilliseconds(ConfirmSpanMilliseconds) ||
-            hits < 2 ||
-            hits * 2 < samples)
-            return false;
-
-        return Math.Max(maxX - minX, maxY - minY) <= ConfirmPointTolerance;
+        return samples >= 2 &&
+            now - firstSample >= TimeSpan.FromMilliseconds(ConfirmSpanMilliseconds) &&
+            hits >= 2 &&
+            hits * 2 >= samples;
     }
 
     public bool IsAtDragArrival(FishingPoint target, FishingPoint? bobber)

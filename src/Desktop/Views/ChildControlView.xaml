@@ -70,6 +70,26 @@
             </StackPanel>
         </Grid>
     </DataTemplate>
+    <DataTemplate x:Key="ChildRecognitionPage">
+        <Grid MaxWidth="900" AutomationProperties.AutomationId="ChildRecognitionContent">
+            <StackPanel>
+                <ContentControl Content="{Binding ChildRecognition}" Focusable="False"
+                                ContentTemplate="{StaticResource RecognitionStatisticsBlock}" />
+                <TextBlock Text="尚未连接到分身，暂无统计数据" Margin="0,8,0,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Supporting}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ChildRecognition}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </StackPanel>
+        </Grid>
+    </DataTemplate>
     <DataTemplate x:Key="ChildControlLogsPage">
         <Grid MaxWidth="900" AutomationProperties.AutomationId="ChildControlLogsContent">
             <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1"

@@ -18,6 +18,8 @@ internal sealed partial class WorkbenchViewModel
             Field("树场行数", 1, "", o => o.Rows, (o, v) => o with { Rows = v }),
             Field("每行树木数量", 0, "", o => o.Columns, (o, v) => o with { Columns = v }),
             Field("伐木间隔", 1, "ms", o => o.ChopInterval, (o, v) => o with { ChopInterval = v }),
+            Field("拾取等待", 0, "ms", o => o.PickupDelay, (o, v) => o with { PickupDelay = v }),
+            Field("拾取按住时长", 0, "ms", o => o.PickupHold, (o, v) => o with { PickupHold = v }),
             Field("转向等待", 0, "ms", o => o.TurnDelay, (o, v) => o with { TurnDelay = v }),
             Field("同行移动", 1, "ms", o => o.Horizontal, (o, v) => o with { Horizontal = v }),
             Field("换行移动", 1, "ms", o => o.Vertical, (o, v) => o with { Vertical = v }),

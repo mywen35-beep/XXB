@@ -25,6 +25,9 @@ internal static partial class Program
         {
             var app = new App();
             app.InitializeComponent();
+            Check(((DataTemplate)app.FindResource("ChildRecognitionPage")).LoadContent() is not null &&
+                ((DataTemplate)app.FindResource("RecognitionStatisticsBlock")).LoadContent() is not null,
+                "the twin recognition page and shared statistics block templates instantiate");
             var store = new PortableStore(Path.Combine(root, "working"));
             using var session = new WorkingSession(store);
             var viewModel = new WorkbenchViewModel(session);

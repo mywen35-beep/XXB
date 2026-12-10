@@ -85,6 +85,51 @@
             </StackPanel>
         </Border>
     </DataTemplate>
+    <!-- 统计主体：四个指标 + 明细表。主页面与「分身获取统计」共用。 -->
+    <DataTemplate x:Key="RecognitionStatisticsBlock">
+        <StackPanel>
+            <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,12,0">
+                    <TextBlock Text="本次运行" Style="{StaticResource Supporting}" />
+                    <TextBlock Text="{Binding RecognitionRunRuntime}" FontSize="20" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Accent}" TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="RecognitionRunRuntimeValue" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                    <TextBlock Text="本次计数" Style="{StaticResource Supporting}" />
+                    <TextBlock Text="{Binding RecognitionRunTotalCount}" FontSize="20" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Accent}"
+                               AutomationProperties.AutomationId="RecognitionRunCountValue" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Margin="0,0,12,0">
+                    <TextBlock Text="累计时间" Style="{StaticResource Supporting}" />
+                    <TextBlock Text="{Binding RecognitionRuntime}" FontSize="18" FontWeight="SemiBold"
+                               TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="RecognitionRuntimeValue" />
+                </StackPanel>
+                <StackPanel Grid.Column="3">
+                    <TextBlock Text="累计总数" Style="{StaticResource Supporting}" />
+                    <TextBlock Text="{Binding RecognitionTotalCount}" FontSize="18" FontWeight="SemiBold"
+                               AutomationProperties.AutomationId="RecognitionTotalCountValue" />
+                </StackPanel>
+            </Grid>
+            <Expander Style="{StaticResource Foldout}" IsExpanded="True"
+                      AutomationProperties.Name="识别统计"
+                      AutomationProperties.AutomationId="RecognitionDetails">
+                <Expander.Header>
+                    <TextBlock Text="识别统计" Style="{StaticResource SectionTitle}" />
+                </Expander.Header>
+                <ContentControl Content="{Binding RecognitionDetailGroups}"
+                                ContentTemplate="{StaticResource StatisticsTable}" Focusable="False" />
+            </Expander>
+        </StackPanel>
+    </DataTemplate>
     <DataTemplate x:Key="RecognitionPage">
         <StackPanel>
             <!-- 标题、目录、识别区域同一行；下面不再分栏，统计与明细通栏。 -->
@@ -138,48 +183,8 @@
             </ContentControl>
             <TextBlock Text="{Binding CatalogError}" Style="{StaticResource InputErrorText}"
                        TextWrapping="Wrap" Margin="0,0,0,10" />
-            <StackPanel DataContext="{Binding Recognition}">
-                <Grid Margin="0,0,0,16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Margin="0,0,12,0">
-                        <TextBlock Text="本次运行" Style="{StaticResource Supporting}" />
-                        <TextBlock Text="{Binding RecognitionRunRuntime}" FontSize="20" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Accent}" TextWrapping="Wrap"
-                                   AutomationProperties.AutomationId="RecognitionRunRuntimeValue" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Margin="0,0,12,0">
-                        <TextBlock Text="本次计数" Style="{StaticResource Supporting}" />
-                        <TextBlock Text="{Binding RecognitionRunTotalCount}" FontSize="20" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Accent}"
-                                   AutomationProperties.AutomationId="RecognitionRunCountValue" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Margin="0,0,12,0">
-                        <TextBlock Text="累计时间" Style="{StaticResource Supporting}" />
-                        <TextBlock Text="{Binding RecognitionRuntime}" FontSize="18" FontWeight="SemiBold"
-                                   TextWrapping="Wrap"
-                                   AutomationProperties.AutomationId="RecognitionRuntimeValue" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="3">
-                        <TextBlock Text="累计总数" Style="{StaticResource Supporting}" />
-                        <TextBlock Text="{Binding RecognitionTotalCount}" FontSize="18" FontWeight="SemiBold"
-                                   AutomationProperties.AutomationId="RecognitionTotalCountValue" />
-                    </StackPanel>
-                </Grid>
-                <Expander Style="{StaticResource Foldout}" IsExpanded="True"
-                          AutomationProperties.Name="识别统计"
-                          AutomationProperties.AutomationId="RecognitionDetails">
-                    <Expander.Header>
-                        <TextBlock Text="识别统计" Style="{StaticResource SectionTitle}" />
-                    </Expander.Header>
-                    <ContentControl Content="{Binding RecognitionDetailGroups}"
-                                    ContentTemplate="{StaticResource StatisticsTable}" Focusable="False" />
-                </Expander>
-            </StackPanel>
+            <ContentControl Content="{Binding Recognition}" Focusable="False"
+                            ContentTemplate="{StaticResource RecognitionStatisticsBlock}" />
         </StackPanel>
     </DataTemplate>
 </ResourceDictionary>

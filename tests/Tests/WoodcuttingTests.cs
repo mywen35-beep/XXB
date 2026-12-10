@@ -18,7 +18,7 @@ public sealed class WoodcuttingTests
         var options = new WoodOptions(Rows: 2, Columns: 2);
         await WoodRoute.RunAsync(options, input, (row, column) => progress.Add((row, column)), CancellationToken.None);
 
-        const string chop = "click delay:900 click delay:900 click delay:900";
+        const string chop = "click delay:900 click delay:900 click delay:1800 pickup:800";
         Assert.That(string.Join(' ', input.Actions), Is.EqualTo(
             $"{chop} Right:700 Forward:50 delay:200 {chop} Right:300 " +
             $"Forward:1000 Left:50 delay:45 Left:50 delay:45 Left:50 delay:45 Forward:50 delay:200 {chop} " +
@@ -85,6 +85,9 @@ public sealed class WoodcuttingTests
 
         public Task HoldAsync(WoodDirection direction, int milliseconds, CancellationToken cancellationToken) =>
             Record($"{direction}:{milliseconds}", cancellationToken);
+
+        public Task HoldPickupAsync(int milliseconds, CancellationToken cancellationToken) =>
+            Record($"pickup:{milliseconds}", cancellationToken);
 
         public Task DelayAsync(int milliseconds, CancellationToken cancellationToken) =>
             Record($"delay:{milliseconds}", cancellationToken);

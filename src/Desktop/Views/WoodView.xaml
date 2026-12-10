@@ -33,6 +33,9 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
             <controls:ModuleHotkeyEditor DataContext="{Binding Wood}" Margin="0,10,0,0" />
+            <TextBlock Text="树场摆放示例" Style="{StaticResource SectionTitle}" Margin="0,18,0,8" />
+            <Image Source="/XXB;component/Assets/WoodExample.png" MaxWidth="600" Stretch="Uniform"
+                   HorizontalAlignment="Left" />
         </StackPanel>
     </DataTemplate>
 </ResourceDictionary>

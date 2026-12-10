@@ -21,6 +21,7 @@ internal sealed partial class WorkbenchViewModel
     private string? childSelectedFishingTemplate;
     private string? pendingChildFishingTemplate;
     private bool childCanSelectFishingTemplate;
+    private ChildRecognitionSnapshot? childRecognition;
     private bool childTemplateRequestInProgress;
     private bool childControlXxbRunning;
     private bool childControlRequestInProgress;
@@ -59,6 +60,8 @@ internal sealed partial class WorkbenchViewModel
         !childControlRequestInProgress && !childSessionGameLaunchInProgress;
     public bool IsChildSession => isChildSession;
     public IReadOnlyList<string> ChildFishingTemplates => childFishingTemplates;
+    /// <summary>分身里的获取统计快照；未连接时为 null。</summary>
+    public ChildRecognitionSnapshot? ChildRecognition => childRecognition;
     public string? ChildSelectedFishingTemplate
     {
         get => childSelectedFishingTemplate;
@@ -125,6 +128,7 @@ internal sealed partial class WorkbenchViewModel
         childFishingTemplates = [];
         childSelectedFishingTemplate = null;
         childCanSelectFishingTemplate = false;
+        childRecognition = null;
         NotifyChildSnapshot();
         if (sessionId is not null)
         {
@@ -315,6 +319,13 @@ internal sealed partial class WorkbenchViewModel
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
         }
         childCanSelectFishingTemplate = response.CanSelectFishingTemplate;
+        if (childRecognition is null)
+        {
+            childRecognition = new ChildRecognitionSnapshot();
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognition)));
+        }
+        childRecognition.Update(response.RecognitionRunRuntime ?? "", response.RecognitionRunTotalCount,
+            response.RecognitionRuntime ?? "", response.RecognitionTotalCount, response.RecognitionGroups ?? []);
 
         foreach (var entry in response.Logs.OrderBy(entry => entry.Sequence))
         {
@@ -452,6 +463,7 @@ internal sealed partial class WorkbenchViewModel
         childCanSelectFishingTemplate = false;
         childFishingTemplates = [];
         childSelectedFishingTemplate = null;
+        childRecognition = null;
         foreach (var module in childControlModules)
             module.UpdateRemoteState(false, "未连接");
         NotifyChildSnapshot();
@@ -499,6 +511,7 @@ internal sealed partial class WorkbenchViewModel
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildFishingTemplates)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSelectedFishingTemplate)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildRecognition)));
     }
 
     private static bool IsChildControlTransportError(Exception error) =>
@@ -562,4 +575,81 @@ internal sealed class ChildModuleControl : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         toggle.Requery();
     }
+}
+
+/// <summary>分身返回的获取统计：运行时长/计数原地更新，避免每秒重建统计表把展开状态收起来。</summary>
+internal sealed class ChildRecognitionSnapshot : INotifyPropertyChanged
+{
+    private string runRuntime = "00:00:00";
+    private int runTotalCount;
+    private string runtime = "00:00:00";
+    private int totalCount;
+    private IReadOnlyList<ChildControlRecognitionGroup> detailGroups = [];
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public string RecognitionRunRuntime
+    {
+        get => runRuntime;
+        private set => Set(ref runRuntime, value, nameof(RecognitionRunRuntime));
+    }
+
+    public int RecognitionRunTotalCount
+    {
+        get => runTotalCount;
+        private set => Set(ref runTotalCount, value, nameof(RecognitionRunTotalCount));
+    }
+
+    public string RecognitionRuntime
+    {
+        get => runtime;
+        private set => Set(ref runtime, value, nameof(RecognitionRuntime));
+    }
+
+    public int RecognitionTotalCount
+    {
+        get => totalCount;
+        private set => Set(ref totalCount, value, nameof(RecognitionTotalCount));
+    }
+
+    public IReadOnlyList<ChildControlRecognitionGroup> RecognitionDetailGroups
+    {
+        get => detailGroups;
+        private set
+        {
+            if (GroupsEqual(detailGroups, value))
+                return;
+            detailGroups = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RecognitionDetailGroups)));
+        }
+    }
+
+    public void Update(string newRunRuntime, int newRunTotalCount, string newRuntime, int newTotalCount,
+        IReadOnlyList<ChildControlRecognitionGroup> groups)
+    {
+        RecognitionRunRuntime = newRunRuntime;
+        RecognitionRunTotalCount = newRunTotalCount;
+        RecognitionRuntime = newRuntime;
+        RecognitionTotalCount = newTotalCount;
+        RecognitionDetailGroups = groups;
+    }
+
+    private void Set<T>(ref T field, T value, string name)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+            return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    private static bool GroupsEqual(
+        IReadOnlyList<ChildControlRecognitionGroup> current,
+        IReadOnlyList<ChildControlRecognitionGroup> updated) =>
+        current.Count == updated.Count && current.Zip(updated).All(pair =>
+            pair.First.Habitat == pair.Second.Habitat &&
+            pair.First.Rows.Length == pair.Second.Rows.Length &&
+            pair.First.Rows.Zip(pair.Second.Rows).All(row =>
+                row.First.Name == row.Second.Name &&
+                row.First.RunCount == row.Second.RunCount &&
+                row.First.TotalCount == row.Second.TotalCount));
 }

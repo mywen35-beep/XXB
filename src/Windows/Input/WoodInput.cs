@@ -12,6 +12,7 @@ public sealed class WoodInput(WindowIdentity target, Func<bool> isPaused, Action
     private const int PauseKey = 0x78;
     private const int StopKey = 0x79;
     private const int EscapeKey = 0x1B;
+    private const ushort PickupScanCode = 0x21;
     private nint window;
     private uint processId;
     private long? lastSearch;
@@ -28,6 +29,9 @@ public sealed class WoodInput(WindowIdentity target, Func<bool> isPaused, Action
             WoodDirection.Right => 0x20,
             _ => throw new ArgumentOutOfRangeException(nameof(direction))
         }, cancellationToken);
+
+    public Task HoldPickupAsync(int milliseconds, CancellationToken cancellationToken) =>
+        ActiveTimeAsync(milliseconds, PickupScanCode, cancellationToken);
 
     public Task DelayAsync(int milliseconds, CancellationToken cancellationToken) =>
         ActiveTimeAsync(milliseconds, null, cancellationToken);

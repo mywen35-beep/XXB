@@ -123,7 +123,7 @@ public partial class App : Application
 
     private async void OnMainWindowClosing(object? sender, CancelEventArgs e)
     {
-        if (sessionClosed || workingSession is not { } session || sender is not Window window)
+        if (sessionClosed || workingSession is not { } session || sender is not MainWindow window)
             return;
 
         e.Cancel = true;
@@ -164,9 +164,28 @@ public partial class App : Application
         }
 
         closingSession = true;
-        var updateRestartPending = viewModel?.PrepareForApplicationClosing() == true;
-
         await System.Windows.Threading.Dispatcher.Yield();
+
+        string? childSessionFailure;
+        try
+        {
+            childSessionFailure = await window.ShutdownChildSessionAsync();
+        }
+        catch (Exception error)
+        {
+            childSessionFailure = $"清理桌面分身子会话时出错：{error.GetBaseException().Message}";
+        }
+
+        if (childSessionFailure is not null)
+        {
+            closingSession = false;
+            MessageBox.Show(window,
+                $"无法确认桌面分身已经退出，XXB 将保持打开以避免遗留分身进程。{Environment.NewLine}{childSessionFailure}",
+                "停止桌面分身", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var updateRestartPending = viewModel?.PrepareForApplicationClosing() == true;
         var cleanupFailure = await session.ShutdownAsync();
         if (cleanupFailure is not null && !updateRestartPending)
             MessageBox.Show(window, cleanupFailure, "日志清理", MessageBoxButton.OK, MessageBoxImage.Warning);

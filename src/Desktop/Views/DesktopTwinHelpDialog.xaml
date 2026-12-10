@@ -21,7 +21,7 @@
             </TextBlock>
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                 <Run Text="操作分身" FontWeight="Bold" /><LineBreak />
-                <Run Text="在分身窗口内操作游戏，也可在主窗口通过「分身控制」启停分身内的钓鱼模块，并切换到「分身日志」查看记录。" />
+                <Run Text="在分身窗口内操作游戏，也可在主窗口通过「分身控制」启停分身内的钓鱼模块，并切换到「分身获取统计」「分身日志」查看数据与记录。" />
             </TextBlock>
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                 <Run Text="隐藏与停止" FontWeight="Bold" /><LineBreak />

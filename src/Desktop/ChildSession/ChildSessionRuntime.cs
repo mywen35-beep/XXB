@@ -40,7 +40,7 @@ internal static class ChildSessionRuntime
         => sessionId is 0 or uint.MaxValue ? null : sessionId;
 
     internal static bool IsSessionUnavailableError(int errorCode)
-        => errorCode is ErrorFileNotFound or ErrorSessionNotFound;
+        => errorCode is ErrorFileNotFound or ErrorSessionNotFound or ErrorNotFound;
 
     public static uint? GetChildSessionId(out int? errorCode)
     {
@@ -50,7 +50,7 @@ internal static class ChildSessionRuntime
             if (!WTSGetChildSessionId(out var sessionId))
             {
                 var lastError = Marshal.GetLastWin32Error();
-                if (lastError != 0)
+                if (lastError != 0 && !IsSessionUnavailableError(lastError))
                     errorCode = lastError;
                 return null;
             }
@@ -137,6 +137,7 @@ internal static class ChildSessionRuntime
     private const int WtsConnectState = 8;
     private const int ErrorFileNotFound = 2;
     private const int ErrorSessionNotFound = 7022;
+    private const int ErrorNotFound = 1168;
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

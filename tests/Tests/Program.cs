@@ -298,12 +298,12 @@ internal static partial class Program
         var fish = new FishingPoint(960, 400, 0);
         var frame = new FishingFrame(fish, null, false, false, false);
         FishingAction[] At(double time, FishingFrame input) => cycle.Tick(input, TimeSpan.FromSeconds(time));
-        for (var index = 0; index < 4; index++)
-            At(index / 10d, frame);
-        Check(At(.4, frame).Single() == new FishingAction(ActionKind.Move, 0, 750),
+        // 确认跨度 200ms：t=0 首帧、t=0.2 凑满跨度，确认与初始下移同一拍发生。
+        At(0, frame);
+        Check(At(.2, frame).Single() == new FishingAction(ActionKind.Move, 0, 750),
             "initial movement uses the fixed value despite legacy options");
         Check(cycle.LastTransition?.Reason == FishingTransitionReason.FishLocated, "record why alignment began");
-        Check(cycle.Stage == FishingStage.Align && At(0.5, frame).Single().Kind == ActionKind.Forward, "align and step forward");
+        Check(cycle.Stage == FishingStage.Align && At(0.3, frame).Single().Kind == ActionKind.Forward, "align and step forward");
         Check(cycle.LastTransition is null, "a tick in the same stage does not repeat the transition");
         fish = new FishingPoint(650, 400, 0);
         frame = frame with { Fish = fish };
@@ -474,9 +474,9 @@ internal static partial class Program
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         At(0, frame with { Fish = new(200, 400, 0) });
         At(.2, frame with { Fish = new(1500, 400, 0) });
-        Check(At(.4, frame with { Fish = new(200, 400, 0) }).Length == 0 &&
-            cycle.Stage == FishingStage.Search,
-            "hits jumping across the screen do not confirm a target");
+        Check(At(.4, frame with { Fish = new(200, 400, 0) }).Single().Kind == ActionKind.Move &&
+            cycle.Stage == FishingStage.Align,
+            "jumping hits still confirm once the rate and span bars are met");
         Check(cycle.SearchHitSpread > 150, "diagnostics expose the hit spread");
 
         cycle = new FishingCycle(options with { RangeDwell = 0 });
@@ -951,6 +951,20 @@ internal static partial class Program
             leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
             leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None,
             "replay dock bypass with the selected left side");
+        // 前进方向半屏内石头持续 2 秒就掉头；对侧石头不触发。
+        var rockPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Right });
+        var rightRock = sample with { RockOnRight = true };
+        rockPatrol.Update(rightRock, TimeSpan.Zero, false);
+        rockPatrol.Update(rightRock, TimeSpan.FromSeconds(1), false);
+        var rockTurned = rockPatrol.Update(rightRock, TimeSpan.FromSeconds(2.1), false);
+        Check(rockTurned.DirectionChanged && rockTurned.Phase.Contains("换向"),
+            "rocks on the travel side for two seconds flip the patrol direction");
+        var leftRockPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Right });
+        var leftRock = sample with { RockOnLeft = true };
+        leftRockPatrol.Update(leftRock, TimeSpan.Zero, false);
+        leftRockPatrol.Update(leftRock, TimeSpan.FromSeconds(3), false);
+        Check(!leftRockPatrol.Update(leftRock, TimeSpan.FromSeconds(3.1), false).DirectionChanged,
+            "rocks on the opposite side never flip the direction");
         // 绕码头必须先确认 Shift 已松开：按住时原地等待，松开后才开始第一段后退。
         var sprintDock = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
         sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1), false);

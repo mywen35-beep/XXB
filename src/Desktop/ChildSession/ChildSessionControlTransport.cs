@@ -19,6 +19,12 @@ internal sealed record ChildControlRequest(
     string? ExecutablePath = null);
 internal sealed record ChildControlModuleState(string Id, string Name, bool IsRunning, string Phase);
 internal sealed record ChildControlLog(DateTime Time, string Level, string Source, string Message, long Sequence);
+internal sealed record ChildControlRecognitionRow(string Name, int RunCount, int TotalCount);
+internal sealed record ChildControlRecognitionGroup(string Habitat, ChildControlRecognitionRow[] Rows)
+{
+    public int RunTotal => Rows.Sum(row => row.RunCount);
+    public int TotalCount => Rows.Sum(row => row.TotalCount);
+}
 internal sealed record ChildControlResponse(
     bool Succeeded,
     string? Error,
@@ -27,7 +33,12 @@ internal sealed record ChildControlResponse(
     ChildControlLog[] Logs,
     string[] FishingTemplates,
     string? SelectedFishingTemplate,
-    bool CanSelectFishingTemplate);
+    bool CanSelectFishingTemplate,
+    string? RecognitionRunRuntime = null,
+    int RecognitionRunTotalCount = 0,
+    string? RecognitionRuntime = null,
+    int RecognitionTotalCount = 0,
+    ChildControlRecognitionGroup[]? RecognitionGroups = null);
 
 internal static class ChildSessionControlPipe
 {
@@ -199,9 +210,17 @@ internal sealed class ChildSessionControlServer : IDisposable
             .Select(entry => new ChildControlLog(entry.Time, entry.Level.ToString(), entry.Source,
                 entry.Message, entry.Sequence))
             .ToArray();
+        // 获取统计：分身自己的识别数据，父端只读展示。
+        var recognition = viewModel.RecognitionDetailGroups
+            .Select(group => new ChildControlRecognitionGroup(group.Habitat,
+                group.Rows.Select(row => new ChildControlRecognitionRow(row.Name, row.RunCount, row.TotalCount))
+                    .ToArray()))
+            .ToArray();
         return new ChildControlResponse(succeeded, error, sessionId, modules, logs,
             viewModel.FishingTemplates.ToArray(), viewModel.SelectedFishingTemplate,
-            viewModel.CanEditPatrolMethod);
+            viewModel.CanEditPatrolMethod,
+            viewModel.RecognitionRunRuntime, viewModel.RecognitionRunTotalCount,
+            viewModel.RecognitionRuntime, viewModel.RecognitionTotalCount, recognition);
     }
 
     public void Dispose()

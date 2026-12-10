@@ -65,7 +65,11 @@ internal sealed partial class WorkingSession
                 var options = new WoodOptions(Read("Rows", defaults.Rows), Read("Columns", defaults.Columns),
                     Read("ChopInterval", defaults.ChopInterval), Read("TurnDelay", defaults.TurnDelay),
                     Read("Horizontal", defaults.Horizontal), Read("Vertical", defaults.Vertical),
-                    Read("AfterBoundary", defaults.AfterBoundary));
+                    Read("AfterBoundary", defaults.AfterBoundary))
+                {
+                    PickupDelay = Read("PickupDelay", defaults.PickupDelay),
+                    PickupHold = Read("PickupHold", defaults.PickupHold)
+                };
                 if (options.IsValid)
                     settings = settings with { Wood = options };
             }

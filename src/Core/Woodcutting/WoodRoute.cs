@@ -3,8 +3,11 @@ namespace XXB.Core.Woodcutting;
 public sealed record WoodOptions(int Rows = 999, int Columns = 0, int ChopInterval = 900,
     int TurnDelay = 200, int Horizontal = 700, int Vertical = 1000, int AfterBoundary = 300)
 {
+    public int PickupDelay { get; init; } = 1800;
+    public int PickupHold { get; init; } = 800;
+
     public bool IsValid => Rows > 0 && Columns >= 0 && ChopInterval > 0 && TurnDelay >= 0 &&
-        Horizontal > 0 && Vertical > 0 && AfterBoundary > 0;
+        Horizontal > 0 && Vertical > 0 && AfterBoundary > 0 && PickupDelay >= 0 && PickupHold >= 0;
 }
 
 public enum WoodDirection { Forward, Left, Right }
@@ -12,6 +15,7 @@ public enum WoodDirection { Forward, Left, Right }
 public interface IWoodInput
 {
     Task HoldAsync(WoodDirection direction, int milliseconds, CancellationToken cancellationToken);
+    Task HoldPickupAsync(int milliseconds, CancellationToken cancellationToken);
     Task ClickAsync(CancellationToken cancellationToken);
     Task DelayAsync(int milliseconds, CancellationToken cancellationToken);
 }
@@ -50,8 +54,10 @@ public static class WoodRoute
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await input.ClickAsync(cancellationToken);
-                    await input.DelayAsync(options.ChopInterval, cancellationToken);
+                    await input.DelayAsync(hit < 2 ? options.ChopInterval : options.PickupDelay,
+                        cancellationToken);
                 }
+                await input.HoldPickupAsync(options.PickupHold, cancellationToken);
                 progress((int)row, (int)column);
             }
 

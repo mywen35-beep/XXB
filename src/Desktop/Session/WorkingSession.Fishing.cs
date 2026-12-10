@@ -105,8 +105,9 @@ internal sealed partial class WorkingSession
         var redLineAllowedAt = TimeSpan.Zero;
         var redLineClicking = false;
         var nextBiteScan = TimeSpan.Zero;
-        var searchDelay = TimeSpan.FromSeconds(options.AutoFind ? findOptions.WaitSeconds : 0);
-        var searchCooldown = searchDelay;
+        // 「无鱼等待」冷却已删除：收杆结束立刻允许寻路。
+        // 唯一保留的冷却：巡线判定 Stop 后的 2 秒（见下方 FromSeconds(2)）。
+        var searchCooldown = TimeSpan.Zero;
         TimeSpan? navigationTabMissingSince = null;
         TimeSpan? navigationTabClickedAt = null;
         TimeSpan? navigationTabNextClickAt = null;
@@ -290,7 +291,6 @@ internal sealed partial class WorkingSession
                             monthCardForegroundWarningLogged = false;
                             ReleaseFishingInput();
                             ResetCycle();
-                            searchCooldown = clock.Elapsed + searchDelay;
                             SetPhase(ModuleId.Fishing, "月卡已处理");
                             await Task.Delay(300, cancellationToken);
                             continue;
@@ -402,7 +402,6 @@ internal sealed partial class WorkingSession
                             Log(LogLevel.Normal, "钓鱼", "寻路 Tab 已恢复，清空找鱼样本并继续");
                             ResetNavigationTabGuard();
                             ResetCycle();
-                            searchCooldown = now + searchDelay;
                             patrol = null;
                             PauseCoastPatrol();
                             ReleasePatrolMovement();
@@ -479,8 +478,6 @@ internal sealed partial class WorkingSession
                 }
                 var fishPosition = detections.Fish;
                 var fishSighted = cycle.HasRecentFishHit(now);
-                if (cycle.Stage == FishingStage.Search && fishSighted && !navigationTabPaused)
-                    searchCooldown = now + searchDelay;
                 var direction = snapshot.Direction;
                 var patrolPreview = snapshot.Patrol;
                 var coastObservation = snapshot.Coast;
@@ -662,10 +659,7 @@ internal sealed partial class WorkingSession
                 }
                 UpdateCaptureDelay(cycle.Stage);
                 if (stage != FishingStage.Search && cycle.Stage == FishingStage.Search)
-                {
                     nextBiteScan = now + TimeSpan.FromSeconds(2);
-                    searchCooldown = now + searchDelay;
-                }
                 if (stage == FishingStage.Search && cycle.Stage == FishingStage.Reel)
                 {
                     ReleasePatrolMovement();
@@ -736,11 +730,9 @@ internal sealed partial class WorkingSession
                                 ? $"命中 {hits} 帧，需≥2"
                                 : hits * 2 < samples
                                     ? $"命中率 {hitRate}%，需≥50%"
-                                    : span < TimeSpan.FromMilliseconds(400)
-                                        ? $"观察 {span.TotalMilliseconds:F0}ms，需≥200ms"
-                                        : spread > 150
-                                            ? $"命中点跳动 {spread:F0}px，需≤150px"
-                                            : "条件已满足";
+                                    : span < TimeSpan.FromMilliseconds(FishingCycle.ConfirmSpanMilliseconds)
+                                        ? $"观察 {span.TotalMilliseconds:F0}ms，需≥{FishingCycle.ConfirmSpanMilliseconds}ms"
+                                        : "条件已满足";
                         var patrolState = patrol is not null || coastPatrolActive
                             ? "进行中"
                             : !needPatrol && searchCooldown > now

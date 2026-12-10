@@ -26,11 +26,15 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
     public bool BackLeftClear { get; init; }
     public bool ForwardLeftClear { get; init; }
     public bool AutoReverseSignal { get; init; }
+    /// <summary>人物右侧半屏、脚下一带检出石头；向右巡线时用它决定掉头。</summary>
+    public bool RockOnRight { get; init; }
+    /// <summary>人物左侧半屏、脚下一带检出石头；向左巡线时用它决定掉头。</summary>
+    public bool RockOnLeft { get; init; }
 
     public static CoastlineObservation FromMasks(byte[] mask, int width, int height, int feetX, int feetY,
         bool allowSeaOnlyNavigation = false)
     {
-        const int sea = 1, beach = 2, dock = 4;
+        const int sea = 1, beach = 2, dock = 4, rock = 8;
         var yMin = Math.Max(0, feetY - height / 2);
         var yMax = Math.Min(height, feetY + height / 10);
         var points = Collect(feetX - width * 30 / 100, feetX + width * 36 / 100, yMin, yMax);
@@ -128,7 +132,9 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
             LeftDockInLane = HasDockInLane(-1),
             LeftClear = Traverse(0, -1),
             BackLeftClear = Traverse(height * .07, -1),
-            ForwardLeftClear = Traverse(-height * .08, -1)
+            ForwardLeftClear = Traverse(-height * .08, -1),
+            RockOnRight = HasRock(1),
+            RockOnLeft = HasRock(-1)
         };
 
         // 逐列取「海→滩」交界的中点：从区间底部往上找第一个海像素，再往下 14% 高度内找沙滩。
@@ -183,6 +189,14 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
             var lastX = feetX + side * width * 300 / 1920d;
             return Coverage(Math.Min(firstX, lastX), feetY - height * 100 / 1080d,
                 Math.Max(firstX, lastX), feetY + height * 100 / 1080d, dock) >= .4;
+        }
+
+        // 半屏范围取「人物到屏幕一侧」的全部宽度，纵向只取脚下一带，避免远处山石误触发。
+        bool HasRock(int side)
+        {
+            var x0 = side > 0 ? feetX : 0;
+            var x1 = side > 0 ? width : feetX;
+            return Coverage(x0, feetY - height * 100 / 1080d, x1, feetY + height * 100 / 1080d, rock) >= .02;
         }
 
         bool Traverse(double vertical, int side)
@@ -339,8 +353,18 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     private const double CoastScanMaxRatio = 2.0;
     /// <summary>一步移动指令的保持时长：这段时间内不再产生新的判断，走完再重新评估。</summary>
     private static readonly TimeSpan MovementStep = TimeSpan.FromMilliseconds(100);
+    /// <summary>纠偏速度表：偏差(占屏宽比例) → 速度(相对 TurnSpeed)，段落间线性插值。</summary>
+    private static readonly double[] ErrorCurveStops = [.045, .05, .06, .08, .10, .12, .15, .18, .21, .24];
+    private static readonly double[] ErrorCurveRatios =
+        [.0085, .0169, .0339, .0734, .1446, .2756, .3964, .5574, .7589, 1];
+    /// <summary>前进方向半屏内持续出现石头多久就掉头。</summary>
+    private static readonly TimeSpan RockReverseDelay = TimeSpan.FromSeconds(2);
+    /// <summary>绕完码头后的免疫期，避免码头仍在带内时立刻重新绕行。</summary>
+    private static readonly TimeSpan DockReenterDelay = TimeSpan.FromSeconds(2);
     private readonly Queue<(TimeSpan Time, bool Hit)> autoReverseSamples = [];
     private TimeSpan? dockSince;
+    private TimeSpan? rockSince;
+    private TimeSpan dockReenterUntil;
     private TimeSpan? unresolvedSince;
     private TimeSpan? previousUpdate;
     private TimeSpan autoReverseCooldownUntil;
@@ -363,6 +387,8 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     public void ResetNavigation()
     {
         dockSince = null;
+        rockSince = null;
+        dockReenterUntil = TimeSpan.Zero;
         unresolvedSince = null;
         previousUpdate = null;
         unresolvedPhase = null;
@@ -378,6 +404,13 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
     {
         var interval = previousUpdate is { } previousTime ? (now - previousTime).TotalSeconds : .05;
         previousUpdate = now;
+
+        // 前进方向的半屏内出现石头就开始计时：向右巡线看右半屏，向左看左半屏。
+        var rockAhead = activeDirection == CoastlineDirection.Left ? sample.RockOnLeft : sample.RockOnRight;
+        if (rockAhead)
+            rockSince ??= now;
+        else
+            rockSince = null;
 
         if (safeMode)
             latchedKeys = MovementKeys.None;
@@ -410,6 +443,14 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             else
                 return ReverseDirection(now);
         }
+        // 石头挡住前进方向并持续 RockReverseDelay 就掉头；向右看右半屏、向左看左半屏。
+        // 与自动换向共用冷却，避免刚掉头又因对侧石头立刻转回来。
+        if (rockSince is { } rockSeen && now - rockSeen >= RockReverseDelay &&
+            now >= autoReverseCooldownUntil && dockSince is null)
+        {
+            rockSince = null;
+            return ReverseDirection(now);
+        }
         if (pendingAutoReverse && dockSince is null && now >= autoReverseCooldownUntil)
         {
             pendingAutoReverse = false;
@@ -441,13 +482,15 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             if (elapsed < backSeconds + sideSeconds + forwardSeconds + cooldownSeconds)
                 return new(MovementKeys.None, 0, "绕行码头：等待") { DockDetour = true };
             dockSince = null;
+            // 绕完立刻免疫：码头往往还在带内，不设免疫会马上重新绕，形成原地无限绕行。
+            dockReenterUntil = now + DockReenterDelay;
             if (pendingAutoReverse)
             {
                 pendingAutoReverse = false;
                 return ReverseDirection(now);
             }
         }
-        if (dockInLane)
+        if (dockInLane && now >= dockReenterUntil)
         {
             // 只要巡线带上出现码头，立刻进入绕码头序列，不再做多帧确认。
             dockSince = now;
@@ -530,7 +573,11 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             steering = magnitude > (steering && Math.Sign(error) == turnDirection ? .045 : .07);
             if (steering)
                 turnDirection = Math.Sign(error);
-            return steering ? Turn(Math.Pow(Math.Clamp((magnitude - .045) / (.24 - .045), 0, 1), 2)) : 0;
+            if (!steering)
+                return 0;
+            var speed = Math.Clamp(options.TurnSpeed, 200, 8000);
+            return turnDirection *
+                (int)Math.Round(speed * ErrorSpeedRatio(magnitude) * Math.Clamp(interval, .02, .15));
         }
 
         // 屏幕方向 → 方向键组合（y 向下为正）：0°=右、90°=前、±180°=左、-90°=后。
@@ -564,32 +611,20 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             latchedUntil = now + MovementStep;
         }
 
-        int Turn(double fraction, bool scan = false)
+        // 扫描允许幅度超过 TurnSpeed（0.4~2.0 倍），保留原 max 语义。
+        // 正常纠偏已改为按误差查表（见 ErrorSpeedRatio），不再走这里。
+        int Turn(double fraction)
         {
             var speed = Math.Clamp(options.TurnSpeed, 200, 8000);
             // 旧配置里 MinimumTurnSpeed(1500) 往往大于 TurnSpeed(1000)，
-            // 被 clamp 后下限等于上限，小偏差也会满速。这里改成按比例回落，
-            // 保证“偏差小慢、偏差大快”真的生效。
+            // 被 clamp 后下限等于上限，小偏差也会满速。这里改成按比例回落。
             var minimum = options.MinimumTurnSpeed >= speed
                 ? speed * .15
                 : Math.Clamp(options.MinimumTurnSpeed, 200, speed);
-            // 扫描要允许幅度超过 TurnSpeed（0.4~2.0 倍），所以保留原 max 语义；
-            // 正常纠偏才按偏差在 floor~speed 之间插值。
-            double velocity;
-            if (scan)
-            {
-                velocity = Math.Max(minimum, speed * fraction);
-            }
-            else
-            {
-                var normalized = Math.Clamp(fraction, 0, 1);
-                // fraction=0（误差刚进死区）必须归零，否则会以地板速度穿过目标角再反向，形成来回摆。
-                // 前 12% 做淡入，避免刚出死区时从 0 阶跃到地板。
-                var ramp = Math.Clamp(normalized / .12, 0, 1);
-                velocity = (minimum + (speed - minimum) * normalized) * ramp;
-            }
+            var velocity = Math.Max(minimum, speed * fraction);
             return turnDirection * (int)Math.Round(velocity * Math.Clamp(interval, .02, .15));
         }
+
 
         CoastlineDecision Wait(string phase, int angle, double seconds)
         {
@@ -610,7 +645,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             if (elapsed < CoastScanHold)
             {
                 unresolvedPhase = "寻找海岸";
-                return new(MovementKeys.None, Turn(CoastScanStartRatio, scan: true), "寻找海岸");
+                return new(MovementKeys.None, Turn(CoastScanStartRatio), "寻找海岸");
             }
 
             unresolvedPhase = "扫描海岸";
@@ -625,7 +660,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             var flip = (long)(scanElapsed.TotalMilliseconds / CoastScanFlipMilliseconds);
             var direction = flip % 2 == 0 ? 1 : -1;
             return new(MovementKeys.None,
-                direction * Turn(CoastScanStartRatio + (CoastScanMaxRatio - CoastScanStartRatio) * progress, scan: true),
+                direction * Turn(CoastScanStartRatio + (CoastScanMaxRatio - CoastScanStartRatio) * progress),
                 "扫描海岸");
         }
     }
@@ -647,6 +682,19 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             return true;
         }
         return false;
+    }
+
+    private static double ErrorSpeedRatio(double magnitude)
+    {
+        if (magnitude <= ErrorCurveStops[0])
+            return ErrorCurveRatios[0];
+        var last = ErrorCurveStops.Length - 1;
+        if (magnitude >= ErrorCurveStops[last])
+            return ErrorCurveRatios[last];
+        var high = Array.FindIndex(ErrorCurveStops, stop => magnitude <= stop);
+        var low = high - 1;
+        var t = (magnitude - ErrorCurveStops[low]) / (ErrorCurveStops[high] - ErrorCurveStops[low]);
+        return ErrorCurveRatios[low] + (ErrorCurveRatios[high] - ErrorCurveRatios[low]) * t;
     }
 
     private CoastlineDecision ReverseDirection(TimeSpan now)

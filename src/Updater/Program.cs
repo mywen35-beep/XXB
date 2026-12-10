@@ -428,6 +428,7 @@ internal static class Program
     {
         var originalMoved = false;
         RestartManagerSession? restartManager = null;
+        StartupWaitDialog? startupWaitDialog = null;
         var signalPath = Path.Combine(workDirectory, $"started-{startupToken}.ack");
         var failurePath = Path.Combine(workDirectory, $"started-{startupToken}.failed");
         File.Delete(signalPath);
@@ -484,17 +485,24 @@ internal static class Program
 
             originalMoved = true;
             MoveDirectoryWithRetry(stageDirectory, appDirectory);
+            startupWaitDialog = TryCreateStartupWaitDialog(
+                targetVersion, previousVersion, UpdatedStartupTimeout);
             StartApplication(appDirectory, startupToken);
-            WaitForUpdatedStartup(signalPath, failurePath);
+            WaitForUpdatedStartup(signalPath, failurePath, startupWaitDialog);
+            startupWaitDialog?.ShowCompleted(targetVersion);
+            startupWaitDialog?.HoldVisible(TimeSpan.FromMilliseconds(700));
         }
         catch (Exception updateFailure)
         {
             if (!originalMoved)
                 throw new IOException($"未能备份当前程序，旧版本保持原样。{updateFailure.Message}", updateFailure);
 
-            var stopFailure = StopUpdatedApplication(appDirectory);
+            startupWaitDialog?.ShowRollback(previousVersion);
+            startupWaitDialog?.PumpMessages();
+            var stopFailure = StopUpdatedApplication(appDirectory, startupWaitDialog);
             if (stopFailure is not null)
             {
+                startupWaitDialog?.ShowRollbackFailure();
                 throw new IOException(
                     $"新版本未能确认启动，无法安全关闭它以执行回滚。旧版本备份保留在：{backupDirectory}\n{stopFailure}\n原始错误：{updateFailure.Message}",
                     updateFailure);
@@ -533,6 +541,7 @@ internal static class Program
                 var backupMessage = Directory.Exists(backupDirectory)
                     ? $"旧版本备份保留在：{backupDirectory}"
                     : "旧版本目录状态无法确认，请勿删除更新目录。";
+                startupWaitDialog?.ShowRollbackFailure();
                 throw new IOException(
                     $"新版本启动失败，自动回滚也未完成。{backupMessage}\n{rollbackFailure}\n原始错误：{updateFailure.Message}",
                     updateFailure);
@@ -541,6 +550,8 @@ internal static class Program
             var restoredMessage = $"已恢复 v{previousVersion}，程序目录：{appDirectory}";
             TraceUpdateResult(appDirectory, $"v{targetVersion} 启动失败：{updateFailure.Message}\n{restoredMessage}");
             TryDeleteDirectory(failedDirectory);
+            startupWaitDialog?.ShowRestored(previousVersion);
+            startupWaitDialog?.HoldVisible(TimeSpan.FromMilliseconds(1_200));
             try
             {
                 StartApplication(appDirectory);
@@ -558,6 +569,7 @@ internal static class Program
         }
         finally
         {
+            startupWaitDialog?.CloseFromUpdater();
             var restartFailure = restartManager?.TryRestartAffectedApplications();
             restartManager?.Dispose();
             if (restartFailure is not null)
@@ -660,9 +672,34 @@ internal static class Program
             throw new InvalidOperationException("Windows 未能重新启动 XXB。");
     }
 
-    private static void WaitForUpdatedStartup(string signalPath, string failurePath)
+    private static StartupWaitDialog? TryCreateStartupWaitDialog(
+        string targetVersion,
+        string previousVersion,
+        TimeSpan timeout)
+    {
+        StartupWaitDialog? dialog = null;
+        try
+        {
+            dialog = new StartupWaitDialog(targetVersion, previousVersion, timeout);
+            dialog.Show();
+            dialog.PumpMessages();
+            return dialog;
+        }
+        catch (Exception error)
+        {
+            dialog?.Dispose();
+            Debug.WriteLine($"无法显示更新状态窗口：{error}");
+            return null;
+        }
+    }
+
+    private static void WaitForUpdatedStartup(
+        string signalPath,
+        string failurePath,
+        StartupWaitDialog? dialog)
     {
         var stopwatch = Stopwatch.StartNew();
+        var lastRemainingSeconds = -1;
         while (stopwatch.Elapsed < UpdatedStartupTimeout)
         {
             if (File.Exists(signalPath))
@@ -670,13 +707,24 @@ internal static class Program
             if (File.Exists(failurePath))
                 throw new InvalidOperationException("新版本启动流程被取消，未完成启动确认。");
 
+            var remainingSeconds = Math.Max(0,
+                (int)Math.Ceiling((UpdatedStartupTimeout - stopwatch.Elapsed).TotalSeconds));
+            if (remainingSeconds != lastRemainingSeconds)
+            {
+                dialog?.SetRemaining(TimeSpan.FromSeconds(remainingSeconds));
+                lastRemainingSeconds = remainingSeconds;
+            }
+            dialog?.PumpMessages();
             Thread.Sleep(250);
         }
 
-        throw new TimeoutException("新版本在 45 秒内未完成启动确认。");
+        throw new TimeoutException(
+            $"新版在 {UpdatedStartupTimeout.TotalSeconds:0} 秒内未完成启动确认。");
     }
 
-    private static string? StopUpdatedApplication(string appDirectory)
+    private static string? StopUpdatedApplication(
+        string appDirectory,
+        StartupWaitDialog? dialog)
     {
         var expectedPath = Path.GetFullPath(Path.Combine(appDirectory, "XXB.exe"));
         var failures = new List<string>();
@@ -691,15 +739,16 @@ internal static class Program
                         continue;
                     if (process.HasExited)
                         continue;
-                    if (process.WaitForExit(2_000))
+                    if (WaitForExitWithMessagePump(process, TimeSpan.FromSeconds(2), dialog))
                         continue;
 
-                    if (process.CloseMainWindow() && process.WaitForExit(3_000))
+                    if (process.CloseMainWindow() &&
+                        WaitForExitWithMessagePump(process, TimeSpan.FromSeconds(3), dialog))
                         continue;
                     if (process.HasExited)
                         continue;
                     process.Kill(entireProcessTree: true);
-                    if (!process.WaitForExit(5_000))
+                    if (!WaitForExitWithMessagePump(process, TimeSpan.FromSeconds(5), dialog))
                         failures.Add($"无法关闭新版进程 {process.Id}");
                 }
                 catch (Exception error)
@@ -719,6 +768,22 @@ internal static class Program
         }
 
         return failures.Count == 0 ? null : string.Join("；", failures);
+    }
+
+    private static bool WaitForExitWithMessagePump(
+        Process process,
+        TimeSpan timeout,
+        StartupWaitDialog? dialog)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < timeout)
+        {
+            if (process.WaitForExit(100))
+                return true;
+            dialog?.PumpMessages();
+        }
+
+        return process.HasExited;
     }
 
     private static void MoveDirectoryWithRetry(string source, string destination)
