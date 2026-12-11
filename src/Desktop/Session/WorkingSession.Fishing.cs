@@ -19,6 +19,8 @@ internal sealed partial class WorkingSession
     private const double CoastTurnScale = 0.55;
     /// <summary>右下角 Tab 缺失时，两次尝试点击恢复之间的间隔（秒）。</summary>
     private const int NavigationTabRetrySeconds = 3;
+    /// <summary>调整视角里短按 W 松开后的停顿，让视角落稳再继续微调。</summary>
+    private const int ForwardSettleMilliseconds = 100;
     /// <summary>进入寻路阶段后先等画面稳定，再开始右下角 Tab 采样，避免起步瞬间误判缺失。</summary>
     private static readonly TimeSpan NavigationTabWarmup = TimeSpan.FromSeconds(1);
     /// <summary>检测到体力耗尽后，暂停右下角 Tab 采样的时长：这段游戏提示会顶掉 Tab。</summary>
@@ -509,7 +511,8 @@ internal sealed partial class WorkingSession
                         PauseCoastPatrol();
                         patrol ??= new WhiteLinePatrol(lineOptions);
                         var white = patrol.Update(direction, now, SafeMode, options.LineTurn);
-                        decision = new(white.Keys, white.Turn ? options.LineTurn : 0,
+                        decision = new(white.Keys,
+                            white.Turn ? (white.TurnLeft ? -options.LineTurn : options.LineTurn) : 0,
                             white.Keys == MovementKeys.None ? "寻找白线" : "沿白线巡线", white.Stop);
                     }
                     if (!patrolPulledDown)
@@ -812,10 +815,14 @@ internal sealed partial class WorkingSession
                     }
                     else if (action.Kind == ActionKind.Forward)
                     {
+                        // 动作里的 X > 0 表示这次 W 的自定义时长（凑近那一步 200ms）；0 走默认短按时长。
+                        var holdMilliseconds = action.X > 0 ? action.X : options.ForwardMilliseconds;
                         if (!SafeMode && FishingInput.IsForeground(frame))
-                            keyboard?.HoldFor(MovementKeys.Forward, options.ForwardMilliseconds);
-                        try { await Task.Delay(options.ForwardMilliseconds, cancellationToken); }
+                            keyboard?.HoldFor(MovementKeys.Forward, holdMilliseconds);
+                        try { await Task.Delay(holdMilliseconds, cancellationToken); }
                         finally { keyboard?.StopAll(); }
+                        // W 松开后停一拍，等视角落稳再继续横移微调。
+                        await Task.Delay(ForwardSettleMilliseconds, cancellationToken);
                     }
                     else
                     {
@@ -890,6 +897,7 @@ internal sealed partial class WorkingSession
             FishingTransitionReason.CastAligned => "目标已到位，进入抛竿阶段",
             FishingTransitionReason.FloatLocated => "已检测到水漂，进入拖漂阶段",
             FishingTransitionReason.FloatTimeout => "未检测到水漂，退回调整视角",
+            FishingTransitionReason.ApproachNeeded => "连续 3 次未等到水漂，重新面向鱼并凑近后再抛",
             FishingTransitionReason.FloatLost => $"水漂丢失，返回{phase}",
             FishingTransitionReason.DragUnverified or FishingTransitionReason.DragAligned =>
                 $"拖漂阶段结束，进入{phase}",

@@ -33,16 +33,10 @@ internal static partial class Program
 
             var defaultOptions = new ReelVisionOptions().ImageSearch(FishingImageSlot.Bite);
             Check(defaultOptions.Similarity == 80, "template search keeps its default similarity threshold");
-            Check(!defaultOptions.ColorMatch,
-                "bite template matching defaults to grayscale");
             var persisted = JsonSerializer.Deserialize<ImageSearchOptions>(
                 $$"""{"Similarity":76,"Asset":"{{assetId}}"}""")!;
             Check(persisted.Similarity == 76 && persisted.Asset == assetId,
                 "existing template settings retain similarity and template asset");
-            var persistedColor = JsonSerializer.Deserialize<ImageSearchOptions>(
-                $$"""{"Similarity":76,"Asset":"{{assetId}}","ColorMatch":true}""")!;
-            Check(persistedColor.ColorMatch,
-                "color matching setting persists with the selected bite template");
 
             var templatesWithoutDialogue = Path.Combine(root, "templates-without-dialogue");
             Directory.CreateDirectory(templatesWithoutDialogue);
@@ -67,7 +61,6 @@ internal static partial class Program
                 "search region maps to the native 16:10 frame");
 
             using var search = new FishingImageSearch(encoded, new(Similarity: 99), useAlpha: false);
-            TestGrayscaleColorDiscrimination();
             TestTransparentTemplateMask();
             TestOversizedTemplateRejection();
             var runtimeOptions = new ReelVisionOptions(BiteThreshold: 99)
@@ -391,31 +384,6 @@ internal static partial class Program
         var hit = search.Find(frame, WindowRegion.Full);
         Check(hit is { X: 180, Y: 120, Score: >= .99, Scale: 1 },
             $"coarse search retains a sparse transparent mask ({hit})");
-    }
-
-    private static void TestGrayscaleColorDiscrimination()
-    {
-        using var redTemplate = new Mat(16, 32, MatType.CV_8UC3, new Scalar(0, 0, 255));
-        using var greenTarget = new Mat(16, 32, MatType.CV_8UC3, new Scalar(0, 130, 0));
-        using var redGray = new Mat();
-        using var greenGray = new Mat();
-        Cv2.CvtColor(redTemplate, redGray, ColorConversionCodes.BGR2GRAY);
-        Cv2.CvtColor(greenTarget, greenGray, ColorConversionCodes.BGR2GRAY);
-        Check(redGray.At<byte>(0, 0) == greenGray.At<byte>(0, 0),
-            "color discrimination fixture has identical grayscale values");
-        Check(Cv2.ImEncode(".png", redTemplate, out var encoded),
-            "encode a color template for grayscale discrimination");
-
-        using var frame = new Mat(240, 320, MatType.CV_8UC3, Scalar.All(0));
-        using (var target = new Mat(frame, new OpenCvSharp.Rect(120, 80, greenTarget.Width, greenTarget.Height)))
-            greenTarget.CopyTo(target);
-
-        using var grayscaleSearch = new FishingImageSearch(encoded, new(Similarity: 99));
-        using var colorSearch = new FishingImageSearch(encoded, new(Similarity: 99) { ColorMatch = true });
-        Check(grayscaleSearch.Find(frame, WindowRegion.Full) is { X: 120, Y: 80, Score: >= .99 },
-            "grayscale matching accepts a different color with the same luminance");
-        Check(colorSearch.Find(frame, WindowRegion.Full) is null,
-            "color matching rejects a different color with the same luminance");
     }
 
     private static void TestOversizedTemplateRejection()

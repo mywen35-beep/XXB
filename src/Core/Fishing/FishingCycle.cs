@@ -5,7 +5,7 @@ public enum FishingTransitionReason
 {
     FishLocated, FishLost, CastDisabled, CastAligned, FloatLocated, FloatTimeout, FloatLost,
     DragUnverified, DragAligned, DragLimit, DragFishLost, DragFishLostTimeout,
-    BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout
+    BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout, ApproachNeeded
 }
 
 public readonly record struct FishingTransition(FishingTransitionReason Reason, TimeSpan StageElapsed, string? Evidence = null);
@@ -22,6 +22,10 @@ public sealed class FishingCycle(FishingOptions? settings = null)
 {
     /// <summary>进入调整视角、以及开始寻路前的视角下压量（鼠标单位，按 MouseScaleY 缩放前）。</summary>
     public const int InitialDown = 750;
+    /// <summary>抛竿连续多少次没等到水漂，就判定鱼太远、执行凑近重抛。</summary>
+    private const int CastRetryLimit = 3;
+    /// <summary>凑近那一步的 W 时长（ms），比普通对准后的短按更久。</summary>
+    private const int ApproachForwardMilliseconds = 200;
     private const int LostGraceMilliseconds = 1000;
     /// <summary>拖漂中鱼消失后的监测窗口：窗口内鱼重新出现就继续拖漂，超时才放弃本次抛竿。</summary>
     private const int DragLostMonitorMilliseconds = 1500;
@@ -47,6 +51,8 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     private TimeSpan? floatLostSince;
     private TimeSpan lastTick;
     private FishCandidate? lastDragTarget;
+    private int castRetries;
+    private bool approachPending;
     private double moveSeconds = .2;
     private bool centerAligned;
     private int moves;
@@ -208,6 +214,12 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     if (fish.X < low || fish.X > high)
                         return [Move((fish.X - (low + high) / 2) * 0.7, 0, options.Find.TurnSpeed)];
                     centerAligned = true;
+                    // 抛竿连续失败后的凑近：W 时长从默认的短按换成 200ms，走得更远。
+                    if (approachPending)
+                    {
+                        approachPending = false;
+                        return [new(ActionKind.Forward, ApproachForwardMilliseconds)];
+                    }
                     return [new(ActionKind.Forward)];
                 }
                 var position = fish.X / 19.2;
@@ -234,12 +246,23 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 // 按下后一直盯着水漂：任何一拍出现就进拖漂，不用等到超时。
                 if (frame.Float.HasValue)
                 {
+                    castRetries = 0;
                     Enter(FishingStage.Drag, now, FishingTransitionReason.FloatLocated);
                     return [];
                 }
                 if (now - entered < TimeSpan.FromSeconds(options.FloatTimeout))
                     return [];
-                Enter(FishingStage.Align, now, FishingTransitionReason.FloatTimeout);
+                castRetries++;
+                if (castRetries < CastRetryLimit)
+                {
+                    Enter(FishingStage.Align, now, FishingTransitionReason.FloatTimeout);
+                    return [new(ActionKind.ReleaseLeft)];
+                }
+                // 连续 CastRetryLimit 次没等到水漂：多半是鱼太远抛不到，
+                // 回调整视角先重新面向鱼、再按一次更长的 W 凑近，然后重新抛。
+                castRetries = 0;
+                approachPending = true;
+                Enter(FishingStage.Align, now, FishingTransitionReason.ApproachNeeded);
                 return [new(ActionKind.ReleaseLeft)];
 
             case FishingStage.Drag:
@@ -301,7 +324,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                         new(ActionKind.ReleaseLeft)
                     ];
                 }
-                if (++moves > 200)
+                if (++moves > 50)
                 {
                     Enter(FishingStage.Search, now, FishingTransitionReason.DragLimit);
                     return [new(ActionKind.ReleaseLeft)];

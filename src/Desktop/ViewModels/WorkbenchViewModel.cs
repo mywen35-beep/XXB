@@ -3,6 +3,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Input;
@@ -141,6 +142,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             }
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CatalogError)));
         }, () => session.HasCatalogEditor && !Recognition.IsRunning);
+        ExportRecognition = new UiCommand(_ => ExportRecognitionStatistics());
         AlignFields =
         [
             Field("左侧到位区起点", 0, 99, o => o.LeftStart, (o, x) => o with { LeftStart = Math.Min(x, o.LeftEnd) }, "%"),
@@ -208,7 +210,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Field("海岸转向速度", 200, 8000, o => o.Coastline.TurnSpeed, (o, x) => o with { Coastline = o.Coastline with { TurnSpeed = x } }, "px/s"),
             Field("海岸最小转向速度", 200, 8000, o => o.Coastline.MinimumTurnSpeed, (o, x) => o with { Coastline = o.Coastline with { MinimumTurnSpeed = x } }, "px/s"),
             Field("目标岸距", 40, 350, o => o.Coastline.ShoreGap, (o, x) => o with { Coastline = o.Coastline with { ShoreGap = x } }),
-            CoastTime("后退", o => o.DockBack, (o, x) => o with { DockBack = x }, "S"),
+            CoastTime("后退", o => o.DockBack, (o, x) => o with { DockBack = x }, "S+D"),
             CoastTime("侧移", o => o.DockRight, (o, x) => o with { DockRight = x }, "A/D"),
             CoastTime("前进", o => o.DockForward, (o, x) => o with { DockForward = x }, "W"),
             CoastTime("动作结束后等待", o => o.DockCooldown, (o, x) => o with { DockCooldown = x }),
@@ -280,6 +282,29 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         LaunchChildSessionGame.Requery();
     }
 
+    private void ExportRecognitionStatistics()
+    {
+        var path = Path.Combine(session.DataDirectory, "exports", "识别统计.csv");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var existing = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null;
+            var csv = RecognitionCsvExport.Build(
+                session.RecognitionDetailGroups, DateTime.Now, RecognitionRuntime,
+                RecognitionTotalCount, existing);
+            var temporary = path + ".tmp";
+            File.WriteAllText(temporary, csv, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            File.Move(temporary, path, overwrite: true);
+            RecognitionExportStatus = $"已导出：{path}";
+        }
+        catch (Exception error)
+        {
+            RecognitionExportStatus = $"导出失败：{error.Message}";
+        }
+
+        Recognition.Refresh();
+    }
+
     private void SelectChildSessionGamePath(object? parameter)
     {
         var dialog = new OpenFileDialog
@@ -317,6 +342,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public string CalibrationStatus => session.CalibrationStatus;
     public UiCommand RefreshTargets { get; }
     public UiCommand EditCatalog { get; }
+    public UiCommand ExportRecognition { get; }
+    internal string RecognitionExportStatus { get; private set; } = "";
     public string? CatalogError => catalogError;
     public ModuleRow Fishing { get; }
     public ModuleRow Recognition { get; }
@@ -474,6 +501,21 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public IReadOnlyList<string> PatrolMethods { get; } = ["白线绕行", "海岸环行"];
     public int PatrolMethodIndex { get => (int)session.PatrolMethod; set { if (value is 0 or 1) session.SetPatrolMethod((PatrolMethod)value); } }
     public bool UsesWhiteLine => session.PatrolMethod == PatrolMethod.WhiteLine;
+    public IReadOnlyList<string> WhiteLineRings { get; } = ["外圈", "内圈"];
+    public int WhiteLineRingIndex
+    {
+        get => session.FishingOptions.WhiteLine.InnerRing ? 1 : 0;
+        set
+        {
+            if (value is not (0 or 1))
+                return;
+            var options = session.FishingOptions;
+            session.SetFishingOptions(options with
+            {
+                WhiteLine = options.WhiteLine with { InnerRing = value == 1 }
+            });
+        }
+    }
     public IReadOnlyList<FishingField> AlignFields { get; }
     public IReadOnlyList<FishingField> CastFields { get; }
     public IReadOnlyList<FishingField> DetectionFields { get; }
@@ -843,6 +885,8 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public int RecognitionRunTotalCount => owner.RecognitionRunTotalCount;
     public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => owner.RecognitionGroups;
     public IReadOnlyList<RecognitionDetailGroup> RecognitionDetailGroups => owner.RecognitionDetailGroups;
+    public UiCommand ExportRecognition => owner.ExportRecognition;
+    public string RecognitionExportStatus => owner.RecognitionExportStatus;
     public bool ShowPhase => Phase != "待启动" || IsBlocked;
     public string Phase => session.GetModule(id).Phase;
     public string Status => IsRunning ? "运行中" : IsBlocked ? "不可启动" : "待启动";

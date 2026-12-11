@@ -142,6 +142,9 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="获取统计" Style="{StaticResource PageTitle}" Margin="0,0,18,0" />
                 <Button Grid.Column="1" Content="目录" Command="{Binding EditCatalog}" VerticalAlignment="Center" />
+                <Button Grid.Column="2" Content="导出" Command="{Binding ExportRecognition}"
+                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"
+                        AutomationProperties.AutomationId="ExportRecognition" />
                 <Grid Grid.Column="3" DataContext="{Binding OcrRegion}" VerticalAlignment="Center"
                       IsEnabled="{Binding CanEdit}" AutomationProperties.AutomationId="RegionSummaryRow">
                     <Grid.ColumnDefinitions>
@@ -168,6 +171,8 @@
                     </Button>
                 </Grid>
             </Grid>
+            <TextBlock Text="{Binding RecognitionExportStatus}" Style="{StaticResource Supporting}"
+                       TextWrapping="Wrap" Margin="0,0,0,8" />
             <ContentControl Content="{Binding OcrRegion}" Focusable="False" Margin="0,0,0,10">
                 <ContentControl.Style>
                     <Style TargetType="ContentControl">

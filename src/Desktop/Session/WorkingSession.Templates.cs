@@ -21,7 +21,9 @@ internal sealed partial class WorkingSession
     private const int PreviousDefaultMouseStepMilliseconds = 8;
     /// <summary>停巡线命中率的上一个默认值（70%），仅用于把内置模板迁到新的 50%。</summary>
     private const int PreviousDefaultSightingHitPercent = 70;
-    internal const int BuiltinPresetVersion = 10;
+    /// <summary>短按 W 时长的上一个默认值（150ms），仅用于把内置模板迁到新的 600。</summary>
+    private const int PreviousDefaultForwardMilliseconds = 150;
+    internal const int BuiltinPresetVersion = 12;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -40,6 +42,8 @@ internal sealed partial class WorkingSession
             templates = MigrateBuiltinFindRegionAndMouseStep(templates);
             templates = MigrateBuiltinSightingHitPercent(templates);
             templates = MigrateBuiltinCastDragSpeeds(templates);
+            templates = MigrateBuiltinForwardMilliseconds(templates);
+            templates = MigrateBuiltinDockTimings(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -88,8 +92,7 @@ internal sealed partial class WorkingSession
             PatrolMethod = PatrolMethod.Coastline,
             Find = lake.Find with { PatrolRegion = new(0, 150, WindowRegion.ReferenceWidth, 469) },
             ReelVision = lake.ReelVision with { TensionRegion = new(400, 300, 1131, 350) },
-            Coastline = new(TargetX: 43, DockRight: 2.3, DockForward: 2.3, DockCooldown: 0,
-                TurnSpeed: 1400, MinimumTurnSpeed: 900)
+            Coastline = new(TargetX: 43, DockCooldown: 0, TurnSpeed: 1400, MinimumTurnSpeed: 900)
         };
         // 内置预设不绑定具体模型文件：留空由目录内容自动选择，换模型无需改代码。
         var line = Settings.Default.Line;
@@ -238,6 +241,52 @@ internal sealed partial class WorkingSession
                     Options = preset.Options with
                     {
                         CastMotion = cast with { DragSpeed = new CastMotionOptions().DragSpeed }
+                    }
+                }
+            };
+        }).ToArray();
+
+    private static FishingTemplateEntry[] MigrateBuiltinForwardMilliseconds(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { Options.ForwardMilliseconds: PreviousDefaultForwardMilliseconds } preset)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        ForwardMilliseconds = FishingOptions.DefaultForwardMilliseconds
+                    }
+                }
+            };
+        }).ToArray();
+
+    private static FishingTemplateEntry[] MigrateBuiltinDockTimings(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { } preset)
+                return item;
+
+            var defaults = new CoastlineOptions();
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        Coastline = preset.Options.Coastline with
+                        {
+                            DockBack = defaults.DockBack,
+                            DockRight = defaults.DockRight,
+                            DockForward = defaults.DockForward
+                        }
                     }
                 }
             };

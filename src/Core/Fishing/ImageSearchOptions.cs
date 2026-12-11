@@ -9,5 +9,4 @@ public sealed record ImageSearchOptions(int Similarity = 80, string? Asset = nul
 
     public int MinimumScalePercent { get; init; } = 70;
     public int MaximumScalePercent { get; init; } = 210;
-    public bool ColorMatch { get; init; }
 }

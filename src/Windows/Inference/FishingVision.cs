@@ -55,8 +55,6 @@ public sealed class FishingVision : IDisposable
                 foreach (var slot in searchableSlots)
                 {
                     var config = options.ImageSearch(slot);
-                    if (slot is FishingImageSlot.Tool or FishingImageSlot.NewCatchDialogue)
-                        config = config with { ColorMatch = false };
                     searches.Add(slot, new(assets.Read(slot, config.Asset), config, config.Asset is not null));
                 }
             }

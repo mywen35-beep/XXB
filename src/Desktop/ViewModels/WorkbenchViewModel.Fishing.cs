@@ -132,8 +132,6 @@ internal sealed partial class WorkbenchViewModel
             Compare("拉线功能开关", now.Options.Reel, saved.Options.Reel);
             Compare("补充体力功能开关", now.Options.Stamina, saved.Options.Stamina);
             Compare("月卡跳过", now.Options.MonthlyCard, saved.Options.MonthlyCard);
-            Compare("咬钩彩色模板匹配", now.Options.ReelVision.ImageSearch(FishingImageSlot.Bite).ColorMatch,
-                saved.Options.ReelVision.ImageSearch(FishingImageSlot.Bite).ColorMatch);
             Compare("后台左键", now.BackgroundReel, saved.BackgroundReel);
             Compare("拖漂闭合验证", now.Options.CastMotion.ClosedLoop, saved.Options.CastMotion.ClosedLoop);
             if (saved.Recognition is not null)
@@ -185,21 +183,6 @@ internal sealed partial class WorkbenchViewModel
                 {
                     Coastline = session.FishingOptions.Coastline with { Direction = (CoastlineDirection)value }
                 });
-        }
-    }
-
-    public bool BiteColorMatch
-    {
-        get => session.FishingOptions.ReelVision.ImageSearch(FishingImageSlot.Bite).ColorMatch;
-        set
-        {
-            var reel = session.FishingOptions.ReelVision;
-            var searches = new Dictionary<FishingImageSlot, ImageSearchOptions>(reel.ImageSearches ?? []);
-            searches[FishingImageSlot.Bite] = reel.ImageSearch(FishingImageSlot.Bite) with { ColorMatch = value };
-            session.SetFishingOptions(session.FishingOptions with
-            {
-                ReelVision = reel with { ImageSearches = searches }
-            });
         }
     }
 

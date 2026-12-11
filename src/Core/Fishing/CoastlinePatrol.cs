@@ -4,7 +4,7 @@ public enum PatrolMethod { WhiteLine, Coastline }
 public enum CoastlineDirection { Left = 0, Right = 1, Auto = 2 }
 
 public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
-    int TargetX = 50, int ShoreGap = 120, double DockBack = 1.5, double DockRight = 3, double DockForward = 3,
+    int TargetX = 50, int ShoreGap = 120, double DockBack = 0.5, double DockRight = 0.7, double DockForward = 1.3,
     double DockCooldown = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
     bool AllowSeaOnlyNavigation = false, int MouseStepMilliseconds = 40)
 {
@@ -474,7 +474,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             var cooldownSeconds = autoDock ? 0 : options.DockCooldown;
             var elapsed = (now - start).TotalSeconds;
             if (elapsed < backSeconds)
-                return new(MovementKeys.Back, 0, "绕行码头：后退") { DockDetour = true };
+                return new(MovementKeys.Back | sideKey, 0, $"绕行码头：后退+{sideLabel}") { DockDetour = true };
             if (elapsed < backSeconds + sideSeconds)
                 return new(sideKey, 0, $"绕行码头：{sideLabel}") { DockDetour = true };
             if (elapsed < backSeconds + sideSeconds + forwardSeconds)
@@ -495,7 +495,7 @@ public sealed class CoastlinePatrol(CoastlineOptions options)
             // 只要巡线带上出现码头，立刻进入绕码头序列，不再做多帧确认。
             dockSince = now;
             unresolvedSince = null;
-            return new(MovementKeys.Back, 0, "绕行码头：后退") { DockDetour = true };
+            return new(MovementKeys.Back | sideKey, 0, $"绕行码头：后退+{sideLabel}") { DockDetour = true };
         }
         if (sample.Heading is not { } observed)
         {

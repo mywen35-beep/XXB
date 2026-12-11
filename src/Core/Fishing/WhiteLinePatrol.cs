@@ -2,12 +2,14 @@ namespace XXB.Core.Fishing;
 
 public sealed record WhiteLineOptions(int FeetX = 960, int FeetY = 680, int InnerRadius = 60,
     int OuterRadius = 500, int RadiusGrowth = 240, int FeetGap = 45, int Arc = 135, int MinimumPoints = 25,
-    int MaximumHalfWidth = 80, int TopComponents = 3, int MinimumRadialSpan = 0, int ResumeFrom = 90, int ResumeTo = 150);
+    int MaximumHalfWidth = 80, int TopComponents = 3, int MinimumRadialSpan = 0, int ResumeFrom = 90, int ResumeTo = 150,
+    bool InnerRing = false);
 
 [Flags]
 public enum MovementKeys { None = 0, Forward = 1, Left = 2, Back = 4, Right = 8 }
 
-public readonly record struct PatrolDecision(MovementKeys Keys, bool Turn = false, bool Stop = false);
+public readonly record struct PatrolDecision(MovementKeys Keys, bool Turn = false, bool Stop = false,
+    bool TurnLeft = false);
 public readonly record struct WhiteLineSample(double Angle, bool WithinInitialRadius);
 
 public sealed class WhiteLinePatrol(WhiteLineOptions options)
@@ -60,6 +62,7 @@ public sealed class WhiteLinePatrol(WhiteLineOptions options)
     private PatrolDecision Turn(int amount)
     {
         totalTurn += Math.Abs(amount);
-        return new(MovementKeys.None, Turn: true);
+        // 内圈寻路找不到线时向左转，外圈保持向右；其余逻辑完全一致。
+        return new(MovementKeys.None, Turn: true, TurnLeft: options.InnerRing);
     }
 }

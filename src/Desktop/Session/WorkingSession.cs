@@ -83,6 +83,11 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 };
                 migrateSettings = true;
             }
+            if (fishing is { ForwardMilliseconds: PreviousDefaultForwardMilliseconds } oldForward)
+            {
+                fishing = oldForward with { ForwardMilliseconds = FishingOptions.DefaultForwardMilliseconds };
+                migrateSettings = true;
+            }
             // 两个新默认值只替换“仍等于旧默认值”的项，用户手动调过的不动。
             if (fishing?.Find is { SightingHitPercent: PreviousDefaultSightingHitPercent } oldSighting)
             {

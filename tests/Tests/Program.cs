@@ -275,10 +275,10 @@ internal static partial class Program
         Check(options.StaminaVision.Region == new WindowRegion(1, 2, 30, 40) &&
             JsonSerializer.SerializeToElement(options.StaminaVision).EnumerateObject().Select(property => property.Name).SequenceEqual(["Region"]),
             "legacy stamina thresholds are ignored and the detection region loads");
-        Check(!new FishingOptions().Sprint &&
+        Check(new FishingOptions().Sprint &&
             JsonSerializer.Deserialize<FishingOptions>("""{"Sprint":true}""")!.Sprint &&
-            JsonSerializer.Deserialize<FishingOptions>("""{"AutoPatrol":false}""")!.Sprint == false,
-            "the sprint switch defaults off and round-trips through settings json");
+            JsonSerializer.Deserialize<FishingOptions>("""{"AutoPatrol":false}""")!.Sprint,
+            "the sprint switch defaults on and round-trips through settings json");
         // 抛竿后画面位移会让连续匹配失败；旧逻辑会死守旧坐标把鱼判成「消失」，这里验证重新捕获。
         var targetTracker = new FishingTargetTracker();
         var anchor = new FishCandidate(new FishingPoint(100, 100, 0), .9, 60, 40);
@@ -674,6 +674,15 @@ internal static partial class Program
         patrol.Update(null, TimeSpan.FromSeconds(4), false, 40);
         Check(patrol.Update(null, TimeSpan.FromSeconds(12), false, 40).Stop &&
             !patrol.Update(null, TimeSpan.FromSeconds(12), true, 40).Stop, "respect patrol timeout and safe debug mode");
+        // 内圈寻路只在「找不到线」时换向：外圈向右（TurnLeft=false），内圈向左。
+        var outerLost = new WhiteLinePatrol(options);
+        outerLost.Update(null, TimeSpan.FromSeconds(1), false, 40);
+        var outerTurn = outerLost.Update(null, TimeSpan.FromSeconds(2), false, 40);
+        var innerLost = new WhiteLinePatrol(options with { InnerRing = true });
+        innerLost.Update(null, TimeSpan.FromSeconds(1), false, 40);
+        var innerTurn = innerLost.Update(null, TimeSpan.FromSeconds(2), false, 40);
+        Check(outerTurn.Turn && !outerTurn.TurnLeft && innerTurn.Turn && innerTurn.TurnLeft,
+            "inner ring turns the opposite way from the outer ring when the line is lost");
         Console.WriteLine("PASS white-line filtering, steering and search replay");
     }
 
@@ -920,17 +929,19 @@ internal static partial class Program
         patrol = new CoastlinePatrol(options);
         patrol.Update(dock, TimeSpan.FromSeconds(1), false);
         patrol.Update(dock, TimeSpan.FromSeconds(1.1), false);
-        Check(patrol.Update(dock, TimeSpan.FromSeconds(1.2), false).Keys == MovementKeys.Back &&
-            patrol.Update(dock, TimeSpan.FromSeconds(3), false).Keys == MovementKeys.Right &&
-            patrol.Update(dock, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
-            patrol.Update(dock, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None, "replay dock bypass and cooldown");
+        Check(patrol.Update(dock, TimeSpan.FromSeconds(1.2), false).Keys ==
+                (MovementKeys.Back | MovementKeys.Right) &&
+            patrol.Update(dock, TimeSpan.FromSeconds(1.8), false).Keys == MovementKeys.Right &&
+            patrol.Update(dock, TimeSpan.FromSeconds(2.8), false).Keys == MovementKeys.Forward &&
+            patrol.Update(dock, TimeSpan.FromSeconds(5), false).Keys == MovementKeys.None,
+            "replay dock bypass and cooldown, backing diagonally then advancing straight");
         var dockReplay = new CoastlinePatrol(options);
         dockReplay.Update(dock, TimeSpan.FromSeconds(1), false);
         dockReplay.Update(dock, TimeSpan.FromSeconds(1.1), false);
         var dockBack = dockReplay.Update(dock, TimeSpan.FromSeconds(1.2), false);
-        var dockSide = dockReplay.Update(dock, TimeSpan.FromSeconds(3), false);
-        var dockForward = dockReplay.Update(dock, TimeSpan.FromSeconds(6), false);
-        var dockWait = dockReplay.Update(dock, TimeSpan.FromSeconds(9), false);
+        var dockSide = dockReplay.Update(dock, TimeSpan.FromSeconds(1.8), false);
+        var dockForward = dockReplay.Update(dock, TimeSpan.FromSeconds(2.8), false);
+        var dockWait = dockReplay.Update(dock, TimeSpan.FromSeconds(5), false);
         Check(dockBack.DockDetour && dockSide.DockDetour && dockForward.DockDetour && dockWait.DockDetour,
             "dock bypass legs opt out of sprinting");
         Check(new CoastlineDecision(MovementKeys.Forward, 0, "沿海岸巡逻").SprintAllowed == false &&
@@ -946,11 +957,12 @@ internal static partial class Program
         leftPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Left });
         leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1), false);
         leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.1), false);
-        Check(leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false).Keys == MovementKeys.Back &&
-            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(3), false).Keys == MovementKeys.Left &&
-            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(6), false).Keys == MovementKeys.Forward &&
-            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(9), false).Keys == MovementKeys.None,
-            "replay dock bypass with the selected left side");
+        Check(leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false).Keys ==
+                (MovementKeys.Back | MovementKeys.Left) &&
+            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(1.8), false).Keys == MovementKeys.Left &&
+            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(2.8), false).Keys == MovementKeys.Forward &&
+            leftPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(5), false).Keys == MovementKeys.None,
+            "replay dock bypass with the selected left side, backing diagonally then advancing straight");
         // 前进方向半屏内石头持续 2 秒就掉头；对侧石头不触发。
         var rockPatrol = new CoastlinePatrol(options with { Direction = CoastlineDirection.Right });
         var rightRock = sample with { RockOnRight = true };
@@ -970,7 +982,8 @@ internal static partial class Program
         sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1), false);
         sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.1), false);
         var sprintDockStart = sprintDock.Update(dockOnLeft, TimeSpan.FromSeconds(1.2), false);
-        Check(sprintDockStart.Phase == "绕行码头：后退" && sprintDockStart.Keys == MovementKeys.Back &&
+        Check(sprintDockStart.Phase == "绕行码头：后退+左移" &&
+            sprintDockStart.Keys == (MovementKeys.Back | MovementKeys.Left) &&
             sprintDockStart.DockDetour,
             "dock detour starts immediately on confirmation, without a sprint-release gate");
         // 自动换向模式绕码头走固定节奏：S 1.0s → A/D 2.0s → W 3.0s，三段结束立刻回到巡线，不再等冷却。
@@ -982,8 +995,10 @@ internal static partial class Program
         var autoSide = autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(2.9), false);
         var autoForward = autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(5), false);
         var autoDone = autoPatrol.Update(dockOnLeft, TimeSpan.FromSeconds(7.4), false);
-        Check(autoBack.Keys == MovementKeys.Back && autoSide.Keys == MovementKeys.Left &&
-            autoForward.Keys == MovementKeys.Forward && !autoDone.Phase.StartsWith("绕行码头"),
+        Check(autoBack.Keys == (MovementKeys.Back | MovementKeys.Left) &&
+            autoSide.Keys == MovementKeys.Left &&
+            autoForward.Keys == MovementKeys.Forward &&
+            !autoDone.Phase.StartsWith("绕行码头"),
             $"auto dock bypass runs 1000/2000/3000 ms then returns to patrol without cooldown " +
             $"(back={autoBack.Keys}, side={autoSide.Keys}, forward={autoForward.Keys}, done={autoDone.Phase})");
 

@@ -24,7 +24,8 @@ public sealed record FishingOptions
     public int FishSchoolCenterDistancePixels { get; init; } = DefaultFishSchoolCenterDistancePixels;
     public double MouseScaleX { get; init; } = 3.22;
     public double MouseScaleY { get; init; } = 4.60;
-    public int ForwardMilliseconds { get; init; } = 150;
+    public const int DefaultForwardMilliseconds = 600;
+    public int ForwardMilliseconds { get; init; } = DefaultForwardMilliseconds;
     public int FloatThreshold { get; init; } = 50;
     public int AlternateFloatThreshold { get; init; } = 50;
     public int LineTurn { get; init; } = 40;
@@ -37,7 +38,7 @@ public sealed record FishingOptions
     public ReelVisionOptions ReelVision { get; init; } = new();
     public bool AutoPatrol { get; init; } = true;
     /// <summary>寻路移动时按住左 Shift 奔跑；仅在 AutoPatrol 生效且方向键真的在按时按下。</summary>
-    public bool Sprint { get; init; }
+    public bool Sprint { get; init; } = true;
     public bool AutoFind { get; init; } = true;
     public bool Cast { get; init; } = true;
     public bool Reel { get; init; } = true;

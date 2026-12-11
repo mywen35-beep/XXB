@@ -29,7 +29,6 @@ internal sealed class FishingImageSearch : IDisposable
     private readonly int similarity;
     private readonly int minimumScalePercent;
     private readonly int maximumScalePercent;
-    private readonly bool colorMatch;
 
     public FishingImageSearch(byte[] encoded, ImageSearchOptions options, bool useAlpha = true)
     {
@@ -38,7 +37,6 @@ internal sealed class FishingImageSearch : IDisposable
             ImageSearchOptions.MinimumScalePercentLimit, ImageSearchOptions.MaximumScalePercentLimit);
         maximumScalePercent = Math.Clamp(options.MaximumScalePercent,
             minimumScalePercent, ImageSearchOptions.MaximumScalePercentLimit);
-        colorMatch = options.ColorMatch;
         using var decoded = Cv2.ImDecode(encoded, ImreadModes.Unchanged);
         if (decoded.Empty() || decoded.Depth() != MatType.CV_8U ||
             decoded.Channels() is not (1 or 3 or 4))
@@ -92,35 +90,17 @@ internal sealed class FishingImageSearch : IDisposable
                         scale < 1 ? InterpolationFlags.Area : InterpolationFlags.Cubic);
 
                 using var image = new Mat();
-                if (colorMatch)
+                switch (resized.Channels())
                 {
-                    switch (resized.Channels())
-                    {
-                        case 1:
-                            Cv2.CvtColor(resized, image, ColorConversionCodes.GRAY2BGR);
-                            break;
-                        case 3:
-                            resized.CopyTo(image);
-                            break;
-                        case 4:
-                            Cv2.CvtColor(resized, image, ColorConversionCodes.BGRA2BGR);
-                            break;
-                    }
-                }
-                else
-                {
-                    switch (resized.Channels())
-                    {
-                        case 1:
-                            resized.CopyTo(image);
-                            break;
-                        case 3:
-                            Cv2.CvtColor(resized, image, ColorConversionCodes.BGR2GRAY);
-                            break;
-                        case 4:
-                            Cv2.CvtColor(resized, image, ColorConversionCodes.BGRA2GRAY);
-                            break;
-                    }
+                    case 1:
+                        resized.CopyTo(image);
+                        break;
+                    case 3:
+                        Cv2.CvtColor(resized, image, ColorConversionCodes.BGR2GRAY);
+                        break;
+                    case 4:
+                        Cv2.CvtColor(resized, image, ColorConversionCodes.BGRA2GRAY);
+                        break;
                 }
 
                 Mat? mask = null;
@@ -260,14 +240,8 @@ internal sealed class FishingImageSearch : IDisposable
         {
             case 1:
                 break;
-            case 3 when colorMatch:
-                break;
             case 3:
                 Cv2.CvtColor(cropped, imageBuffer, ColorConversionCodes.BGR2GRAY);
-                image = imageBuffer;
-                break;
-            case 4 when colorMatch:
-                Cv2.CvtColor(cropped, imageBuffer, ColorConversionCodes.BGRA2BGR);
                 image = imageBuffer;
                 break;
             case 4:
