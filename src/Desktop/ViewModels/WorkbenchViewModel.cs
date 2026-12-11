@@ -189,7 +189,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         [
             Field("丢线转向量", 1, 500, o => o.LineTurn, (o, x) => o with { LineTurn = x }),
             Field("采集扇区角度", 90, 180, o => o.WhiteLine.Arc, (o, x) => o with { WhiteLine = o.WhiteLine with { Arc = x } }, "°"),
-            Field("检测环内径", 10, 120, o => o.WhiteLine.InnerRadius, (o, x) => o with { WhiteLine = o.WhiteLine with { InnerRadius = Math.Min(x, o.WhiteLine.OuterRadius) } }),
+            Field("检测环内径", 10, 300, o => o.WhiteLine.InnerRadius, (o, x) => o with { WhiteLine = o.WhiteLine with { InnerRadius = Math.Min(x, o.WhiteLine.OuterRadius) } }),
             Field("检测环外径", 80, 800, o => o.WhiteLine.OuterRadius, (o, x) => o with { WhiteLine = o.WhiteLine with { OuterRadius = Math.Max(x, o.WhiteLine.InnerRadius) } }),
             Field("最少白点", 5, 150, o => o.WhiteLine.MinimumPoints, (o, x) => o with { WhiteLine = o.WhiteLine with { MinimumPoints = x } }),
             Field("范围扩张", 0, 600, o => o.WhiteLine.RadiusGrowth, (o, x) => o with { WhiteLine = o.WhiteLine with { RadiusGrowth = x } }),
@@ -198,7 +198,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Field("脚下安全距离", 0, 120, o => o.WhiteLine.FeetGap, (o, x) => o with { WhiteLine = o.WhiteLine with { FeetGap = x } }),
             Field("最小径向跨度", 0, 400, o => o.WhiteLine.MinimumRadialSpan, (o, x) => o with { WhiteLine = o.WhiteLine with { MinimumRadialSpan = x } }),
             Field("恢复行走角度 起", 0, 180, o => o.WhiteLine.ResumeFrom, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeFrom = Math.Min(x, o.WhiteLine.ResumeTo) } }, "°"),
-            Field("恢复行走角度 止", 0, 180, o => o.WhiteLine.ResumeTo, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeTo = Math.Max(x, o.WhiteLine.ResumeFrom) } }, "°")
+            Field("恢复行走角度 止", 0, 180, o => o.WhiteLine.ResumeTo, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeTo = Math.Max(x, o.WhiteLine.ResumeFrom) } }, "°"),
+            Field("寻路 D 按住", 50, 2000, o => o.WhiteLine.DPulseMilliseconds,
+                (o, x) => o with { WhiteLine = o.WhiteLine with { DPulseMilliseconds = x } }, "ms")
         ];
         DetectionRing = new("检测环（内径-外径）", WhiteLineFields[2], WhiteLineFields[3], "px");
         ResumeAngle = new("恢复行走角度", WhiteLineFields[10], WhiteLineFields[11], "°");

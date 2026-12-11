@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Windows;
 using XXB.Desktop.ChildSession;
@@ -15,10 +16,12 @@ namespace XXB.Desktop;
 
 public partial class App : Application
 {
+    private const string MainInstanceMutexName = @"Local\XXB.Main";
     private WorkingSession? workingSession;
     private TrayIconService? trayIcon;
     private ChildSessionControlServer? childSessionControlServer;
     private ChildSessionMouseInputServer? childSessionMouseInputServer;
+    private Mutex? mainInstanceMutex;
     private Mutex? childSessionMutex;
     private bool closingSession;
     private bool sessionClosed;
@@ -57,6 +60,33 @@ public partial class App : Application
                 UpdateService.SignalUpdatedStartup(e.Args, succeeded: false);
             Shutdown();
             return;
+        }
+
+        if (!isChildSession && !e.Args.Contains("--ui-preview"))
+        {
+            mainInstanceMutex = new Mutex(true, MainInstanceMutexName, out var createdNew);
+            if (!createdNew)
+            {
+                var acquiredAfterWait = false;
+                try
+                {
+                    acquiredAfterWait = mainInstanceMutex.WaitOne(TimeSpan.FromSeconds(5));
+                }
+                catch (AbandonedMutexException)
+                {
+                    acquiredAfterWait = true;
+                }
+
+                if (!acquiredAfterWait)
+                {
+                    TrayIconService.RequestMainInstanceActivation();
+                    mainInstanceMutex.Dispose();
+                    mainInstanceMutex = null;
+                    UpdateService.SignalUpdatedStartup(e.Args, succeeded: false);
+                    Shutdown();
+                    return;
+                }
+            }
         }
 
         if (isChildSession)
@@ -107,7 +137,21 @@ public partial class App : Application
         {
             MainWindow.Closing += OnMainWindowClosing;
             if (!isChildSession)
-                trayIcon = new TrayIconService(MainWindow, RestoreMainWindow, ExitFromTray);
+                trayIcon = new TrayIconService(
+                    MainWindow,
+                    RestoreMainWindow,
+                    ExitFromTray,
+                    message =>
+                    {
+                        try
+                        {
+                            store.AppendLog($"{DateTime.Now:HH:mm:ss} [Warning] 托盘 {message}");
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                        {
+                            Debug.WriteLine($"Could not persist tray diagnostic: {error.Message}");
+                        }
+                    });
             viewModel.InitializeUpdates(enabled: !isChildSession);
         }
         else
@@ -227,6 +271,12 @@ public partial class App : Application
         childSessionControlServer?.Dispose();
         childSessionControlServer = null;
         workingSession?.Dispose();
+        if (mainInstanceMutex is { } mainMutex)
+        {
+            mainMutex.ReleaseMutex();
+            mainMutex.Dispose();
+            mainInstanceMutex = null;
+        }
         if (childSessionMutex is { } mutex)
         {
             mutex.ReleaseMutex();

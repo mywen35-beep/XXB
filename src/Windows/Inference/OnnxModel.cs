@@ -225,7 +225,7 @@ public sealed class OnnxModel : IDisposable
         if (output.AsTensor<float>() is { } scores)
             return new DenseTensor<float>(scores.ToArray(), scores.Dimensions);
         if (output.AsTensor<byte>() is { } mask)
-            return new DenseTensor<float>(mask.Select(value => value == 0 ? 0f : 1f).ToArray(), mask.Dimensions);
+            return new DenseTensor<float>(mask.Select(value => (float)value).ToArray(), mask.Dimensions);
         throw new InvalidOperationException($"模型输出 {output.Name} 的张量类型不受支持。");
     }
 

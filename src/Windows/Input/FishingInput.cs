@@ -7,13 +7,18 @@ namespace XXB.Windows.Input;
 public sealed class FishingInput
 {
     private const ushort LeftShiftScanCode = 0x2A;
+    private const ushort SpaceScanCode = 0x39;
+    private const ushort DScanCode = 0x20;
     private const int LeftShiftVirtualKey = 0xA0;
+    private const int AVirtualKey = 0x41;
+    private const int SVirtualKey = 0x53;
     private nint backgroundWindow;
     private uint backgroundProcess;
     private nint backgroundMouseCoordinates;
     private bool mouseDown;
     private bool staminaDown;
     private bool sprintDown;
+    private bool dPulseDown;
     private MovementKeys movement;
     public bool IsLeftHeld => mouseDown;
     public bool IsSprintHeld => sprintDown;
@@ -181,10 +186,38 @@ public sealed class FishingInput
         ReleaseMouse();
         ReleaseStamina();
         ReleaseSprint();
+        ReleaseDPulse();
     }
 
     /// <summary>左 Shift 是否真的处于按下状态（物理键状态，含本程序注入的按键）。</summary>
     public static bool IsLeftShiftHeld() => (GetAsyncKeyState(LeftShiftVirtualKey) & 0x8000) != 0;
+
+    /// <summary>A 和 S 是否都处于按下状态（物理键状态，含本程序注入的按键）。</summary>
+    public static bool IsAAndSHeld() =>
+        (GetAsyncKeyState(AVirtualKey) & 0x8000) != 0 &&
+        (GetAsyncKeyState(SVirtualKey) & 0x8000) != 0;
+
+    /// <summary>点按一次空格，用于跳过白线寻路时的「跳」提示。</summary>
+    public bool PressSpace()
+    {
+        var down = SendKey(SpaceScanCode, up: false);
+        var up = SendKey(SpaceScanCode, up: true);
+        return down && up;
+    }
+
+    /// <summary>白线寻路时周期性点按 D：按下由主循环计时，到时再释放。</summary>
+    public bool PressDPulse()
+    {
+        if (dPulseDown)
+            return true;
+        return dPulseDown = SendKey(DScanCode, up: false);
+    }
+
+    public void ReleaseDPulse()
+    {
+        if (dPulseDown && SendKey(DScanCode, up: true))
+            dPulseDown = false;
+    }
 
     public void PressSprint()
     {

@@ -30,6 +30,7 @@ internal enum NUnitTestCase
     Workbench,
     NativeModuleIsolation,
     YoloModels,
+    CoastlineSemModel,
     InferenceMatrix,
     RuntimeEnvironment,
     Themes,
@@ -119,6 +120,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.YoloModels:
                 TestYoloModels(Enum.Parse<Backend>(arguments.Single(), ignoreCase: true));
+                break;
+            case NUnitTestCase.CoastlineSemModel:
+                TestCoastlineSemModel(arguments is ["DirectML"] ? OnnxBackend.DirectML : OnnxBackend.CPU);
                 break;
             case NUnitTestCase.InferenceMatrix:
             {
@@ -315,6 +319,12 @@ public sealed class NUnitTestCases
     [Explicit("Runs YOLO model inference; device availability varies by machine.")]
     public void YoloModels_run_on_the_selected_backend(string backend) =>
         Run(NUnitTestCase.YoloModels, backend);
+
+    [Test]
+    [Category("VisionIntegration")]
+    [Explicit("Runs the bundled semantic coastline model.")]
+    public void CoastlineSemModel_decodes_class_index_output() =>
+        Run(NUnitTestCase.CoastlineSemModel);
 
     [Test]
     [Category("GPU")]

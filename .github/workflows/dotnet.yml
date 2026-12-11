@@ -13,10 +13,23 @@ on:
         description: Existing vX.Y.Z tag to publish
         required: false
         type: string
+      release_mode:
+        description: Portable release mode (fast uses the latest baseline; full keeps three baselines)
+        required: false
+        type: choice
+        options:
+          - fast
+          - full
+        default: fast
       github_assets_run_id:
         description: Publish staged assets from a previous Actions run to GitHub only
         required: false
         type: string
+
+concurrency:
+  # A tag pushed for the same commit supersedes the preceding main push run.
+  group: xxb-release-${{ github.sha }}-${{ inputs.github_assets_run_id || 'live' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -26,12 +39,15 @@ env:
 
 jobs:
   build:
+    # Main pushes only mirror source to GitCode; PRs and release tags remain gated by tests.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: read
     outputs:
       release_tag: ${{ steps.release_info.outputs.release_tag }}
       release_version: ${{ steps.release_info.outputs.release_version }}
+      release_mode: ${{ steps.release_info.outputs.release_mode }}
     steps:
       - uses: actions/checkout@v7
       - name: Read release tag
@@ -39,6 +55,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         env:
           RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+          RELEASE_MODE_INPUT: ${{ inputs.release_mode }}
         shell: pwsh
         run: |
           $releaseTag = $env:GITHUB_REF_NAME
@@ -51,6 +68,13 @@ jobs:
           }
           "release_tag=$releaseTag" >> $env:GITHUB_OUTPUT
           "release_version=$($Matches.version)" >> $env:GITHUB_OUTPUT
+          $releaseMode = if ($env:RELEASE_MODE_INPUT -in @('fast', 'full')) {
+            $env:RELEASE_MODE_INPUT
+          }
+          else {
+            'fast'
+          }
+          "release_mode=$releaseMode" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
@@ -137,15 +161,18 @@ jobs:
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+          RELEASE_MODE: ${{ needs.build.outputs.release_mode }}
           RELEASE_REPOSITORY: ${{ env.GITCODE_REPOSITORY }}
         run: |
+          $baselineCount = if ($env:RELEASE_MODE -eq 'full') { 3 } else { 1 }
+          Write-Host "Portable release mode: $env:RELEASE_MODE (baseline count: $baselineCount)"
           ./scripts/Get-PreviousPortableReleases.ps1 `
             -CurrentVersion $env:RELEASE_VERSION `
             -Repository $env:RELEASE_REPOSITORY `
             -GitHubRepository $env:GITHUB_REPOSITORY `
             -GitCodeToken $env:GITCODE_TOKEN `
             -GitHubToken $env:GITHUB_TOKEN `
-            -Count 3
+            -Count $baselineCount
       - name: Build full and delta packages
         shell: pwsh
         env:

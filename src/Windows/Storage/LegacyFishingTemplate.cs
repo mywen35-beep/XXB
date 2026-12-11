@@ -145,7 +145,7 @@ public sealed record LegacyFishingTemplate(string Name, JsonElement Values)
 
     private WhiteLineOptions ReadWhiteLine(WhiteLineOptions previous)
     {
-        var inner = Int("ring_r1", previous.InnerRadius, 10, 120);
+        var inner = Int("ring_r1", previous.InnerRadius, 10, 300);
         var resumeFrom = Int("resume_ang_lo", previous.ResumeFrom, 0, 180);
         return previous with
         {

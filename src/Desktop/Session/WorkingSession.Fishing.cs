@@ -70,7 +70,8 @@ internal sealed partial class WorkingSession
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
                 options.ReelVision, options.Reel, store.DataDirectory,
                 toolDetectionEnabled: options.AutoPatrol,
-                monthCardDetectionEnabled: options.MonthlyCard)
+                monthCardDetectionEnabled: options.MonthlyCard,
+                jumpDetectionEnabled: options.AutoPatrol && options.PatrolMethod == PatrolMethod.WhiteLine)
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
         var coastOptions = options.Coastline ?? new();
@@ -115,6 +116,10 @@ internal sealed partial class WorkingSession
         TimeSpan? navigationTabNextClickAt = null;
         TimeSpan? patrolStartedAt = null;
         var lastNavigationTabCheckedAt = TimeSpan.MinValue;
+        var lastJumpCheckedAt = TimeSpan.MinValue;
+        var dPulseHolding = false;
+        var dPulseStartedAt = TimeSpan.Zero;
+        var nextDPulseAt = TimeSpan.Zero;
         long sequence = 0;
         string? loggedNewCatchCue = null;
         var nextNewCatchClick = TimeSpan.Zero;
@@ -142,6 +147,7 @@ internal sealed partial class WorkingSession
             navigationTabClickedAt = null;
             navigationTabNextClickAt = null;
             lastNavigationTabCheckedAt = TimeSpan.MinValue;
+            lastJumpCheckedAt = TimeSpan.MinValue;
         }
         void PauseCoastPatrol()
         {
@@ -214,6 +220,8 @@ internal sealed partial class WorkingSession
                     (frameStage == FishingStage.Search &&
                         ((needPatrol && patrolWarm) || navigationTabRecovery) ||
                      frameStage == FishingStage.Reel);
+                // 白线巡线时，Tab 采样同一拍里顺带搜「跳」提示；搜到就按空格。
+                var checkJump = checkNavigationTab && options.PatrolMethod == PatrolMethod.WhiteLine;
 
                 var live = capture.Latest;
                 if (live.Frame is not { } liveFrame)
@@ -330,6 +338,7 @@ internal sealed partial class WorkingSession
                     DetectCoast = needPatrol && !navigationTabRecovery && useCoast && line is not null,
                     ListenForBite = listen,
                     DetectNavigationTab = checkNavigationTab,
+                    DetectJump = checkJump,
                     ShowPreview = showPreview,
                     FishThreshold = frameStage == FishingStage.Drag
                         ? Math.Min(confidence, DragFishDetectionThreshold)
@@ -391,6 +400,38 @@ internal sealed partial class WorkingSession
                         $"{region.X},{region.Y} {region.Width}x{region.Height}");
                 }
                 var now = clock.Elapsed;
+                // 白线巡逻：每 1 秒点按一次 D，按住时长由参数页「寻路 D 按住」决定。
+                // 只有 A、S 都按住时才补 D；任一个松开就停发并释放。
+                var dPulseWindow = options.PatrolMethod == PatrolMethod.WhiteLine && needPatrol && !SafeMode &&
+                    FishingInput.IsAAndSHeld();
+                if (dPulseWindow)
+                {
+                    if (!dPulseHolding && now >= nextDPulseAt)
+                    {
+                        dPulseHolding = input.PressDPulse();
+                        dPulseStartedAt = now;
+                        nextDPulseAt = now + TimeSpan.FromSeconds(1);
+                    }
+                    if (dPulseHolding &&
+                        now - dPulseStartedAt >= TimeSpan.FromMilliseconds(lineOptions.DPulseMilliseconds))
+                    {
+                        input.ReleaseDPulse();
+                        dPulseHolding = false;
+                    }
+                }
+                else if (dPulseHolding)
+                {
+                    input.ReleaseDPulse();
+                    dPulseHolding = false;
+                }
+                // 白线寻路：与 Tab 同一拍搜到「跳」提示就按空格，按检测戳去重，避免同一拍重复发键。
+                if (checkJump && snapshot.JumpVisible == true &&
+                    snapshot.NavigationTabCheckedAt > lastJumpCheckedAt)
+                {
+                    lastJumpCheckedAt = snapshot.NavigationTabCheckedAt;
+                    if (input.PressSpace())
+                        Log(LogLevel.Normal, "钓鱼", "白线寻路检测到「跳」提示，已按空格");
+                }
                 // 只有找鱼阶段才处理「缺失 → 暂停/点击恢复」；拉线阶段的采样只更新可见性，不动状态机。
                 if (frameStage == FishingStage.Search && checkNavigationTab &&
                     snapshot.NavigationTabVisible is { } tabVisible &&
@@ -546,8 +587,9 @@ internal sealed partial class WorkingSession
                         !SafeMode && FishingInput.IsForeground(frame)));
                     patrolMovementUntil = 0;
 
-                    // 转向交给独立鼠标线程：主循环只给速度，线程按 8ms 平滑积分发出。
-                    if (decision.Turn != 0)
+                    // 转向交给独立鼠标线程：主循环只给速度，线程按发送周期平滑发出。
+                    // 安全模式完全不控制键鼠：转向速度恒为零。
+                    if (!SafeMode && decision.Turn != 0)
                     {
                         var turnDelta = lastCoastTurnAt == TimeSpan.Zero
                             ? 0.033
@@ -572,8 +614,8 @@ internal sealed partial class WorkingSession
                         patrolPulledDown = false;
                     }
                     // 开了奔跑就全程按住 Shift：含纯 W/S 岸距修正，也含绕码头的 S/D/W 序列。
-                    // 只有停止巡线（decision.Stop）才松。
-                    keyboard?.SetSprint(options.Sprint && !decision.Stop);
+                    // 只有停止巡线（decision.Stop）或安全模式才松。
+                    keyboard?.SetSprint(!SafeMode && options.Sprint && !decision.Stop);
                     SetPhase(ModuleId.Fishing, decision.Phase);
                 }
                 else if (patrol is not null || coastPatrolActive)

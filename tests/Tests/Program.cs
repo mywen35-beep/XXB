@@ -838,49 +838,15 @@ internal static partial class Program
         var dockLeftGeometry = CoastlineObservation.FromMasks(dockLeftMask, width, height, 240, 170);
         Check(dockLeftGeometry is { LeftDockInLane: true, DockInLane: false },
             "detect a dock in the left patrol lane");
-        var seaOnlyMask = new byte[width * height];
-        for (var y = 0; y < 140; y++)
-            Array.Fill(seaOnlyMask, (byte)1, y * width, width);
-        var seaOnlyDisabled = CoastlineObservation.FromMasks(seaOnlyMask, width, height, 240, 170);
-        Check(seaOnlyDisabled is { Heading: > .49 and < .51, Gap: null, Footing: false, RightClear: false },
-            "sea-only navigation stays disabled by default");
-        var seaOnly = CoastlineObservation.FromMasks(seaOnlyMask, width, height, 240, 170, allowSeaOnlyNavigation: true);
-        Check(seaOnly is
-            {
-                SeaOnlyFallback: true, Heading: .5, Gap: > 115 and < 125, Footing: true,
-                RightClear: true, LeftClear: true
-            },
-            "fit shoreline and land-side path from sea-only mask");
-        var waterBlocksLeftMask = (byte[])seaOnlyMask.Clone();
-        for (var y = 150; y < 190; y++)
-            Array.Fill(waterBlocksLeftMask, (byte)1, y * width + 185, 14);
-        var waterBlocksLeft = CoastlineObservation.FromMasks(waterBlocksLeftMask, width, height, 240, 170,
-            allowSeaOnlyNavigation: true);
-        Check(waterBlocksLeft is { RightClear: true, LeftClear: false },
-            $"reject a water-covered left route while retaining the clear right route " +
-            $"(right={waterBlocksLeft.RightClear}, left={waterBlocksLeft.LeftClear}, heading={waterBlocksLeft.Heading}, fallback={waterBlocksLeft.SeaOnlyFallback})");
-        var seaBlocksFeet = new byte[width * height];
-        for (var y = 0; y < 180; y++)
-            Array.Fill(seaBlocksFeet, (byte)1, y * width, width);
-        var unsafeSeaOnly = CoastlineObservation.FromMasks(seaBlocksFeet, width, height, 240, 170,
-            allowSeaOnlyNavigation: true);
-        Check(unsafeSeaOnly.SeaOnlyFallback && !unsafeSeaOnly.Footing && !unsafeSeaOnly.RightClear,
-            "sea-only mode rejects water covering the feet and patrol path");
-        var noSeaEdgeMask = Enumerable.Repeat((byte)1, width * height).ToArray();
-        var noSeaEdge = CoastlineObservation.FromMasks(noSeaEdgeMask, width, height, 240, 170,
-            allowSeaOnlyNavigation: true);
-        Check(noSeaEdge.Heading is null && !noSeaEdge.SeaOnlyFallback && !noSeaEdge.Footing,
-            "reject sea-only masks without a supported landward edge");
         var oldCoastlineOptions = System.Text.Json.JsonSerializer.Deserialize<CoastlineOptions>("{}");
-        Check(!new CoastlineOptions().AllowSeaOnlyNavigation &&
-            new CoastlineOptions().Direction == CoastlineDirection.Right &&
-            oldCoastlineOptions is { AllowSeaOnlyNavigation: false, Direction: CoastlineDirection.Right },
-            "default and older coastline settings keep sea-only navigation disabled and patrol right");
+        Check(new CoastlineOptions().Direction == CoastlineDirection.Right &&
+            oldCoastlineOptions is { Direction: CoastlineDirection.Right },
+            "default and older coastline settings patrol right");
         Check(System.Text.Json.JsonSerializer.Deserialize<CoastlineOptions>(
-                System.Text.Json.JsonSerializer.Serialize(new CoastlineOptions(AllowSeaOnlyNavigation: true)
+                System.Text.Json.JsonSerializer.Serialize(new CoastlineOptions
                     { Direction = CoastlineDirection.Left })) is
-            { AllowSeaOnlyNavigation: true, Direction: CoastlineDirection.Left },
-            "persist sea-only navigation and the selected left patrol direction");
+            { Direction: CoastlineDirection.Left },
+            "persist the selected left patrol direction");
 
         var patrol = new CoastlinePatrol(options);
         Check(patrol.Update(sample, TimeSpan.Zero, false).Keys == MovementKeys.Right,
@@ -1022,25 +988,6 @@ internal static partial class Program
             "the sweep widens as it approaches the end of its window");
         Check(search.Update(lost, TimeSpan.FromSeconds(6.2), false).Stop,
             "stop patrolling only after both the hold and the sweep fail");
-        var seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
-        seaPatrol.Update(seaOnly, TimeSpan.Zero, false);
-        seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.1), false);
-        Check(seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Right,
-            "navigate along a confirmed sea-only coastline");
-        seaPatrol = new CoastlinePatrol(options with
-        {
-            AllowSeaOnlyNavigation = true,
-            Direction = CoastlineDirection.Left
-        });
-        seaPatrol.Update(seaOnly, TimeSpan.Zero, false);
-        seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.1), false);
-        Check(seaPatrol.Update(seaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.Left,
-            "navigate left along a confirmed sea-only coastline");
-        seaPatrol = new CoastlinePatrol(options with { AllowSeaOnlyNavigation = true });
-        seaPatrol.Update(unsafeSeaOnly, TimeSpan.Zero, false);
-        seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.1), false);
-        Check(seaPatrol.Update(unsafeSeaOnly, TimeSpan.FromSeconds(.2), false).Keys == MovementKeys.None,
-            "do not move when the sea-only path is unsafe");
         Console.WriteLine("PASS coastline geometry, directional movement, dock bypass and recovery replay");
     }
 
@@ -1388,6 +1335,16 @@ internal static partial class Program
         using var coast = new YoloModel(models.RequirePath(YoloModelKind.Coastline, null), false);
         _ = coast.ObserveCoastline(frame, options, coastOptions);
         Console.WriteLine("PASS native coastline model");
+    }
+
+    private static void TestCoastlineSemModel(OnnxBackend backend)
+    {
+        var assets = Path.Combine(AppContext.BaseDirectory, "assets");
+        var catalog = new YoloModelCatalog(assets);
+        using var model = new YoloModel(catalog.RequirePath(YoloModelKind.Coastline, null), backend);
+        var frame = new CapturedFrame(1, 1920, 1080, new byte[1920 * 1080 * 4]);
+        _ = model.ObserveCoastline(frame, new WhiteLineOptions(), new CoastlineOptions());
+        Console.WriteLine($"PASS semantic coastline class-index output decoding ({backend})");
     }
 
     private static void TestWorkbench(bool useDirectMl)

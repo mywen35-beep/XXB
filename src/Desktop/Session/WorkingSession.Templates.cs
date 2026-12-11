@@ -23,7 +23,9 @@ internal sealed partial class WorkingSession
     private const int PreviousDefaultSightingHitPercent = 70;
     /// <summary>短按 W 时长的上一个默认值（150ms），仅用于把内置模板迁到新的 600。</summary>
     private const int PreviousDefaultForwardMilliseconds = 150;
-    internal const int BuiltinPresetVersion = 12;
+    /// <summary>检测环内径的上一个默认值（60），仅用于把内置模板迁到新的 150。</summary>
+    private const int PreviousDefaultWhiteLineInnerRadius = 60;
+    internal const int BuiltinPresetVersion = 13;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -44,6 +46,7 @@ internal sealed partial class WorkingSession
             templates = MigrateBuiltinCastDragSpeeds(templates);
             templates = MigrateBuiltinForwardMilliseconds(templates);
             templates = MigrateBuiltinDockTimings(templates);
+            templates = MigrateBuiltinWhiteLineInnerRadius(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -81,7 +84,7 @@ internal sealed partial class WorkingSession
             MouseScaleX = 3.2,
             Find = new(TurnSpeed: 1500) { GeneralRegion = new(0, 108, 1920, 972) },
             StaminaVision = new() { Region = BuiltinStaminaRegion },
-            WhiteLine = new(OuterRadius: 531, RadiusGrowth: 182, FeetGap: 58, MinimumPoints: 86,
+            WhiteLine = new(InnerRadius: 150, OuterRadius: 531, RadiusGrowth: 182, FeetGap: 58, MinimumPoints: 86,
                 MaximumHalfWidth: 35, TopComponents: 2, ResumeTo: 170),
             ReelVision = new() { BiteRegion = new(206, 123, 1531, 724) },
             CastMotion = new(DragSpeed: 1200, HoldMilliseconds: 120),
@@ -288,6 +291,24 @@ internal sealed partial class WorkingSession
                             DockForward = defaults.DockForward
                         }
                     }
+                }
+            };
+        }).ToArray();
+
+    private static FishingTemplateEntry[] MigrateBuiltinWhiteLineInnerRadius(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { } preset ||
+                preset.Options.WhiteLine is not { InnerRadius: PreviousDefaultWhiteLineInnerRadius } whiteLine)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with { WhiteLine = whiteLine with { InnerRadius = 150 } }
                 }
             };
         }).ToArray();

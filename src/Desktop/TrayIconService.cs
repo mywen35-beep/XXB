@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace XXB.Desktop;
 
@@ -33,29 +35,40 @@ internal sealed class TrayIconService : IDisposable
     private const uint SwpNoActivate = 0x0010;
 
     private static readonly Guid IconGuid = new("e95a6073-65dd-4fc6-93ad-5a7c7af4c837");
+    private static readonly uint MainInstanceActivationMessage =
+        RegisterWindowMessage("XXB.MainInstance.Activate");
     private static readonly uint TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
+    private static readonly IntPtr HwndBroadcast = new(0xFFFF);
     private static readonly IntPtr HwndTopmost = new(-1);
     private static readonly IntPtr HwndNotTopmost = new(-2);
 
     private readonly Window window;
     private readonly Action restoreWindow;
     private readonly Action exitApplication;
+    private readonly Action<string>? writeDiagnostic;
     private readonly ContextMenu contextMenu;
     private HwndSource? source;
     private IntPtr windowHandle;
     private IntPtr iconHandle;
     private IntPtr menuHandle;
     private Action? pendingMenuAction;
+    private DispatcherTimer? addIconRetryTimer;
     private bool ownsIconHandle;
     private bool iconAdded;
+    private bool usesGuid = true;
     private bool usesVersion4;
     private bool disposed;
 
-    public TrayIconService(Window window, Action restoreWindow, Action exitApplication)
+    public TrayIconService(
+        Window window,
+        Action restoreWindow,
+        Action exitApplication,
+        Action<string>? writeDiagnostic = null)
     {
         this.window = window;
         this.restoreWindow = restoreWindow;
         this.exitApplication = exitApplication;
+        this.writeDiagnostic = writeDiagnostic;
 
         contextMenu = new ContextMenu
         {
@@ -78,7 +91,21 @@ internal sealed class TrayIconService : IDisposable
         window.SourceInitialized += OnSourceInitialized;
     }
 
-    public bool IsAvailable => iconAdded;
+    public bool IsAvailable
+    {
+        get
+        {
+            if (!iconAdded)
+                AddIcon();
+            return iconAdded;
+        }
+    }
+
+    internal static void RequestMainInstanceActivation()
+    {
+        if (MainInstanceActivationMessage != 0)
+            PostMessage(HwndBroadcast, MainInstanceActivationMessage, IntPtr.Zero, IntPtr.Zero);
+    }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
@@ -103,8 +130,15 @@ internal sealed class TrayIconService : IDisposable
         IntPtr lParam,
         ref bool handled)
     {
-        if (TaskbarCreatedMessage != 0 && unchecked((uint)message) == TaskbarCreatedMessage)
+        if (MainInstanceActivationMessage != 0 &&
+            unchecked((uint)message) == MainInstanceActivationMessage)
         {
+            restoreWindow();
+            handled = true;
+        }
+        else if (TaskbarCreatedMessage != 0 && unchecked((uint)message) == TaskbarCreatedMessage)
+        {
+            iconAdded = false;
             AddIcon();
             handled = true;
         }
@@ -119,20 +153,81 @@ internal sealed class TrayIconService : IDisposable
 
     private void AddIcon()
     {
-        if (disposed || windowHandle == IntPtr.Zero || iconHandle == IntPtr.Zero)
+        if (disposed || iconAdded || windowHandle == IntPtr.Zero || iconHandle == IntPtr.Zero)
             return;
 
-        var data = CreateNotifyIconData();
+        var data = CreateNotifyIconData(includeGuid: true);
         iconAdded = ShellNotifyIcon(NimAdd, ref data);
         usesVersion4 = false;
         if (!iconAdded)
         {
-            Debug.WriteLine("Could not add the XXB notification area icon.");
-            return;
+            var error = Marshal.GetLastWin32Error();
+            LogDiagnostic(
+                $"托盘图标注册失败：NIM_ADD 返回 false，Win32 错误 {error} (0x{error:X8})；" +
+                $"HWND=0x{windowHandle.ToInt64():X}，HICON=0x{iconHandle.ToInt64():X}，" +
+                $"GUID={IconGuid}，进程={Environment.ProcessPath ?? "<unknown>"}");
+
+            // Explorer can retain a previous GUID-based entry after an unclean exit.
+            // Fall back to the legacy HWND/uID identity, which is scoped to this window.
+            data = CreateNotifyIconData(includeGuid: false);
+            iconAdded = ShellNotifyIcon(NimAdd, ref data);
+            if (!iconAdded)
+            {
+                error = Marshal.GetLastWin32Error();
+                LogDiagnostic(
+                    $"托盘图标传统标识回退也失败：NIM_ADD 返回 false，Win32 错误 {error} (0x{error:X8})；" +
+                    $"HWND=0x{windowHandle.ToInt64():X}，HICON=0x{iconHandle.ToInt64():X}");
+                StartAddIconRetry();
+                return;
+            }
+
+            usesGuid = false;
+            LogDiagnostic("托盘图标已使用传统 HWND/uID 标识注册，跳过冲突的固定 GUID。");
         }
 
+        StopAddIconRetry();
         data.Version = NotifyIconVersion4;
         usesVersion4 = ShellNotifyIcon(NimSetVersion, ref data);
+        if (!usesVersion4)
+        {
+            var error = Marshal.GetLastWin32Error();
+            LogDiagnostic($"托盘图标版本设置失败：NIM_SETVERSION 返回 false，Win32 错误 {error} (0x{error:X8})。");
+        }
+    }
+
+    private void LogDiagnostic(string message)
+    {
+        Debug.WriteLine(message);
+        try
+        {
+            writeDiagnostic?.Invoke(message);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Debug.WriteLine($"Could not persist tray diagnostic: {error.Message}");
+        }
+    }
+
+    private void StartAddIconRetry()
+    {
+        if (disposed || addIconRetryTimer is not null)
+            return;
+
+        addIconRetryTimer = new DispatcherTimer(
+            TimeSpan.FromSeconds(1),
+            DispatcherPriority.Background,
+            (_, _) => AddIcon(),
+            window.Dispatcher);
+        addIconRetryTimer.Start();
+    }
+
+    private void StopAddIconRetry()
+    {
+        if (addIconRetryTimer is null)
+            return;
+
+        addIconRetryTimer.Stop();
+        addIconRetryTimer = null;
     }
 
     private void HandleTrayCallback(IntPtr lParam)
@@ -237,17 +332,21 @@ internal sealed class TrayIconService : IDisposable
         action?.Invoke();
     }
 
-    private NotifyIconData CreateNotifyIconData() => new()
+    private NotifyIconData CreateNotifyIconData(bool? includeGuid = null)
     {
-        Size = (uint)Marshal.SizeOf<NotifyIconData>(),
-        WindowHandle = windowHandle,
-        Id = 1,
-        Flags = NifMessage | NifIcon | NifTip | NifGuid | NifShowTip,
-        CallbackMessage = TrayCallbackMessage,
-        Icon = iconHandle,
-        Tip = "XXB",
-        ItemGuid = IconGuid
-    };
+        var useGuid = includeGuid ?? usesGuid;
+        return new NotifyIconData
+        {
+            Size = (uint)Marshal.SizeOf<NotifyIconData>(),
+            WindowHandle = windowHandle,
+            Id = 1,
+            Flags = NifMessage | NifIcon | NifTip | NifShowTip | (useGuid ? NifGuid : 0),
+            CallbackMessage = TrayCallbackMessage,
+            Icon = iconHandle,
+            Tip = "XXB",
+            ItemGuid = useGuid ? IconGuid : Guid.Empty
+        };
+    }
 
     private static IntPtr LoadApplicationIcon(out bool ownsHandle)
     {
@@ -283,6 +382,7 @@ internal sealed class TrayIconService : IDisposable
         window.SourceInitialized -= OnSourceInitialized;
         source?.RemoveHook(OnWindowMessage);
         source = null;
+        StopAddIconRetry();
         pendingMenuAction = null;
         contextMenu.IsOpen = false;
         contextMenu.Opened -= OnContextMenuOpened;

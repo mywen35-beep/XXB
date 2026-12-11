@@ -23,11 +23,16 @@ public sealed partial class YoloModel
 
         byte[] masks;
         var autoReverseSignal = false;
-        if (outputs is [var semantic] && semantic.Rank == 4)
+        if (outputs is [var semantic] && semantic.Rank == 3)
+        {
+            // Ultralytics SEM 导出可能直接给出 [1, H, W] 的类别编号图，而不是概率通道。
+            (masks, autoReverseSignal) = DecodeSemanticLabels(semantic);
+        }
+        else if (outputs is [var semanticLogits] && semanticLogits.Rank == 4)
         {
             // 语义分割：单输出 [1, C, H, W]，逐像素 argmax。任务只需要"每个像素属于哪类"，
             // 没有实例概念，省掉 NMS 与掩码系数合成，是海岸场景最轻的形态。
-            (masks, autoReverseSignal) = DecodeSemantic(semantic);
+            (masks, autoReverseSignal) = DecodeSemantic(semanticLogits);
         }
         else if (outputs is [var boxes, var prototypes] && boxes.Rank == 3 && prototypes.Rank == 4)
         {
@@ -36,15 +41,14 @@ public sealed partial class YoloModel
         else
         {
             throw new InvalidOperationException(
-                "海岸模型输出既不是语义概率图 [1,C,H,W]，也不是检测框+原型掩码。");
+                "海岸模型输出格式不受支持：需要语义概率图 [1,C,H,W]、类别图 [1,H,W]，或检测框+原型掩码。");
         }
 
         var feetX = reference.FeetX / 4;
         var feetY = reference.FeetY / 4;
         if (preview is not null)
             preview.Mask = new(masks, gridWidth, 0, 0, 4, Coastline: true);
-        var observation = CoastlineObservation.FromMasks(masks, gridWidth, gridHeight, feetX, feetY,
-            options.AllowSeaOnlyNavigation);
+        var observation = CoastlineObservation.FromMasks(masks, gridWidth, gridHeight, feetX, feetY);
         return observation with { AutoReverseSignal = autoReverseSignal };
 
         (int Sea, int Beach, int Dock, int Marker, int Rock, int Count) ResolveRoles()
@@ -68,14 +72,8 @@ public sealed partial class YoloModel
             return (sea, beach, dock, marker, rock, map.Count);
         }
 
-        (byte[] Masks, bool Marker) DecodeSemantic(Tensor<float> logits)
+        (int[] X, int[] Y) CreateSampleCoordinates(int outWidth, int outHeight)
         {
-            var channels = logits.Dimensions[1];
-            var outHeight = logits.Dimensions[2];
-            var outWidth = logits.Dimensions[3];
-            if (channels < 3)
-                throw new InvalidOperationException("海岸语义模型至少需要海洋、沙滩、码头三个通道。");
-
             var sampleX = new int[gridWidth];
             for (var x = 0; x < gridWidth; x++)
             {
@@ -88,6 +86,52 @@ public sealed partial class YoloModel
                 var frameY = clientArea.Y + y * (double)clientArea.Height / gridHeight;
                 sampleY[y] = Math.Clamp((int)((padY + frameY * scale) * outHeight / height), 0, outHeight - 1);
             }
+            return (sampleX, sampleY);
+        }
+
+        (byte[] Masks, bool Marker) DecodeSemanticLabels(Tensor<float> labels)
+        {
+            if (labels.Dimensions[0] != 1)
+                throw new InvalidOperationException("海岸类别图必须是单张输出 [1,H,W]。");
+            var outHeight = labels.Dimensions[1];
+            var outWidth = labels.Dimensions[2];
+            if (outHeight <= 0 || outWidth <= 0)
+                throw new InvalidOperationException("海岸类别图尺寸无效。");
+
+            var (sampleX, sampleY) = CreateSampleCoordinates(outWidth, outHeight);
+            var result = new byte[gridWidth * gridHeight];
+            var marker = false;
+            for (var y = 0; y < gridHeight; y++)
+            for (var x = 0; x < gridWidth; x++)
+            {
+                var value = labels[0, sampleY[y], sampleX[x]];
+                if (!float.IsFinite(value))
+                    continue;
+                var label = (int)MathF.Round(value);
+                if (label < 0 || label >= classCount || MathF.Abs(value - label) > .01f)
+                    continue;
+                if (markerId >= 0 && label == markerId)
+                {
+                    marker = true;
+                    continue;
+                }
+                result[y * gridWidth + x] = label == seaId ? (byte)1 :
+                    label == beachId ? (byte)2 :
+                    label == dockId ? (byte)4 :
+                    label == rockId ? (byte)8 : (byte)0;
+            }
+            return (result, marker);
+        }
+
+        (byte[] Masks, bool Marker) DecodeSemantic(Tensor<float> logits)
+        {
+            var channels = logits.Dimensions[1];
+            var outHeight = logits.Dimensions[2];
+            var outWidth = logits.Dimensions[3];
+            if (channels < 3)
+                throw new InvalidOperationException("海岸语义模型至少需要海洋、沙滩、码头三个通道。");
+
+            var (sampleX, sampleY) = CreateSampleCoordinates(outWidth, outHeight);
 
             var useSoftmax = LooksLikeLogits(logits, channels, outHeight, outWidth);
             var threshold = options.MaskThreshold / 100f;

@@ -70,6 +70,8 @@ public sealed record FindFishOptions(int WaitSeconds = 0, int OverlapThreshold =
 public sealed record StaminaVisionOptions
 {
     public WindowRegion Region { get; init; } = new(1528, 833, 27, 46);
+    /// <summary>体力检测轮询间隔（秒）：每轮扫 2 秒，命中则按一次补体力键。</summary>
+    public int MonitoringSeconds { get; init; } = 5;
 }
 
 public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments = 12, int LooseSegments = 3, int SegmentPixels = 20)

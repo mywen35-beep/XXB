@@ -606,6 +606,7 @@
                                         <TextBlock Text="转向与恢复" Style="{StaticResource FishingHeading}" />
                                         <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[0]}" />
                                         <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[8]}" />
+                                        <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[12]}" />
                                         <ContentControl ContentTemplate="{StaticResource FishingRangeEditor}" Content="{Binding ResumeAngle}" Focusable="False" />
                                     </StackPanel>
                                 </StackPanel>
@@ -629,11 +630,6 @@
                                                VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding CoastDetectionFields}" />
-                                    <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[11]}" />
-                                    <controls:ToggleSwitch Content="仅识别海水时寻路" Style="{StaticResource FishingSwitch}"
-                                                           IsChecked="{Binding CoastlineSeaOnlyNavigation, Mode=TwoWay}"
-                                                           AutomationProperties.AutomationId="CoastlineSeaOnlyNavigation"
-                                                           ToolTip="沙滩无法拟合时按海水边缘寻路；非海水且非码头区域按陆地处理。" />
                                     <Border Style="{StaticResource FishingDivider}" />
                                     <TextBlock Text="码头动作" Style="{StaticResource FishingHeading}" />
                                     <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[10]}" />

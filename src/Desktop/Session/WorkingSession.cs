@@ -27,6 +27,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private readonly PortableStore store;
     private readonly DispatcherTimer timer;
     private StaminaScanWorker? staminaWorker;
+    /// <summary>体力线程当前使用的轮询间隔（秒）；参数变化时据此重建线程。</summary>
+    private int staminaIntervalSeconds;
     /// <summary>最近一次检测到体力耗尽的时间戳（Stopwatch）。寻路时据此短暂停掉右下角 Tab 采样。</summary>
     private long staminaEmptyAt;
     private readonly object logsLock = new();
@@ -765,18 +767,34 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             return;
         }
 
-        staminaWorker ??= new StaminaScanWorker(
-            () => capture.Latest.Frame,
-            () => FishingOptions.StaminaVision,
-            () => SafeMode || CalibrationRunning,
-            onDetected: inputSent =>
-            {
-                Volatile.Write(ref staminaEmptyAt, Stopwatch.GetTimestamp());
-                Log(LogLevel.Normal, "体力", inputSent
-                    ? "检测到体力不足，已发送补充按键"
-                    : "检测到体力不足，当前安全条件下未发送补充按键");
-            },
-            onError: error => Log(LogLevel.Error, "体力", $"独立检测失败：{error.Message}"));
+        // 轮询间隔改了要重建线程：Timing 在线程构造时固定。
+        var intervalSeconds = Math.Clamp(FishingOptions.StaminaVision.MonitoringSeconds, 1, 60);
+        if (staminaWorker is not null && staminaIntervalSeconds != intervalSeconds)
+        {
+            staminaWorker.Dispose();
+            staminaWorker = null;
+        }
+
+        if (staminaWorker is null)
+        {
+            staminaIntervalSeconds = intervalSeconds;
+            staminaWorker = new StaminaScanWorker(
+                () => capture.Latest.Frame,
+                () => FishingOptions.StaminaVision,
+                () => SafeMode || CalibrationRunning,
+                onDetected: inputSent =>
+                {
+                    Volatile.Write(ref staminaEmptyAt, Stopwatch.GetTimestamp());
+                    Log(LogLevel.Normal, "体力", inputSent
+                        ? "检测到体力不足，已发送补充按键"
+                        : "检测到体力不足，当前安全条件下未发送补充按键");
+                },
+                onError: error => Log(LogLevel.Error, "体力", $"独立检测失败：{error.Message}"),
+                timing: StaminaScanTiming.Default with
+                {
+                    MonitoringInterval = TimeSpan.FromSeconds(intervalSeconds)
+                });
+        }
     }
 
     private void MonitorCapture()

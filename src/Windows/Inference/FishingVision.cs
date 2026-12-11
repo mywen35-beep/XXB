@@ -31,10 +31,10 @@ public sealed class FishingVision : IDisposable
 
     public FishingVision(string directory, ReelVisionOptions? settings = null,
         bool reelEnabled = true, string? dataDirectory = null, bool toolDetectionEnabled = false,
-        bool monthCardDetectionEnabled = false)
+        bool monthCardDetectionEnabled = false, bool jumpDetectionEnabled = false)
     {
         options = settings ?? new();
-        if (!reelEnabled && !toolDetectionEnabled && !monthCardDetectionEnabled)
+        if (!reelEnabled && !toolDetectionEnabled && !monthCardDetectionEnabled && !jumpDetectionEnabled)
             return;
         try
         {
@@ -48,6 +48,8 @@ public sealed class FishingVision : IDisposable
                 searchableSlots.Add(FishingImageSlot.Tool);
             if (monthCardDetectionEnabled)
                 searchableSlots.Add(FishingImageSlot.MonthCard);
+            if (jumpDetectionEnabled)
+                searchableSlots.Add(FishingImageSlot.Jump);
 
             if (searchableSlots.Count > 0)
             {
@@ -72,6 +74,7 @@ public sealed class FishingVision : IDisposable
         FishingImageSlot.Tool => ToolLabelRegion,
         FishingImageSlot.NewCatchDialogue => options.NewCatchDialogueRegion,
         FishingImageSlot.MonthCard => options.MonthCardRegion,
+        FishingImageSlot.Jump => WindowRegion.Full,
         _ => NewCatchRegion
     };
 
@@ -134,6 +137,15 @@ public sealed class FishingVision : IDisposable
             return false;
         using var native = NativeImage(frame);
         return Match(FishingImageSlot.Tool, native, frame);
+    }
+
+    /// <summary>白线寻路的「跳」提示：全屏灰度模板匹配，命中即按空格。</summary>
+    public bool DetectJump(CapturedFrame frame)
+    {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out _))
+            return false;
+        using var native = NativeImage(frame);
+        return Match(FishingImageSlot.Jump, native, frame);
     }
 
     /// <summary>月卡图标检测：与咬钩共用灰度模板匹配与多尺度缩放。</summary>

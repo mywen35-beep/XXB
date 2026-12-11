@@ -163,15 +163,6 @@ internal sealed partial class WorkbenchViewModel
         }
     }
 
-    public bool CoastlineSeaOnlyNavigation
-    {
-        get => session.FishingOptions.Coastline.AllowSeaOnlyNavigation;
-        set => session.SetFishingOptions(session.FishingOptions with
-        {
-            Coastline = session.FishingOptions.Coastline with { AllowSeaOnlyNavigation = value }
-        });
-    }
-
     public IReadOnlyList<string> CoastlineDirections { get; } = ["向左", "向右", "自动"];
     public int CoastlineDirectionIndex
     {
@@ -471,7 +462,12 @@ internal sealed partial class WorkbenchViewModel
                 }, "H"),
             .. RegionFields("张力", RecognitionRegion.Tension)
         ];
-        StaminaFields = RegionFields("体力", RecognitionRegion.Stamina);
+        StaminaFields =
+        [
+            .. RegionFields("体力", RecognitionRegion.Stamina),
+            Field("检测间隔", 1, 60, o => o.StaminaVision.MonitoringSeconds,
+                (o, x) => o with { StaminaVision = o.StaminaVision with { MonitoringSeconds = x } }, "s", "体力")
+        ];
     }
 
     private FishingField[] RegionFields(string group, RecognitionRegion kind)

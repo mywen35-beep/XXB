@@ -6,7 +6,7 @@ public enum CoastlineDirection { Left = 0, Right = 1, Auto = 2 }
 public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
     int TargetX = 50, int ShoreGap = 120, double DockBack = 0.5, double DockRight = 0.7, double DockForward = 1.3,
     double DockCooldown = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
-    bool AllowSeaOnlyNavigation = false, int MouseStepMilliseconds = 40)
+    int MouseStepMilliseconds = 40)
 {
     public CoastlineDirection Direction { get; init; } = CoastlineDirection.Right;
 }
@@ -15,12 +15,10 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
     bool Footing, bool RightClear, bool BackClear, bool ForwardClear,
     bool BackRightClear = false, bool ForwardRightClear = false)
 {
-    public bool SeaOnlyFallback { get; init; }
     /// <summary>巡线带内没拟合到岸线、改由全屏拟合得到的定向（此时不转视角，只按方向键走）。</summary>
     public bool FullScreenFallback { get; init; }
     /// <summary>朝岸线的最短方向（屏幕坐标，y 向下为正）：(dx, dy)。</summary>
     public (double Dx, double Dy)? WalkDirection { get; init; }
-    public (double Slope, double X, double Y)? SeaEdge { get; init; }
     public bool LeftDockInLane { get; init; }
     public bool LeftClear { get; init; }
     public bool BackLeftClear { get; init; }
@@ -31,17 +29,14 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
     /// <summary>人物左侧半屏、脚下一带检出石头；向左巡线时用它决定掉头。</summary>
     public bool RockOnLeft { get; init; }
 
-    public static CoastlineObservation FromMasks(byte[] mask, int width, int height, int feetX, int feetY,
-        bool allowSeaOnlyNavigation = false)
+    public static CoastlineObservation FromMasks(byte[] mask, int width, int height, int feetX, int feetY)
     {
         const int sea = 1, beach = 2, dock = 4, rock = 8;
         var yMin = Math.Max(0, feetY - height / 2);
         var yMax = Math.Min(height, feetY + height / 10);
         var points = Collect(feetX - width * 30 / 100, feetX + width * 36 / 100, yMin, yMax);
         double? heading = null, gap = null;
-        (double Slope, double X, double Y)? shoreFit = null;
         (double Dx, double Dy)? walk = null;
-        var seaOnlyFallback = false;
         var fullScreenFallback = false;
         if (Fit(points, width * .12) is { } fit)
         {
@@ -50,50 +45,13 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
             var y = local.Y + local.Slope * (feetX - local.X);
             if (y >= yMin && y < yMax)
             {
-                shoreFit = local;
                 gap = (feetY - y) * 1080 / height;
                 heading = (feetX + local.Slope * height * .4) / width;
             }
         }
         // 巡线带内没结果时退到全屏：全屏拟合出岸线就沿最近方向走过去，不转视角。
         if (heading is null) ScanFullFrame();
-        if (heading is null && allowSeaOnlyNavigation)
-        {
-            points.Clear();
-            for (var x = Math.Max(0, feetX - width * 30 / 100); x < Math.Min(width, feetX + width * 36 / 100); x += Math.Max(2, width / 100))
-            {
-                var edgeY = -1;
-                for (var y = yMax - 1; y >= yMin; y--)
-                {
-                    var value = mask[y * width + x];
-                    if ((value & dock) != 0)
-                        break;
-                    if ((value & sea) != 0)
-                    {
-                        edgeY = y;
-                        break;
-                    }
-                }
-                if (edgeY >= yMin && edgeY + 1 < yMax &&
-                    (mask[(edgeY + 1) * width + x] & (sea | dock)) == 0)
-                    points.Add((x, edgeY + .5));
-            }
-
-            if (FitSeaEdge(points, width * .12, height * .04) is { } edgeFit)
-            {
-                var local = FitSeaEdge(points.Where(point => point.X >= feetX - width * .14 &&
-                    point.X <= feetX + width * .12).ToList(), width * .08, height * .04) ?? edgeFit;
-                var y = local.Y + local.Slope * (feetX - local.X);
-                if (y >= yMin && y < yMax)
-                {
-                    shoreFit = local;
-                    seaOnlyFallback = true;
-                    gap = (feetY - y) * 1080 / height;
-                    heading = (feetX + local.Slope * height * .4) / width;
-                }
-            }
-        }
-        if (heading is null && !allowSeaOnlyNavigation)
+        if (heading is null)
         {
             long xSum = 0;
             var count = 0;
@@ -111,10 +69,7 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
         var footLeft = feetX - width * .035;
         var footRight = feetX + width * .035;
         var footBottom = feetY + height * .04;
-        var footing = (seaOnlyFallback
-            ? LandCoverage(footLeft, feetY, feetX - width * .015, footBottom) >= .9 ||
-                LandCoverage(feetX + width * .015, feetY, footRight, footBottom) >= .9
-            : Coverage(footLeft, feetY, feetX - width * .015, footBottom, beach) >= .55 ||
+        var footing = (Coverage(footLeft, feetY, feetX - width * .015, footBottom, beach) >= .55 ||
                 Coverage(feetX + width * .015, feetY, footRight, footBottom, beach) >= .55) &&
             Coverage(footLeft, feetY, footRight, footBottom, dock) < .01;
         var dockInLane = HasDockInLane(1);
@@ -125,10 +80,8 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
             Traverse(height * .07, 1),
             Traverse(-height * .08, 1))
         {
-            SeaOnlyFallback = seaOnlyFallback,
             FullScreenFallback = fullScreenFallback,
             WalkDirection = walk,
-            SeaEdge = seaOnlyFallback ? shoreFit : null,
             LeftDockInLane = HasDockInLane(-1),
             LeftClear = Traverse(0, -1),
             BackLeftClear = Traverse(height * .07, -1),
@@ -174,7 +127,6 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
             var y = local.Y + local.Slope * (feetX - local.X);
             if (y < 0 || y >= height)
                 return;
-            shoreFit = local;
             fullScreenFallback = true;
             gap = (feetY - y) * 1080 / height;
             heading = (feetX + local.Slope * height * .4) / width;
@@ -228,19 +180,11 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
                         var value = mask[y * width + x];
                         area++;
                         if ((value & dock) != 0) obstacles++;
-                        if (seaOnlyFallback)
-                        {
-                            if (IsLandwardPixel(x, y)) sand++;
-                            else if ((value & sea) != 0) water++;
-                        }
-                        else
-                        {
-                            if ((value & beach) != 0) sand++;
-                            else if ((value & sea) != 0) water++;
-                        }
+                        if ((value & beach) != 0) sand++;
+                        else if ((value & sea) != 0) water++;
                     }
                 }
-                var minimumLand = seaOnlyFallback ? .9 : .55;
+                const double minimumLand = .55;
                 if (area == 0 || sand < area * minimumLand || obstacles >= area * .01 || water >= area * .10)
                     return false;
             }
@@ -249,33 +193,8 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
 
         bool Walkable(double x0, double y0, double x1, double y1) =>
             x0 >= 0 && y0 >= 0 && x1 <= width && y1 <= height &&
-            (seaOnlyFallback ? LandCoverage(x0, y0, x1, y1) >= .9 : Coverage(x0, y0, x1, y1, beach) >= .55) &&
+            Coverage(x0, y0, x1, y1, beach) >= .55 &&
             Coverage(x0, y0, x1, y1, dock) < .01;
-
-        double LandCoverage(double x0, double y0, double x1, double y1)
-        {
-            var left = Math.Clamp((int)x0, 0, width);
-            var right = Math.Clamp((int)x1, 0, width);
-            var top = Math.Clamp((int)y0, 0, height);
-            var bottom = Math.Clamp((int)y1, 0, height);
-            var area = (right - left) * (bottom - top);
-            if (area <= 0)
-                return 0;
-            var land = 0;
-            for (var y = top; y < bottom; y++)
-            for (var x = left; x < right; x++)
-                if (IsLandwardPixel(x, y))
-                    land++;
-            return (double)land / area;
-        }
-
-        bool IsLandwardPixel(int x, int y)
-        {
-            var edge = shoreFit!.Value;
-            var edgeY = edge.Y + edge.Slope * (x - edge.X);
-            var margin = Math.Max(2, height * .015);
-            return y >= edgeY + margin && (mask[y * width + x] & (sea | dock)) == 0;
-        }
 
         double Coverage(double x0, double y0, double x1, double y1, int bit)
         {
@@ -306,17 +225,6 @@ public readonly record struct CoastlineObservation(double? Heading, double? Gap,
         return (slope, centerX, centerY);
     }
 
-    private static (double Slope, double X, double Y)? FitSeaEdge(List<(double X, double Y)> points,
-        double minimumSpan, double maximumResidual)
-    {
-        if (Fit(points, minimumSpan) is not { } initial)
-            return null;
-        var inliers = points.Where(point =>
-            Math.Abs(point.Y - (initial.Y + initial.Slope * (point.X - initial.X))) <= maximumResidual).ToList();
-        if (inliers.Count < Math.Max(6, Math.Ceiling(points.Count * .65)))
-            return null;
-        return Fit(inliers, minimumSpan);
-    }
 }
 
 public readonly record struct CoastlineDecision(MovementKeys Keys, int Turn, string Phase, bool Stop = false,
