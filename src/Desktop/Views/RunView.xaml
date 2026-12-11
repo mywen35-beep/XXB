@@ -140,6 +140,12 @@
                                                    Visibility="{Binding IsFishing, Converter={StaticResource VisibleWhen}}"
                                                    AutomationProperties.AutomationId="CommonOcrSwitch"
                                                    ToolTip="钓鱼时统计识别结果；跟随钓鱼模块启停，关闭钓鱼后可修改" />
+                            <controls:ToggleSwitch Content="月卡跳过" Style="{StaticResource Switch}" Margin="0,5,0,0"
+                                                   IsChecked="{Binding MonthlyCard, Mode=TwoWay}"
+                                                   IsEnabled="{Binding CanEditSteps}"
+                                                   Visibility="{Binding IsFishing, Converter={StaticResource VisibleWhen}}"
+                                                   AutomationProperties.AutomationId="CommonMonthlyCardSwitch"
+                                                   ToolTip="每天 05:59 开始循环搜索月卡，命中后按两次 Esc 跳过并记录时间" />
                         </StackPanel>
                         <StackPanel Visibility="{Binding IsFishing, Converter={StaticResource VisibleWhen}}">
                             <TextBlock Text="钓鱼模板" Style="{StaticResource Supporting}" Margin="0,0,0,4" />
