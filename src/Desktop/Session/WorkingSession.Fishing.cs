@@ -410,7 +410,10 @@ internal sealed partial class WorkingSession
                     {
                         dPulseHolding = input.PressDPulse();
                         dPulseStartedAt = now;
-                        nextDPulseAt = now + TimeSpan.FromSeconds(1);
+                        // 间隔不小于按住时长，避免还没松开就排下一次。
+                        var interval = Math.Max(lineOptions.DPulseIntervalMilliseconds,
+                            lineOptions.DPulseMilliseconds);
+                        nextDPulseAt = now + TimeSpan.FromMilliseconds(interval);
                     }
                     if (dPulseHolding &&
                         now - dPulseStartedAt >= TimeSpan.FromMilliseconds(lineOptions.DPulseMilliseconds))

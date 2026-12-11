@@ -3,7 +3,7 @@ namespace XXB.Core.Fishing;
 public sealed record WhiteLineOptions(int FeetX = 960, int FeetY = 680, int InnerRadius = 150,
     int OuterRadius = 500, int RadiusGrowth = 240, int FeetGap = 45, int Arc = 135, int MinimumPoints = 25,
     int MaximumHalfWidth = 80, int TopComponents = 3, int MinimumRadialSpan = 0, int ResumeFrom = 90, int ResumeTo = 150,
-    bool InnerRing = false, int DPulseMilliseconds = 300);
+    bool InnerRing = false, int DPulseMilliseconds = 300, int DPulseIntervalMilliseconds = 1000);
 
 [Flags]
 public enum MovementKeys { None = 0, Forward = 1, Left = 2, Back = 4, Right = 8 }

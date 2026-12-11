@@ -20,7 +20,7 @@ internal static partial class Program
         var root = Path.Combine(AppContext.BaseDirectory, $"module-hotkey-test-{Guid.NewGuid():N}");
         var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.InitializeComponent();
-        var fishing = new ModuleHotkey(Key.D1, ModifierKeys.Shift);
+        var fishing = new ModuleHotkey(Key.D1, ModifierKeys.Alt);
         var recognition = new ModuleHotkey(Key.F21, ModifierKeys.None);
         var occupied = new ModuleHotkey(Key.F22, ModifierKeys.None);
         var store = new PortableStore(root);
@@ -78,9 +78,9 @@ internal static partial class Program
                         PressTestKey(recognition.Key);
                         Check(PumpUntil(() => input.Text == recognition.ToString(), 1000),
                             "an unmodified function key can be captured");
-                        PressTestKey(fishing.Key, Key.LeftShift);
-                        Check(PumpUntil(() => input.Text == "Shift+1", 1000) && viewModel.Fishing.Hotkey is null,
-                            "pressing Shift+1 displays the shortcut without saving until confirmation");
+                        PressTestKey(fishing.Key, Key.LeftAlt);
+                        Check(PumpUntil(() => input.Text == fishing.ToString(), 1000) && viewModel.Fishing.Hotkey is null,
+                            "pressing Alt+1 displays the shortcut without saving until confirmation");
                         apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
                     finally
@@ -91,7 +91,7 @@ internal static partial class Program
                 });
                 edit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(viewModel.Fishing.Hotkey == fishing && clear.IsEnabled, "the dialog sets the fishing hotkey");
-                Check(fishingName?.Text == "钓鱼（Shift+1）", "saving the fishing shortcut updates its module name");
+                Check(fishingName?.Text == $"钓鱼（{fishing}）", "saving the fishing shortcut updates its module name");
 
                 viewModel.SelectedModule = viewModel.Recognition;
                 window.UpdateLayout();
@@ -113,7 +113,7 @@ internal static partial class Program
                         var error = (TextBlock)dialog.FindName("ErrorText");
                         Check(input.Text == recognition.ToString() && input.Focus(),
                             "the editor displays the stored shortcut");
-                        PressTestKey(fishing.Key, Key.LeftShift);
+                        PressTestKey(fishing.Key, Key.LeftAlt);
                         Check(PumpUntil(() => input.Text == fishing.ToString(), 1000) && !viewModel.Fishing.IsRunning,
                             "a registered shortcut goes to the input instead of toggling its module");
                         apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -158,15 +158,15 @@ internal static partial class Program
                 target.Activate();
                 Check(PumpUntil(() => ForegroundTestWindow() == new WindowInteropHelper(target).Handle, 1000),
                     "a different window is foreground for the global hotkey test");
-                PressTestKey(fishing.Key, Key.LeftShift);
+                PressTestKey(fishing.Key, Key.LeftAlt);
                 Check(PumpUntil(() => viewModel.Fishing.IsRunning, 1000) && !viewModel.Recognition.IsRunning,
                     "the fishing hotkey starts only fishing with the main app in the background");
                 PressTestKey(recognition.Key);
                 Check(PumpUntil(() => viewModel.Recognition.IsRunning, 1000), "the statistics hotkey starts statistics");
-                PressTestKey(fishing.Key, Key.LeftShift);
+                PressTestKey(fishing.Key, Key.LeftAlt, Key.LeftShift);
                 PressTestKey(recognition.Key);
                 Check(PumpUntil(() => !viewModel.Fishing.IsRunning && !viewModel.Recognition.IsRunning, 1000),
-                    "pressing the same hotkeys stops both modules");
+                    "holding Shift while the fishing hotkey is pressed still stops the running module");
                 target.Close();
                 window.Close();
             }
@@ -180,7 +180,7 @@ internal static partial class Program
                 window.UpdateLayout();
                 var clear = FindVisual<Button>(window, item => AutomationProperties.GetAutomationId(item) == "ClearModuleHotkey")!;
                 var moduleList = FindVisual<ListBox>(window, item => AutomationProperties.GetName(item) == "模块清单")!;
-                var fishingName = FindVisual<TextBlock>(moduleList, item => item.Text == "钓鱼（Shift+1）");
+                var fishingName = FindVisual<TextBlock>(moduleList, item => item.Text == $"钓鱼（{fishing}）");
                 Check(fishingName is not null, "a saved shortcut is shown when the module list is opened");
                 clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(fishingName?.Text == "钓鱼", "clearing a shortcut removes the suffix without renaming the module");

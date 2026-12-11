@@ -607,6 +607,7 @@
                                         <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[0]}" />
                                         <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[8]}" />
                                         <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[12]}" />
+                                        <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[13]}" />
                                         <ContentControl ContentTemplate="{StaticResource FishingRangeEditor}" Content="{Binding ResumeAngle}" Focusable="False" />
                                     </StackPanel>
                                 </StackPanel>

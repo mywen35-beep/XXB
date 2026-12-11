@@ -200,7 +200,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Field("恢复行走角度 起", 0, 180, o => o.WhiteLine.ResumeFrom, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeFrom = Math.Min(x, o.WhiteLine.ResumeTo) } }, "°"),
             Field("恢复行走角度 止", 0, 180, o => o.WhiteLine.ResumeTo, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeTo = Math.Max(x, o.WhiteLine.ResumeFrom) } }, "°"),
             Field("寻路 D 按住", 50, 2000, o => o.WhiteLine.DPulseMilliseconds,
-                (o, x) => o with { WhiteLine = o.WhiteLine with { DPulseMilliseconds = x } }, "ms")
+                (o, x) => o with { WhiteLine = o.WhiteLine with { DPulseMilliseconds = x } }, "ms"),
+            Field("寻路 D 间隔", 200, 5000, o => o.WhiteLine.DPulseIntervalMilliseconds,
+                (o, x) => o with { WhiteLine = o.WhiteLine with { DPulseIntervalMilliseconds = x } }, "ms")
         ];
         DetectionRing = new("检测环（内径-外径）", WhiteLineFields[2], WhiteLineFields[3], "px");
         ResumeAngle = new("恢复行走角度", WhiteLineFields[10], WhiteLineFields[11], "°");
@@ -901,6 +903,18 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool HasHotkey => Hotkey.HasValue;
     public string? HotkeyError { get; private set; }
     public ICommand Toggle => toggle;
+    public void ToggleFromHotkey()
+    {
+        if (IsRunning)
+        {
+            session.SetModuleRunning(id, false);
+            return;
+        }
+
+        if (toggle.CanExecute(null))
+            toggle.Execute(null);
+    }
+
     public void SaveHotkey(ModuleHotkey? hotkey)
     {
         session.SetModuleHotkey(id, hotkey);
