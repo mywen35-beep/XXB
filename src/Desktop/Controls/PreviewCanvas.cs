@@ -290,8 +290,8 @@ public sealed class PreviewCanvas : FrameworkElement
         {
             if (Shows(PreviewMarker.Ring) && options.PatrolMethod == PatrolMethod.WhiteLine)
             {
-                DrawArc(drawing, feet, options.WhiteLine.InnerRadius, options.WhiteLine.Arc);
-                DrawArc(drawing, feet, detail.Radius, options.WhiteLine.Arc);
+                DrawArc(drawing, feet, options.WhiteLine.InnerRadius, options.WhiteLine.SectorStart, options.WhiteLine.Arc);
+                DrawArc(drawing, feet, detail.Radius, options.WhiteLine.SectorStart, options.WhiteLine.Arc);
             }
             if (Shows(PreviewMarker.Points))
             {
@@ -396,16 +396,17 @@ public sealed class PreviewCanvas : FrameworkElement
 
     private bool Shows(PreviewMarker marker) => (markers & marker) != 0;
 
-    private static void DrawArc(DrawingContext drawing, Point center, double radius, double sweep)
+    private static void DrawArc(DrawingContext drawing, Point center, double radius, double startAngle, double sweep)
     {
-        var angle = (180 - sweep) * Math.PI / 180;
-        var begin = center + new Vector(Math.Cos(angle), Math.Sin(angle)) * radius;
-        var end = center + new Vector(-radius, 0);
+        // 屏幕坐标 y 向下，角度增大即视觉顺时针；sweep > 180 必须标成优弧，否则只画短的那一边。
+        var begin = center + new Vector(Math.Cos(startAngle * Math.PI / 180), Math.Sin(startAngle * Math.PI / 180)) * radius;
+        var endAngle = (startAngle + sweep) * Math.PI / 180;
+        var end = center + new Vector(Math.Cos(endAngle), Math.Sin(endAngle)) * radius;
         var path = new StreamGeometry();
         using (var context = path.Open())
         {
             context.BeginFigure(begin, false, false);
-            context.ArcTo(end, new Size(radius, radius), 0, false, SweepDirection.Clockwise, true, false);
+            context.ArcTo(end, new Size(radius, radius), 0, sweep > 180, SweepDirection.Clockwise, true, false);
         }
         drawing.DrawGeometry(null, RingPen, path);
     }

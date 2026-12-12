@@ -39,6 +39,7 @@ public partial class MainWindow : WorkbenchWindow
             oldViewModel.ChildSessionStopRequested -= OnChildSessionStopRequested;
             oldViewModel.ChildXxbLaunchRequested -= OnChildXxbLaunchRequested;
             oldViewModel.ChildSessionGameLaunchRequested -= OnChildSessionGameLaunchRequested;
+            oldViewModel.ChildSessionXxbActivationRequested -= OnChildSessionXxbActivationRequested;
         }
         if (e.NewValue is WorkbenchViewModel viewModel)
         {
@@ -50,6 +51,7 @@ public partial class MainWindow : WorkbenchWindow
             viewModel.ChildSessionStopRequested += OnChildSessionStopRequested;
             viewModel.ChildXxbLaunchRequested += OnChildXxbLaunchRequested;
             viewModel.ChildSessionGameLaunchRequested += OnChildSessionGameLaunchRequested;
+            viewModel.ChildSessionXxbActivationRequested += OnChildSessionXxbActivationRequested;
             UpdatePageContent(viewModel);
             UpdatePreviewWindow(viewModel);
             RestoreModuleHotkeys(viewModel);
@@ -156,6 +158,33 @@ public partial class MainWindow : WorkbenchWindow
         finally
         {
             viewModel.CompleteChildSessionGameLaunch();
+        }
+    }
+
+    private async void OnChildSessionXxbActivationRequested(object? sender, EventArgs e)
+    {
+        if (sender is not WorkbenchViewModel viewModel)
+            return;
+
+        try
+        {
+            if (childSessionWindow is null)
+            {
+                viewModel.AddChildSessionLog("桌面分身窗口不可用，无法切到前台。");
+                return;
+            }
+
+            ShowChildSessionWindow();
+            var error = await viewModel.ActivateChildSessionXxbFromControlPageAsync();
+            viewModel.AddChildSessionLog(error ?? "已将分身中的 XXB 切到前台。");
+        }
+        catch (Exception error)
+        {
+            viewModel.AddChildSessionLog($"切换分身 XXB 前台失败：{error.GetBaseException().Message}");
+        }
+        finally
+        {
+            viewModel.CompleteChildSessionXxbActivation();
         }
     }
 

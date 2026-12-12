@@ -669,7 +669,7 @@ internal static partial class Program
         Check(sample is { Angle: > 45 and < 90, WithinInitialRadius: true }, "reject thick region and detect line beneath feet");
         var patrol = new WhiteLinePatrol(options);
         Check(patrol.Update(sample, TimeSpan.Zero, false, 40).Keys == MovementKeys.Back, "use legacy S key for forward sector");
-        Check(patrol.Update(null, TimeSpan.FromSeconds(1), false, 40).Keys == MovementKeys.None && patrol.Radius == 120,
+        Check(patrol.Update(null, TimeSpan.FromMilliseconds(250), false, 40).Keys == MovementKeys.None && patrol.Radius == 120,
             "stop and grow search radius");
         Check(patrol.Update(null, TimeSpan.FromSeconds(2), false, 40).Turn, "turn when expanded search loses line");
         Check(patrol.Update(new(135, true), TimeSpan.FromSeconds(3), false, 40).Keys == (MovementKeys.Back | MovementKeys.Left) &&

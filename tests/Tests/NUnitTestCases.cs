@@ -38,6 +38,7 @@ internal enum NUnitTestCase
     ModuleHotkeys,
     Logs,
     LayoutUi,
+    FishingTutorialImage,
     SharedControls,
     SwitchInteraction,
     TabTransitions,
@@ -156,6 +157,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.LayoutUi:
                 TestLayoutUi();
+                break;
+            case NUnitTestCase.FishingTutorialImage:
+                TestFishingTutorialImage();
                 break;
             case NUnitTestCase.SharedControls:
                 RunPreviewWorkbenchTest(TestSharedControls);
@@ -359,6 +363,11 @@ public sealed class NUnitTestCases
     [Test]
     [Category("UI")]
     public void Layout_matches_expected_page_and_dialog_geometry() => Run(NUnitTestCase.LayoutUi);
+
+    [Test]
+    [Category("UI")]
+    public void Fishing_tutorial_image_is_below_lake_fishing_detail() =>
+        Run(NUnitTestCase.FishingTutorialImage);
 
     [Test]
     [Category("UI")]

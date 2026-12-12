@@ -156,6 +156,27 @@
                             <TextBlock Text="{Binding FishingEnabledSteps}" AutomationProperties.AutomationId="FishingEnabledStepsValue"
                                        TextWrapping="Wrap" Margin="0,0,0,10" />
                         </StackPanel>
+                        <StackPanel Visibility="{Binding IsCooking, Converter={StaticResource VisibleWhen}}">
+                            <TextBlock Text="批量烹饪设置" Style="{StaticResource Supporting}" Margin="0,0,0,4" />
+                            <TextBlock Text="{Binding CookingSummary}" Style="{StaticResource Supporting}"
+                                       TextWrapping="Wrap" Margin="0,0,0,8"
+                                       AutomationProperties.AutomationId="CookingSummary" />
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="105" />
+                                    <ColumnDefinition Width="34" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Esc 等待最大时长" VerticalAlignment="Center"
+                                           ToolTip="连续这么久没在右上角搜到 Esc 跳过图标，就自动停止批量烹饪" />
+                                <controls:IntegerBox Grid.Column="1" Minimum="1" Maximum="3600"
+                                                     IsEnabled="{Binding CanEditCooking}"
+                                                     AutomationProperties.Name="Esc 等待最大时长"
+                                                     Value="{Binding CookingNoMatchTimeoutSeconds, Mode=TwoWay}" />
+                                <TextBlock Grid.Column="2" Text="秒" VerticalAlignment="Center"
+                                           Style="{StaticResource Supporting}" Margin="6,0,0,0" />
+                            </Grid>
+                        </StackPanel>
                         <StackPanel Visibility="{Binding IsRecognition, Converter={StaticResource VisibleWhen}}">
                             <TextBlock Text="运行时间" Style="{StaticResource Supporting}" Margin="0,0,0,4" />
                             <TextBlock Text="{Binding RecognitionRuntime}" Margin="0,0,0,9" />

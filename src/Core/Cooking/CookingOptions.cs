@@ -11,6 +11,7 @@ public sealed record CookingOptions
     public const int DefaultClickIntervalMilliseconds = 100;
     public const int DefaultFallbackClickIntervalMilliseconds = 150;
     public const int DefaultMatchCooldownMilliseconds = 300;
+    public const int DefaultNoMatchTimeoutSeconds = 6;
 
     public WindowRegion SkipRegion { get; init; } = WindowRegion.FromEdges(1680, 40, 1760, 100);
     public int FallbackClickX { get; init; } = 1740;
@@ -21,6 +22,7 @@ public sealed record CookingOptions
     public int FallbackClickIntervalMilliseconds { get; init; } =
         DefaultFallbackClickIntervalMilliseconds;
     public int MatchCooldownMilliseconds { get; init; } = DefaultMatchCooldownMilliseconds;
+    public int NoMatchTimeoutSeconds { get; init; } = DefaultNoMatchTimeoutSeconds;
     public int Similarity { get; init; } = DefaultSimilarity;
     public int MinimumScalePercent { get; init; } = DefaultMinimumScalePercent;
     public int MaximumScalePercent { get; init; } = DefaultMaximumScalePercent;
@@ -35,6 +37,7 @@ public sealed record CookingOptions
         ClickIntervalMilliseconds is >= 10 and <= 1000 &&
         FallbackClickIntervalMilliseconds is >= 50 and <= 5000 &&
         MatchCooldownMilliseconds is >= 0 and <= 5000 &&
+        NoMatchTimeoutSeconds is >= 1 and <= 3600 &&
         Similarity is >= 0 and <= 100 &&
         MinimumScalePercent is >= 25 and <= 300 &&
         MaximumScalePercent >= MinimumScalePercent && MaximumScalePercent <= 300;

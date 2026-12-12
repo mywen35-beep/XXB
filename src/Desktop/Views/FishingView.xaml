@@ -596,7 +596,7 @@
                                     <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding LineConfidence}"
                                                     IsEnabled="{Binding CanEditFishing}" />
                                     <StackPanel IsEnabled="{Binding CanEditPatrolMethod}">
-                                        <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WhiteLineFields[1]}" />
+                                        <ContentControl ContentTemplate="{StaticResource FishingRangeEditor}" Content="{Binding PatrolAngle}" Focusable="False" />
                                         <ContentControl ContentTemplate="{StaticResource FishingRangeEditor}" Content="{Binding DetectionRing}" Focusable="False" />
                                         <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding WhiteFilterFields}" />
                                         <Border Style="{StaticResource FishingDivider}" />
@@ -628,6 +628,8 @@
                                                VerticalAlignment="Center" Padding="0" />
                                     </DockPanel>
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding CoastDetectionFields}" />
+                                    <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[11]}" />
+                                    <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[12]}" />
                                     <Border Style="{StaticResource FishingDivider}" />
                                     <TextBlock Text="码头动作" Style="{StaticResource FishingHeading}" />
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding DockMovementFields}"

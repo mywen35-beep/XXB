@@ -6,7 +6,7 @@ public enum CoastlineDirection { Left = 0, Right = 1, Auto = 2 }
 public sealed record CoastlineOptions(string Model = "", int Confidence = 35, int MaskThreshold = 50,
     int TargetX = 50, int ShoreGap = 120, double DockBack = 0.7, double DockRight = 1.0, double DockForward = 2.0,
     double DockCooldown = 3, int TurnSpeed = 1000, int MinimumTurnSpeed = 1500,
-    int MouseStepMilliseconds = 40)
+    int MouseStepMilliseconds = 40, int NoFishNudgeSeconds = 30, int NoFishNudgePixels = 30)
 {
     public CoastlineDirection Direction { get; init; } = CoastlineDirection.Right;
 }

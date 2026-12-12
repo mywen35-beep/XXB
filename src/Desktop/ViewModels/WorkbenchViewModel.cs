@@ -70,7 +70,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         Fishing = new ModuleRow(this, session, ModuleId.Fishing, "钓鱼", "\uE7FC");
         Recognition = new ModuleRow(this, session, ModuleId.Recognition, "获取统计", "\uE8A1");
         Wood = new ModuleRow(this, session, ModuleId.Wood, "砍树", "\uE8B8");
-        Cooking = new ModuleRow(this, session, ModuleId.Cooking, "烹饪", "\uE7B8");
+        Cooking = new ModuleRow(this, session, ModuleId.Cooking, "批量烹饪", "\uE7B8");
         Modules = [Fishing, Recognition, Wood, Cooking];
         VisibleModules = [Fishing, Wood, Cooking];
         InitializeWoodControls();
@@ -191,8 +191,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         ];
         WhiteLineFields =
         [
-            Field("丢线转向量", 1, 500, o => o.LineTurn, (o, x) => o with { LineTurn = x }),
-            Field("采集扇区角度", 90, 180, o => o.WhiteLine.Arc, (o, x) => o with { WhiteLine = o.WhiteLine with { Arc = x } }, "°"),
+            Field("每帧转动量（转动速度）", 1, 500, o => o.LineTurn, (o, x) => o with { LineTurn = x }),
+            Field("寻路时角度", 90, 270, o => o.WhiteLine.Arc, (o, x) => o with { WhiteLine = o.WhiteLine with { Arc = x } }, "°"),
             Field("检测环内径", 10, 300, o => o.WhiteLine.InnerRadius, (o, x) => o with { WhiteLine = o.WhiteLine with { InnerRadius = Math.Min(x, o.WhiteLine.OuterRadius) } }),
             Field("检测环外径", 80, 800, o => o.WhiteLine.OuterRadius, (o, x) => o with { WhiteLine = o.WhiteLine with { OuterRadius = Math.Max(x, o.WhiteLine.InnerRadius) } }),
             Field("最少白点", 5, 150, o => o.WhiteLine.MinimumPoints, (o, x) => o with { WhiteLine = o.WhiteLine with { MinimumPoints = x } }),
@@ -201,15 +201,39 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Field("保留前 K 大块", 0, 20, o => o.WhiteLine.TopComponents, (o, x) => o with { WhiteLine = o.WhiteLine with { TopComponents = x } }),
             Field("脚下安全距离", 0, 120, o => o.WhiteLine.FeetGap, (o, x) => o with { WhiteLine = o.WhiteLine with { FeetGap = x } }),
             Field("最小径向跨度", 0, 400, o => o.WhiteLine.MinimumRadialSpan, (o, x) => o with { WhiteLine = o.WhiteLine with { MinimumRadialSpan = x } }),
-            Field("恢复行走角度 起", 0, 180, o => o.WhiteLine.ResumeFrom, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeFrom = Math.Min(x, o.WhiteLine.ResumeTo) } }, "°"),
-            Field("恢复行走角度 止", 0, 180, o => o.WhiteLine.ResumeTo, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeTo = Math.Max(x, o.WhiteLine.ResumeFrom) } }, "°"),
+            Field("转视角时角度 起", 0, 270, o => o.WhiteLine.ResumeFrom, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeFrom = Math.Min(x, o.WhiteLine.ResumeTo) } }, "°"),
+            Field("转视角时角度 止", 0, 270, o => o.WhiteLine.ResumeTo, (o, x) => o with { WhiteLine = o.WhiteLine with { ResumeTo = Math.Max(x, o.WhiteLine.ResumeFrom) } }, "°"),
             Field("寻路 D 按住", 50, 2000, o => o.WhiteLine.DPulseMilliseconds,
                 (o, x) => o with { WhiteLine = o.WhiteLine with { DPulseMilliseconds = x } }, "ms"),
             Field("寻路 D 间隔", 200, 5000, o => o.WhiteLine.DPulseIntervalMilliseconds,
                 (o, x) => o with { WhiteLine = o.WhiteLine with { DPulseIntervalMilliseconds = x } }, "ms")
         ];
         DetectionRing = new("检测环（内径-外径）", WhiteLineFields[2], WhiteLineFields[3], "px");
-        ResumeAngle = new("恢复行走角度", WhiteLineFields[10], WhiteLineFields[11], "°");
+        // 寻路时角度：起/止都可调，角度按屏幕坐标（0=右、90=下、180=左、270=上）顺时针从「起」扫到「止」，
+        // 跨 0° 自动回绕。存的是 ArcStart + Arc（扫过的角度），默认 45→180 等于原来的 Arc=135。
+        PatrolAngle = new("寻路时角度",
+            Field("起", 0, 359, o => o.WhiteLine.SectorStart,
+                (o, x) =>
+                {
+                    var end = o.WhiteLine.ArcEnd;
+                    return o with
+                    {
+                        WhiteLine = o.WhiteLine with
+                        {
+                            ArcStart = x,
+                            Arc = Math.Clamp(((end - x) % 360 + 360) % 360, 10, 359)
+                        }
+                    };
+                }, "°"),
+            Field("止", 0, 359, o => o.WhiteLine.ArcEnd,
+                (o, x) => o with
+                {
+                    WhiteLine = o.WhiteLine with
+                    {
+                        Arc = Math.Clamp(((x - o.WhiteLine.SectorStart) % 360 + 360) % 360, 10, 359)
+                    }
+                }, "°"), "°");
+        ResumeAngle = new("转视角时角度", WhiteLineFields[10], WhiteLineFields[11], "°");
         CoastlineFields =
         [
             Field("实例置信度", 5, 95, o => o.Coastline.Confidence, (o, x) => o with { Coastline = o.Coastline with { Confidence = x } }, "%"),
@@ -223,7 +247,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             CoastTime("前进", o => o.DockForward, (o, x) => o with { DockForward = x }, "W"),
             CoastTime("动作结束后等待", o => o.DockCooldown, (o, x) => o with { DockCooldown = x }),
             Field("鼠标发送周期", 4, 200, o => o.Coastline.MouseStepMilliseconds,
-                (o, x) => o with { Coastline = o.Coastline with { MouseStepMilliseconds = x } }, "ms")
+                (o, x) => o with { Coastline = o.Coastline with { MouseStepMilliseconds = x } }, "ms"),
+            Field("无鱼移鼠间隔", 5, 300, o => o.Coastline.NoFishNudgeSeconds,
+                (o, x) => o with { Coastline = o.Coastline with { NoFishNudgeSeconds = x } }, "s"),
+            Field("无鱼移鼠距离", 1, 300, o => o.Coastline.NoFishNudgePixels,
+                (o, x) => o with { Coastline = o.Coastline with { NoFishNudgePixels = x } }, "px")
         ];
         InitializeVisionFields();
         InitializeFishingLayout();
@@ -749,6 +777,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         EditCatalog.Requery();
         foreach (var field in AllFishingFields)
             field.Refresh();
+        PatrolAngle.Start.Refresh();
+        PatrolAngle.End.Refresh();
         LineConfidence.Refresh();
         FishConfidence.Refresh();
         foreach (var region in regionEditors)
@@ -857,6 +887,17 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool IsRecognition => id == ModuleId.Recognition;
     public bool IsWood => id == ModuleId.Wood;
     public bool IsCooking => id == ModuleId.Cooking;
+    public bool CanEditCooking => IsCooking && !IsRunning && !IsBlocked;
+    public int CookingNoMatchTimeoutSeconds
+    {
+        get => session.CookingOptions.NoMatchTimeoutSeconds;
+        set => session.SetCookingOptions(
+            session.CookingOptions with { NoMatchTimeoutSeconds = value });
+    }
+    /// <summary>运行页「批量烹饪」的说明：直接写清启动前提与退出条件，X 就是下方的等待参数。</summary>
+    public string CookingSummary =>
+        "先选择要批量烹饪的食物，启动后自动无限点击开始烹饪与跳过。" +
+        $"自动停止条件：右上角 Esc 搜索不到超过 {CookingNoMatchTimeoutSeconds} 秒（即下方「Esc 等待最大时长」）。";
     public bool IsBlocked => !IsRunning &&
         (IsFishing && (session.CalibrationRunning || owner.Wood.IsRunning || owner.Cooking.IsRunning) ||
          IsWood && (session.SafeMode || session.CalibrationRunning ||

@@ -9,7 +9,16 @@ namespace XXB.Desktop.Session;
 
 internal sealed partial class WorkingSession
 {
-    private async Task RunCookingAsync(CancellationToken cancellationToken)
+    public void SetCookingOptions(CookingOptions options)
+    {
+        if (!options.IsValid || options == CookingOptions ||
+            CalibrationRunning || running.ContainsKey(ModuleId.Cooking))
+            return;
+        settings = settings with { Cooking = options };
+        SaveSettings();
+    }
+
+    private async Task<bool> RunCookingAsync(CancellationToken cancellationToken)
     {
         var options = settings.Cooking is { IsValid: true } configured
             ? configured
@@ -17,6 +26,8 @@ internal sealed partial class WorkingSession
         var templatePath = Path.Combine(AppContext.BaseDirectory, "assets", "templates", "cooking_skip.png");
         using var vision = new CookingVision(templatePath, options);
         var clock = Stopwatch.StartNew();
+        var noMatchSince = (TimeSpan?)null;
+        var noMatchTimeout = TimeSpan.FromSeconds(options.NoMatchTimeoutSeconds);
         var nextActionAt = TimeSpan.Zero;
         long sequence = -1;
         var warnedInvalidGeometry = false;
@@ -30,6 +41,7 @@ internal sealed partial class WorkingSession
                 var latest = capture.Latest;
                 if (latest.Frame is not { } frame)
                 {
+                    noMatchSince = null;
                     input.ReleaseAll();
                     SetPhase(ModuleId.Cooking, latest.Reason ?? "等待截图");
                     await Task.Delay(50, cancellationToken);
@@ -47,6 +59,7 @@ internal sealed partial class WorkingSession
                     options.RequireSixteenByNine &&
                     !CaptureCoordinateMapper.IsSixteenByNine(clientArea))
                 {
+                    noMatchSince = null;
                     input.ReleaseAll();
                     if (!warnedInvalidGeometry)
                     {
@@ -63,6 +76,7 @@ internal sealed partial class WorkingSession
                 warnedInvalidGeometry = false;
                 if (SafeMode)
                 {
+                    noMatchSince = null;
                     input.ReleaseAll();
                     SetPhase(ModuleId.Cooking, "安全模式暂停");
                     await Task.Delay(100, cancellationToken);
@@ -71,6 +85,7 @@ internal sealed partial class WorkingSession
 
                 if (!FishingInput.IsForeground(frame))
                 {
+                    noMatchSince = null;
                     input.ReleaseAll();
                     SetPhase(ModuleId.Cooking, "等待目标窗口回到前台");
                     await Task.Delay(100, cancellationToken);
@@ -81,34 +96,45 @@ internal sealed partial class WorkingSession
                     continue;
 
                 var hit = vision.Find(frame);
-                if (hit is { } match &&
-                    CaptureCoordinateMapper.TryMapFramePointToReference(
-                        frame, match.CenterX, match.CenterY, out var centerX, out var centerY))
+                if (hit is { } match)
                 {
-                    var targetX = centerX + options.MatchOffsetX;
-                    if (!IsReferencePoint(targetX, centerY))
+                    noMatchSince = null;
+                    if (CaptureCoordinateMapper.TryMapFramePointToReference(
+                            frame, match.CenterX, match.CenterY, out var centerX, out var centerY))
                     {
-                        Log(LogLevel.Warning, "烹饪",
-                            $"跳过模板命中点超出参考窗口：{targetX:F1},{centerY:F1}");
+                        var targetX = centerX + options.MatchOffsetX;
+                        if (!IsReferencePoint(targetX, centerY))
+                        {
+                            Log(LogLevel.Warning, "烹饪",
+                                $"跳过模板命中点超出参考窗口：{targetX:F1},{centerY:F1}");
+                            nextActionAt = clock.Elapsed + TimeSpan.FromMilliseconds(
+                                options.MatchCooldownMilliseconds);
+                            continue;
+                        }
+
+                        if (await ClickCookingPointAsync(frame, targetX, centerY, options, cancellationToken))
+                        {
+                            Log(LogLevel.Normal, "烹饪",
+                                $"检测到跳过图，已点击 {options.ClickCount} 次（参考坐标 {targetX:F0},{centerY:F0}）");
+                            SetPhase(ModuleId.Cooking, "已处理跳过提示");
+                        }
+                        else
+                        {
+                            SetPhase(ModuleId.Cooking, "等待目标窗口回到前台");
+                        }
+
                         nextActionAt = clock.Elapsed + TimeSpan.FromMilliseconds(
                             options.MatchCooldownMilliseconds);
                         continue;
                     }
+                }
 
-                    if (await ClickCookingPointAsync(frame, targetX, centerY, options, cancellationToken))
-                    {
-                        Log(LogLevel.Normal, "烹饪",
-                            $"检测到跳过图，已点击 {options.ClickCount} 次（参考坐标 {targetX:F0},{centerY:F0}）");
-                        SetPhase(ModuleId.Cooking, "已处理跳过提示");
-                    }
-                    else
-                    {
-                        SetPhase(ModuleId.Cooking, "等待目标窗口回到前台");
-                    }
-
-                    nextActionAt = clock.Elapsed + TimeSpan.FromMilliseconds(
-                        options.MatchCooldownMilliseconds);
-                    continue;
+                noMatchSince ??= clock.Elapsed;
+                if (clock.Elapsed - noMatchSince.Value >= noMatchTimeout)
+                {
+                    SetPhase(ModuleId.Cooking,
+                        $"连续 {options.NoMatchTimeoutSeconds} 秒未检测到跳过图，已结束");
+                    return true;
                 }
 
                 if (input.ClickReferencePoint(frame, options.FallbackClickX, options.FallbackClickY,

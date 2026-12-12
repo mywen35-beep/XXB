@@ -2,9 +2,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using XXB.Desktop.Session;
 using XXB.Desktop.ViewModels;
@@ -154,8 +157,59 @@ internal sealed class ChildSessionControlServer : IDisposable
                     : CreateResponse(false, "分身未能应用所选钓鱼模板。");
             case "launch-game":
                 return LaunchGame(request.ExecutablePath);
+            case "activate-window":
+                return ActivateWindow();
             default:
                 return CreateResponse(false, "不支持此控制请求。");
+        }
+    }
+
+    private ChildControlResponse ActivateWindow()
+    {
+        var window = Application.Current?.MainWindow;
+        if (window is null)
+            return CreateResponse(false, "分身中的 XXB 主窗口尚未准备好。");
+
+        try
+        {
+            if (!window.IsVisible)
+                window.Show();
+            if (window.WindowState == WindowState.Minimized)
+                window.WindowState = WindowState.Normal;
+
+            var handle = new WindowInteropHelper(window).Handle;
+            if (handle == nint.Zero)
+                return CreateResponse(false, "无法获取分身中的 XXB 窗口句柄。");
+
+            var currentThreadId = GetCurrentThreadId();
+            var foregroundWindow = GetForegroundWindow();
+            var foregroundThreadId = foregroundWindow == nint.Zero
+                ? 0
+                : GetWindowThreadProcessId(foregroundWindow, out _);
+            var attached = foregroundThreadId != 0 &&
+                foregroundThreadId != currentThreadId &&
+                AttachThreadInput(currentThreadId, foregroundThreadId, true);
+            try
+            {
+                var activated = window.Activate();
+                _ = ShowWindow(handle, SwRestore);
+                _ = BringWindowToTop(handle);
+                var foreground = SetForegroundWindow(handle);
+                _ = SetFocus(handle);
+                window.Focus();
+                return activated || foreground || GetForegroundWindow() == handle
+                    ? CreateResponse(true, null)
+                    : CreateResponse(false, "Windows 未能将分身中的 XXB 切到前台。");
+            }
+            finally
+            {
+                if (attached)
+                    _ = AttachThreadInput(currentThreadId, foregroundThreadId, false);
+            }
+        }
+        catch (InvalidOperationException error)
+        {
+            return CreateResponse(false, $"无法激活分身中的 XXB：{error.GetBaseException().Message}");
         }
     }
 
@@ -196,6 +250,36 @@ internal sealed class ChildSessionControlServer : IDisposable
             return CreateResponse(false, $"无法在分身桌面启动游戏：{error.GetBaseException().Message}");
         }
     }
+
+    private const int SwRestore = 9;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(nint window, int command);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(nint window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetFocus(nint window);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 
     private ChildControlResponse CreateResponse(bool succeeded, string? error)
     {

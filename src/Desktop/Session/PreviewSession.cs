@@ -62,6 +62,14 @@ internal sealed class PreviewSession : IWorkbenchSession
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    public void SetCookingOptions(CookingOptions options)
+    {
+        if (options == CookingOptions)
+            return;
+        CookingOptions = options;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
     public void ToggleWoodPause()
     {
         if (!running[ModuleId.Wood])
@@ -161,7 +169,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         {
             ModuleId.Fishing => "钓鱼",
             ModuleId.Wood => "砍树",
-            ModuleId.Cooking => "烹饪",
+            ModuleId.Cooking => "批量烹饪",
             _ => "获取统计"
         };
         Notify(name, value ? GetModule(module).Phase : "已停止");

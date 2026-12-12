@@ -32,7 +32,7 @@ public sealed record FishingOptions
     public int ApproachForwardMilliseconds { get; init; } = 500;
     public int FloatThreshold { get; init; } = 50;
     public int AlternateFloatThreshold { get; init; } = 50;
-    public int LineTurn { get; init; } = 40;
+    public int LineTurn { get; init; } = 80;
     public CastMotionOptions CastMotion { get; init; } = new();
     public FindFishOptions Find { get; init; } = new();
     public StaminaVisionOptions StaminaVision { get; init; } = new();

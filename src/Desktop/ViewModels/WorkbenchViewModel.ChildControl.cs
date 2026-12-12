@@ -27,6 +27,7 @@ internal sealed partial class WorkbenchViewModel
     private bool childControlRequestInProgress;
     private bool childXxbLaunchInProgress;
     private bool childSessionGameLaunchInProgress;
+    private bool childXxbActivationInProgress;
     private uint? automaticChildGameLaunchAttemptedSessionId;
     private uint? pendingAutomaticChildGameLaunchSessionId;
 
@@ -42,6 +43,8 @@ internal sealed partial class WorkbenchViewModel
             () => childControlSessionId is not null && !childControlXxbRunning && !childXxbLaunchInProgress);
         LaunchChildSessionGame = new UiCommand(_ => RequestChildSessionGameLaunch(),
             () => CanLaunchChildSessionGame);
+        ActivateChildSessionXxb = new UiCommand(_ => RequestChildSessionXxbActivation(),
+            () => CanActivateChildSessionXxb);
         childControlTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         childControlTimer.Tick += (_, _) => _ = PollChildControlAsync();
     }
@@ -51,6 +54,7 @@ internal sealed partial class WorkbenchViewModel
     public UiCommand ToggleChildModule { get; private set; } = null!;
     public UiCommand LaunchChildXxb { get; private set; } = null!;
     public UiCommand LaunchChildSessionGame { get; private set; } = null!;
+    public UiCommand ActivateChildSessionXxb { get; private set; } = null!;
     public string ChildControlStatus => childControlStatus;
     public bool ChildControlXxbRunning => childControlXxbRunning;
     public bool ChildControlHasSession => childControlSessionId is not null;
@@ -58,6 +62,9 @@ internal sealed partial class WorkbenchViewModel
         !isChildSession && childSessionWindowSessionId is not null &&
         childControlXxbRunning && File.Exists(childSessionGamePath) &&
         !childControlRequestInProgress && !childSessionGameLaunchInProgress;
+    public bool CanActivateChildSessionXxb =>
+        !isChildSession && childSessionWindowSessionId is not null &&
+        childControlXxbRunning && !childControlRequestInProgress && !childXxbActivationInProgress;
     public bool IsChildSession => isChildSession;
     public IReadOnlyList<string> ChildFishingTemplates => childFishingTemplates;
     /// <summary>分身里的获取统计快照；未连接时为 null。</summary>
@@ -86,12 +93,20 @@ internal sealed partial class WorkbenchViewModel
         !childTemplateRequestInProgress;
     internal event EventHandler? ChildXxbLaunchRequested;
     internal event EventHandler? ChildSessionGameLaunchRequested;
+    internal event EventHandler? ChildSessionXxbActivationRequested;
 
     internal void CompleteChildSessionGameLaunch()
     {
         childSessionGameLaunchInProgress = false;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLaunchChildSessionGame)));
         LaunchChildSessionGame.Requery();
+    }
+
+    internal void CompleteChildSessionXxbActivation()
+    {
+        childXxbActivationInProgress = false;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanActivateChildSessionXxb)));
+        ActivateChildSessionXxb.Requery();
     }
 
     private void RequestChildSessionGameLaunch()
@@ -105,10 +120,28 @@ internal sealed partial class WorkbenchViewModel
         ChildSessionGameLaunchRequested?.Invoke(this, EventArgs.Empty);
     }
 
+    private void RequestChildSessionXxbActivation()
+    {
+        if (!CanActivateChildSessionXxb)
+            return;
+
+        childXxbActivationInProgress = true;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanActivateChildSessionXxb)));
+        ActivateChildSessionXxb.Requery();
+        ChildSessionXxbActivationRequested?.Invoke(this, EventArgs.Empty);
+    }
+
     internal Task<string?> LaunchChildSessionGameFromControlPageAsync()
     {
         return childControlSessionId is { } sessionId
             ? LaunchChildSessionGameAsync(sessionId, automatic: false)
+            : Task.FromResult<string?>("请先连接桌面分身。");
+    }
+
+    internal Task<string?> ActivateChildSessionXxbFromControlPageAsync()
+    {
+        return childControlSessionId is { } sessionId
+            ? ActivateChildSessionXxbAsync(sessionId)
             : Task.FromResult<string?>("请先连接桌面分身。");
     }
 
@@ -119,6 +152,7 @@ internal sealed partial class WorkbenchViewModel
 
         childControlSessionId = sessionId;
         childControlXxbRunning = false;
+        childXxbActivationInProgress = false;
         automaticChildGameLaunchAttemptedSessionId = null;
         pendingAutomaticChildGameLaunchSessionId = null;
         childSessionGameLaunchInProgress = false;
@@ -344,6 +378,7 @@ internal sealed partial class WorkbenchViewModel
         NotifyChildControlState();
         LaunchChildXxb.Requery();
         LaunchChildSessionGame.Requery();
+        ActivateChildSessionXxb.Requery();
     }
 
     private void QueueAutomaticChildGameLaunch(uint sessionId)
@@ -451,6 +486,47 @@ internal sealed partial class WorkbenchViewModel
         }
     }
 
+    private async Task<string?> ActivateChildSessionXxbAsync(uint sessionId)
+    {
+        if (childControlSessionId != sessionId || !childControlXxbRunning)
+            return "分身中的 XXB 尚未就绪，无法切到前台。";
+
+        if (childControlRequestInProgress)
+            return "分身控制请求正在处理中，请稍后重试。";
+
+        childControlRequestInProgress = true;
+        NotifyChildControlState();
+        try
+        {
+            var response = await childControlClient.SendAsync(sessionId,
+                new ChildControlRequest("activate-window"));
+            if (childControlSessionId != sessionId)
+                return "分身会话已变化，无法确认前台切换结果。";
+
+            ApplyChildControlResponse(sessionId, response);
+            return null;
+        }
+        catch (ChildControlRequestRejectedException error)
+        {
+            if (childControlSessionId == sessionId)
+                ApplyChildControlResponse(sessionId, error.Response);
+            return $"分身切到前台失败：{error.Message}";
+        }
+        catch (Exception error) when (IsChildControlTransportError(error))
+        {
+            if (childControlSessionId == sessionId)
+                MarkChildXxbUnavailable(sessionId);
+            return $"分身前台切换请求失败：{error.GetBaseException().Message}";
+        }
+        finally
+        {
+            childControlRequestInProgress = false;
+            NotifyChildControlState();
+            SendPendingChildFishingTemplate();
+            SendPendingAutomaticChildGameLaunch();
+        }
+    }
+
     private void MarkChildXxbUnavailable(uint sessionId)
     {
         if (childControlSessionId != sessionId)
@@ -503,7 +579,9 @@ internal sealed partial class WorkbenchViewModel
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildControlHasSession)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanSelectChildFishingTemplate)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLaunchChildSessionGame)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanActivateChildSessionXxb)));
         LaunchChildSessionGame.Requery();
+        ActivateChildSessionXxb.Requery();
         RefreshChildModuleControls();
     }
 

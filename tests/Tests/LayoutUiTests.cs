@@ -303,14 +303,21 @@ internal static partial class Program
                 var tutorialImage = FindVisual<Image>(tutorial,
                     image => AutomationProperties.GetName(image) == "老实钓鱼，很枯燥吧？")
                     ?? throw new InvalidOperationException("The fishing tutorial image was not rendered.");
+                var tutorialLakeImage = FindVisual<Image>(tutorial,
+                    image => AutomationProperties.GetName(image) == "湖钓示意图")
+                    ?? throw new InvalidOperationException("The lake fishing tutorial image was not rendered.");
+                var tutorialDetailsPanel = tutorialContent?.Children[0] as StackPanel
+                    ?? throw new InvalidOperationException("The fishing tutorial detail panel was not rendered.");
                 var tutorialScrollBar = FindVisual<ScrollBar>(tutorial,
                     bar => bar.Orientation == Orientation.Vertical)
                     ?? throw new InvalidOperationException("The fishing tutorial scroll bar was not rendered.");
                 Check(tutorial.Title == "钓鱼模块使用教程" && tutorial.ResizeMode == ResizeMode.NoResize &&
                     tutorial.Width == 520 && tutorial.Height == 360 &&
                     tutorialImage.Source is BitmapSource { PixelWidth: 2048, PixelHeight: 1152 } &&
+                    tutorialLakeImage.Source is BitmapSource { PixelWidth: 916, PixelHeight: 780 } &&
                     tutorialContent is { Children.Count: 2 } &&
-                    tutorialContent.Children[0] is StackPanel &&
+                    tutorialDetailsPanel.Children.Count == 5 &&
+                    ReferenceEquals(tutorialDetailsPanel.Children[1], tutorialLakeImage) &&
                     ReferenceEquals(tutorialContent.Children[1], tutorialImage) &&
                     tutorialScrollViewer.VerticalScrollBarVisibility == ScrollBarVisibility.Auto &&
                     tutorialScrollViewer.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled &&
@@ -325,6 +332,10 @@ internal static partial class Program
                 Check(tutorialImage.Stretch == Stretch.Uniform && tutorialImage.ActualWidth > 0 &&
                     Math.Abs(tutorialImage.ActualWidth * 9 / 16 - tutorialImage.ActualHeight) <= pixel,
                     "the fishing tutorial image is displayed at its original aspect ratio");
+                Check(tutorialLakeImage.Stretch == Stretch.Uniform && tutorialLakeImage.ActualWidth > 0 &&
+                    Math.Abs(tutorialLakeImage.ActualWidth * 780 / 916 - tutorialLakeImage.ActualHeight) <= pixel &&
+                    tutorialLakeImage.ActualWidth <= 460 + pixel,
+                    "the lake fishing tutorial image appears below the lake-fishing detail at its original aspect ratio");
                 var tutorialDetails = new[]
                 {
                     (Name: "①湖钓：需要用地面贴图在湖边画上白线，围成一个圈即可循环自动钓鱼。", Heading: "①湖钓："),

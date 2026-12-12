@@ -97,6 +97,7 @@ internal interface IWorkbenchSession
     WoodOptions WoodOptions => new();
     void SetWoodOptions(WoodOptions options) { }
     CookingOptions CookingOptions => new();
+    void SetCookingOptions(CookingOptions options) { }
     bool WoodPaused => false;
     void ToggleWoodPause() { }
     IReadOnlyList<LogEntry> Logs { get; }

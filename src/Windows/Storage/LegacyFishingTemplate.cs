@@ -146,7 +146,9 @@ public sealed record LegacyFishingTemplate(string Name, JsonElement Values)
     private WhiteLineOptions ReadWhiteLine(WhiteLineOptions previous)
     {
         var inner = Int("ring_r1", previous.InnerRadius, 10, 300);
-        var resumeFrom = Int("resume_ang_lo", previous.ResumeFrom, 0, 180);
+        var resumeFrom = Int("resume_ang_lo", previous.ResumeFrom, 0, 270);
+        // 旧模板的 arc_end 固定以 180°（正左）收尾，起点 = 180 - Arc；换算成新参数 ArcStart。
+        var arc = Int("arc_end", previous.Arc, 90, 270);
         return previous with
         {
             FeetX = Int("sl:人物坐标 X", previous.FeetX, 0, 1919),
@@ -155,13 +157,14 @@ public sealed record LegacyFishingTemplate(string Name, JsonElement Values)
             OuterRadius = Int("ring_r2", previous.OuterRadius, Math.Max(inner, 80), 800),
             RadiusGrowth = Int("ring_grow", previous.RadiusGrowth, 0, 600),
             FeetGap = Int("feet_gap", previous.FeetGap, 0, 120),
-            Arc = Int("arc_end", previous.Arc, 90, 180),
+            Arc = arc,
+            ArcStart = ((180 - arc) % 360 + 360) % 360,
             MinimumPoints = Int("ring_min", previous.MinimumPoints, 5, 150),
             MaximumHalfWidth = Int("line_block_half", previous.MaximumHalfWidth, 0, 300),
             TopComponents = Int("white_topk", previous.TopComponents, 0, 20),
             MinimumRadialSpan = Int("white_min_radial_span", previous.MinimumRadialSpan, 0, 400),
             ResumeFrom = resumeFrom,
-            ResumeTo = Int("resume_ang_hi", previous.ResumeTo, resumeFrom, 180)
+            ResumeTo = Int("resume_ang_hi", previous.ResumeTo, resumeFrom, 270)
         };
     }
 

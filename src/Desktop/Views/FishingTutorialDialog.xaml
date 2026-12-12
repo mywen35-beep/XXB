@@ -16,6 +16,10 @@
                            AutomationProperties.Name="①湖钓：需要用地面贴图在湖边画上白线，围成一个圈即可循环自动钓鱼。">
                     <Run Text="①湖钓：" FontWeight="Bold" /><Run Text="需要用地面贴图在湖边画上白线，围成一个圈即可循环自动钓鱼。" />
                 </TextBlock>
+                <Image Source="/XXB;component/Assets/FishingLakeTutorial.png"
+                       Width="460" Height="392" Margin="0,0,0,8"
+                       HorizontalAlignment="Center" Stretch="Uniform"
+                       AutomationProperties.Name="湖钓示意图" />
                 <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
                            AutomationProperties.Name="②海钓：走到海边启动钓鱼模块即可沿着海岸线自动寻路找鱼钓鱼，需要地图全开才可实现循环。">
                     <Run Text="②海钓：" FontWeight="Bold" /><Run Text="走到海边启动钓鱼模块即可沿着海岸线自动寻路找鱼钓鱼，需要地图全开才可实现循环。" />

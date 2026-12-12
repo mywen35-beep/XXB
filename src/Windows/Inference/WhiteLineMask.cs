@@ -61,9 +61,15 @@ public static class WhiteLineMask
             var dx = left + i % width - options.FeetX;
             var dy = top + i / width - options.FeetY;
             var squared = dx * dx + dy * dy;
-            if (dy < 0 || squared < options.InnerRadius * options.InnerRadius || squared > radius * radius ||
-                Math.Abs(dx) <= options.FeetGap && dy <= options.FeetGap ||
-                Math.Atan2(dy, dx) * 180 / Math.PI < 180 - options.Arc)
+            if (squared < options.InnerRadius * options.InnerRadius || squared > radius * radius ||
+                Math.Abs(dx) <= options.FeetGap && dy <= options.FeetGap)
+                continue;
+            // 角度统一到 0–360（0=右、90=正下、180=左、270=正上）。
+            // 扇区从 SectorStart 起顺时针扫 Arc 度：默认 45→180 只覆盖左下；起点调到 270 才把前方纳入，从而允许前进键。
+            var angle = Math.Atan2(dy, dx) * 180 / Math.PI;
+            if (angle < 0)
+                angle += 360;
+            if ((((angle - options.SectorStart) % 360) + 360) % 360 > options.Arc)
                 continue;
             hits++;
             if (previewPoints is not null && hits % 12 == 1 && previewPoints.Count < 700)
@@ -72,7 +78,12 @@ public static class WhiteLineMask
             sumY += dy;
             close |= squared <= options.OuterRadius * options.OuterRadius;
         }
-        return hits < options.MinimumPoints ? null : new WhiteLineSample(Math.Atan2(sumY, sumX) * 180 / Math.PI, close);
+        if (hits < options.MinimumPoints)
+            return null;
+        var heading = Math.Atan2(sumY, sumX) * 180 / Math.PI;
+        if (heading < 0)
+            heading += 360;
+        return new WhiteLineSample(heading, close);
     }
 
     private static double Percentile(List<double> sorted, double fraction)

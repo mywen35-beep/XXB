@@ -12,6 +12,8 @@ internal static partial class Program
         Check(options.SkipRegion == new WindowRegion(1680, 40, 80, 60) &&
             options.FallbackClickX == 1740 && options.FallbackClickY == 1000 &&
             options.MatchOffsetX == 120 && options.ClickCount == 3 &&
+            options.NoMatchTimeoutSeconds == CookingOptions.DefaultNoMatchTimeoutSeconds &&
+            !(options with { NoMatchTimeoutSeconds = 0 }).IsValid &&
             options.IsValid,
             "cooking defaults keep the requested search region, fallback point, offset and triple click");
 

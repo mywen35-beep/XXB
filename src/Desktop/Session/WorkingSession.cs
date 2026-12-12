@@ -579,6 +579,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private async Task RunModuleAsync(ModuleId module, SessionRun run, FishingRunLog? fishingLog)
     {
         var source = run.Source;
+        var cookingEndedByCondition = false;
         try
         {
             if (module == ModuleId.Recognition)
@@ -586,10 +587,12 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             else if (module == ModuleId.Wood)
                 await RunWoodAsync(source.Token);
             else if (module == ModuleId.Cooking)
-                await RunCookingAsync(source.Token);
+                cookingEndedByCondition = await RunCookingAsync(source.Token);
             else
                 await RunFishingAsync(source.Token, fishingLog);
-            var summary = module == ModuleId.Wood ? $"已砍完 {WoodOptions.Rows} 行" : "已停止";
+            var summary = cookingEndedByCondition
+                ? $"连续 {CookingOptions.NoMatchTimeoutSeconds} 秒未检测到跳过图，已结束"
+                : module == ModuleId.Wood ? $"已砍完 {WoodOptions.Rows} 行" : "已停止";
             phases[module] = summary;
             Log(LogLevel.Normal, ModuleName(module), fishingLog?.Summary("正常结束") ?? summary);
         }
@@ -978,7 +981,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     {
         ModuleId.Fishing => "钓鱼",
         ModuleId.Wood => "砍树",
-        ModuleId.Cooking => "烹饪",
+        ModuleId.Cooking => "批量烹饪",
         _ => "获取统计"
     };
 

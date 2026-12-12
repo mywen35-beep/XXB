@@ -141,7 +141,11 @@ public sealed partial class YoloModel(string path, OnnxBackend backend, string? 
         var inputHeight = model.InputDimensions[2];
         var left = Math.Max(0, options.FeetX - options.OuterRadius - options.RadiusGrowth - 60);
         var right = Math.Min(1920, options.FeetX + options.OuterRadius + options.RadiusGrowth + 60);
-        var top = options.FeetY;
+        // 扇区只覆盖脚下（旧行为，省一半采样）；扇区跨到 180° 以上（含前方）才把脚点上方也采进来，
+        // 否则前方白线根本进不了掩码，前进键永远触发不了。
+        var top = options.CoversFront
+            ? Math.Max(0, options.FeetY - options.OuterRadius - options.RadiusGrowth - 60)
+            : options.FeetY;
         var bottom = Math.Min(1036, options.FeetY + options.OuterRadius + options.RadiusGrowth + 60);
         if (bottom <= top)
             return null;

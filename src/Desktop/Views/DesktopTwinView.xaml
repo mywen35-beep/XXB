@@ -83,6 +83,13 @@
                                                     Command="{Binding ShowChildSessionWindow}"
                                                     Visibility="{Binding CanShowChildSessionWindow, Converter={StaticResource VisibleWhen}}"
                                                     AutomationProperties.AutomationId="ShowChildSessionWindow" />
+                                            <Button Content="切到 XXB 前台" Margin="8,0,0,0"
+                                                    Style="{StaticResource QuietButton}"
+                                                    Command="{Binding ActivateChildSessionXxb}"
+                                                    IsEnabled="{Binding CanActivateChildSessionXxb}"
+                                                    Visibility="{Binding CanShowChildSessionWindow, Converter={StaticResource VisibleWhen}}"
+                                                    ToolTip="显示分身窗口并将分身中的 XXB 切到前台"
+                                                    AutomationProperties.AutomationId="ActivateChildSessionXxb" />
                                             <Button Content="停止分身" Margin="8,0,0,0"
                                                     Style="{StaticResource DangerButton}"
                                                     Command="{Binding StopChildSession}"

@@ -338,6 +338,7 @@ internal sealed partial class WorkbenchViewModel
     private IReadOnlyList<FishingField> StaminaFields { get; set; } = [];
     public FishingRange DetectionRing { get; }
     public FishingRange ResumeAngle { get; }
+    public FishingRange PatrolAngle { get; }
     public FishingRange LeftAlignment { get; }
     public FishingRange RightAlignment { get; }
     public FishingField LineConfidence { get; private set; } = null!;

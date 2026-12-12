@@ -117,6 +117,7 @@ internal sealed partial class WorkingSession
         TimeSpan? navigationTabClickedAt = null;
         TimeSpan? navigationTabNextClickAt = null;
         TimeSpan? patrolStartedAt = null;
+        var lastFishSeenAt = TimeSpan.MinValue;
         var lastNavigationTabCheckedAt = TimeSpan.MinValue;
         var dPulseHolding = false;
         var dPulseStartedAt = TimeSpan.Zero;
@@ -198,9 +199,16 @@ internal sealed partial class WorkingSession
                     clock.Elapsed >= searchCooldown;
                 // 记录「进入寻路」的时刻：起步后先给画面 1 秒稳定期，再开始 Tab 采样。
                 if (needPatrol)
+                {
                     patrolStartedAt ??= clock.Elapsed;
+                    if (lastFishSeenAt == TimeSpan.MinValue)
+                        lastFishSeenAt = clock.Elapsed;
+                }
                 else
+                {
                     patrolStartedAt = null;
+                    lastFishSeenAt = TimeSpan.MinValue;
+                }
                 if (SafeMode)
                     ResetNavigationTabGuard();
                 var navigationTabRecovery = navigationTabMissingSince.HasValue;
@@ -508,6 +516,26 @@ internal sealed partial class WorkingSession
                             : vertical == MovementKeys.None
                                 ? (Kind: VerticalPulseKind.None, Milliseconds: 0)
                                 : (Kind: VerticalPulseKind.Hold, Milliseconds: 0);
+                    // 海钓寻路超过设定秒数没识别到鱼：按巡路方向水平挪一下鼠标，换个视角再找。
+                    if (useCoast && !SafeMode && fish is not null)
+                    {
+                        if (snapshot.Detections.Fish is not null)
+                        {
+                            lastFishSeenAt = now;
+                        }
+                        else if (now - lastFishSeenAt >= TimeSpan.FromSeconds(coastOptions.NoFishNudgeSeconds))
+                        {
+                            var nudgeDirection = coastOptions.Direction switch
+                            {
+                                CoastlineDirection.Left => -1,
+                                CoastlineDirection.Right => 1,
+                                _ => (decision.Keys & MovementKeys.Left) != 0 ? -1 : 1
+                            };
+                            FishingInput.MoveRelativeMouse(
+                                nudgeDirection * Math.Max(1, coastOptions.NoFishNudgePixels), 0);
+                            lastFishSeenAt = now;
+                        }
+                    }
                     if (monthCard?.SkipActive == true)
                     {
                         // 月卡跳过中（按 Esc 前后）：只停 WASD，其他动作照常。
