@@ -25,12 +25,6 @@ internal sealed partial class WorkingSession
     private static readonly TimeSpan NavigationTabWarmup = TimeSpan.FromSeconds(1);
     /// <summary>检测到体力耗尽后，暂停右下角 Tab 采样的时长：这段游戏提示会顶掉 Tab。</summary>
     private static readonly TimeSpan StaminaTabQuietPeriod = TimeSpan.FromSeconds(5);
-    /// <summary>Esc 的键盘扫描码。</summary>
-    private const ushort EscapeScanCode = 0x01;
-    /// <summary>月卡搜图的截图检查间隔。</summary>
-    private static readonly TimeSpan MonthCardScanInterval = TimeSpan.FromMilliseconds(100);
-    /// <summary>05:59:00–05:59:59 视为当天的触发窗口，过点则等次日。</summary>
-    private static readonly TimeSpan MonthCardTriggerWindow = TimeSpan.FromMinutes(1);
     private readonly FishingInput input = new();
     private MouseMotionController? mouseMotion;
     private KeyboardPulseController? keyboard;
@@ -70,8 +64,16 @@ internal sealed partial class WorkingSession
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
                 options.ReelVision, options.Reel, store.DataDirectory,
                 toolDetectionEnabled: options.AutoPatrol,
-                monthCardDetectionEnabled: options.MonthlyCard,
-                jumpDetectionEnabled: options.AutoPatrol && options.PatrolMethod == PatrolMethod.WhiteLine)
+                monthCardDetectionEnabled: options.MonthlyCard)
+            : null;
+        // 月卡搜索独立线程：随钓鱼模块启停，搜索期间不影响钓鱼动作。
+        using MonthCardWorker? monthCard = options.MonthlyCard
+            ? new MonthCardWorker(
+                () => capture.Latest.Frame,
+                () => vision,
+                () => SafeMode,
+                message => Log(LogLevel.Normal, "钓鱼", message),
+                cancellationToken)
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
         var coastOptions = options.Coastline ?? new();
@@ -116,7 +118,6 @@ internal sealed partial class WorkingSession
         TimeSpan? navigationTabNextClickAt = null;
         TimeSpan? patrolStartedAt = null;
         var lastNavigationTabCheckedAt = TimeSpan.MinValue;
-        var lastJumpCheckedAt = TimeSpan.MinValue;
         var dPulseHolding = false;
         var dPulseStartedAt = TimeSpan.Zero;
         var nextDPulseAt = TimeSpan.Zero;
@@ -129,10 +130,6 @@ internal sealed partial class WorkingSession
             ReelVisionOptions.MinimumRedLineClickTimingMilliseconds, ReelVisionOptions.MaximumRedLineClickTimingMilliseconds);
         var currentCaptureDelay = DefaultFishingFrameDelay;
         TimeSpan? transientCaptureMissingSince = null;
-        // 严格按 05:59 触发：启动时已过点则排到次日，正常钓鱼照常运行，到点再暂停并搜图。
-        var monthCardAt = options.MonthlyCard ? NextMonthCardScanAt(DateTime.Now) : (DateTime?)null;
-        var monthCardSearching = false;
-        var monthCardForegroundWarningLogged = false;
         capture.SetFrameDelay(currentCaptureDelay);
         void ResetCycle()
         {
@@ -147,7 +144,6 @@ internal sealed partial class WorkingSession
             navigationTabClickedAt = null;
             navigationTabNextClickAt = null;
             lastNavigationTabCheckedAt = TimeSpan.MinValue;
-            lastJumpCheckedAt = TimeSpan.MinValue;
         }
         void PauseCoastPatrol()
         {
@@ -220,8 +216,6 @@ internal sealed partial class WorkingSession
                     (frameStage == FishingStage.Search &&
                         ((needPatrol && patrolWarm) || navigationTabRecovery) ||
                      frameStage == FishingStage.Reel);
-                // 白线巡线时，Tab 采样同一拍里顺带搜「跳」提示；搜到就按空格。
-                var checkJump = checkNavigationTab && options.PatrolMethod == PatrolMethod.WhiteLine;
 
                 var live = capture.Latest;
                 if (live.Frame is not { } liveFrame)
@@ -244,73 +238,6 @@ internal sealed partial class WorkingSession
                     continue;
                 }
                 transientCaptureMissingSince = null;
-                var wallClock = DateTime.Now;
-                var monthCardDue = monthCardAt is { } monthCardTarget &&
-                    wallClock >= monthCardTarget && wallClock < monthCardTarget + MonthCardTriggerWindow;
-                if (options.MonthlyCard && (monthCardSearching || monthCardDue))
-                {
-                    if (!monthCardSearching)
-                    {
-                        if (SafeMode)
-                        {
-                            monthCardAt = wallClock.Date.AddDays(1).AddHours(5).AddMinutes(59);
-                            Log(LogLevel.Warning, "钓鱼", "安全模式已开启，本次月卡跳过未执行");
-                        }
-                        else
-                        {
-                            monthCardSearching = true;
-                            var region = options.ReelVision.MonthCardRegion;
-                            Log(LogLevel.Normal, "钓鱼",
-                                $"月卡跳过：{wallClock:HH:mm:ss} 开始循环搜索｜" +
-                                $"范围 {region.X},{region.Y} {region.Width}x{region.Height}");
-                            ReleaseFishingInput();
-                            patrol = null;
-                            PauseCoastPatrol();
-                        }
-                    }
-
-                    if (monthCardSearching)
-                    {
-                        if (SafeMode)
-                        {
-                            SetPhase(ModuleId.Fishing, "搜索月卡（安全模式暂停）");
-                            await Task.Delay(MonthCardScanInterval, cancellationToken);
-                            continue;
-                        }
-
-                        if (vision?.DetectMonthCard(liveFrame) == true)
-                        {
-                            if (!FishingInput.IsForeground(liveFrame))
-                            {
-                                if (!monthCardForegroundWarningLogged)
-                                {
-                                    monthCardForegroundWarningLogged = true;
-                                    Log(LogLevel.Warning, "钓鱼", "已检测到月卡，等待游戏窗口回到前台后再按 Esc");
-                                }
-                                SetPhase(ModuleId.Fishing, "月卡已出现，等待游戏前台");
-                                await Task.Delay(MonthCardScanInterval, cancellationToken);
-                                continue;
-                            }
-
-                            var hitAt = DateTime.Now;
-                            await PressEscapeTwiceAsync(cancellationToken);
-                            Log(LogLevel.Normal, "钓鱼",
-                                $"月卡跳过：{hitAt:yyyy-MM-dd HH:mm:ss} 检测到月卡并已按两次 Esc，结束搜图");
-                            monthCardAt = wallClock.Date.AddDays(1).AddHours(5).AddMinutes(59);
-                            monthCardSearching = false;
-                            monthCardForegroundWarningLogged = false;
-                            ReleaseFishingInput();
-                            ResetCycle();
-                            SetPhase(ModuleId.Fishing, "月卡已处理");
-                            await Task.Delay(300, cancellationToken);
-                            continue;
-                        }
-
-                        SetPhase(ModuleId.Fishing, "搜索月卡");
-                        await Task.Delay(MonthCardScanInterval, cancellationToken);
-                        continue;
-                    }
-                }
                 if (ShouldWaitForFishingWindow(SafeMode, FishingInput.IsForeground(liveFrame), BackgroundReel))
                 {
                     FishingPreview = null;
@@ -338,7 +265,6 @@ internal sealed partial class WorkingSession
                     DetectCoast = needPatrol && !navigationTabRecovery && useCoast && line is not null,
                     ListenForBite = listen,
                     DetectNavigationTab = checkNavigationTab,
-                    DetectJump = checkJump,
                     ShowPreview = showPreview,
                     FishThreshold = frameStage == FishingStage.Drag
                         ? Math.Min(confidence, DragFishDetectionThreshold)
@@ -427,14 +353,6 @@ internal sealed partial class WorkingSession
                     input.ReleaseDPulse();
                     dPulseHolding = false;
                 }
-                // 白线寻路：与 Tab 同一拍搜到「跳」提示就按空格，按检测戳去重，避免同一拍重复发键。
-                if (checkJump && snapshot.JumpVisible == true &&
-                    snapshot.NavigationTabCheckedAt > lastJumpCheckedAt)
-                {
-                    lastJumpCheckedAt = snapshot.NavigationTabCheckedAt;
-                    if (input.PressSpace())
-                        Log(LogLevel.Normal, "钓鱼", "白线寻路检测到「跳」提示，已按空格");
-                }
                 // 只有找鱼阶段才处理「缺失 → 暂停/点击恢复」；拉线阶段的采样只更新可见性，不动状态机。
                 if (frameStage == FishingStage.Search && checkNavigationTab &&
                     snapshot.NavigationTabVisible is { } tabVisible &&
@@ -471,7 +389,12 @@ internal sealed partial class WorkingSession
                             navigationTabClickedAt = now;
                             navigationTabNextClickAt = now + TimeSpan.FromSeconds(NavigationTabRetrySeconds);
                             Log(LogLevel.Warning, "钓鱼", "右下角 Tab 连续缺失 1 秒，点击左键尝试恢复");
-                            input.ReleaseMouse();
+                            // 先看左键是否还按着：按着就先松开，等 400ms 让游戏收到抬起，再执行点击。
+                            if (input.IsLeftHeld)
+                            {
+                                input.ReleaseMouse();
+                                await Task.Delay(400, cancellationToken);
+                            }
                             input.Apply(frame, new FishingAction(ActionKind.PressLeft), SafeMode, false);
                             try { await Task.Delay(50, cancellationToken); }
                             finally { input.ReleaseMouse(); }
@@ -585,9 +508,17 @@ internal sealed partial class WorkingSession
                             : vertical == MovementKeys.None
                                 ? (Kind: VerticalPulseKind.None, Milliseconds: 0)
                                 : (Kind: VerticalPulseKind.Hold, Milliseconds: 0);
-                    keyboard?.Drive(new MovementIntent(
-                        lateral, vertical, pulseKind, pulseMs, snapshot.FrameSequence,
-                        !SafeMode && FishingInput.IsForeground(frame)));
+                    if (monthCard?.SkipActive == true)
+                    {
+                        // 月卡跳过中（按 Esc 前后）：只停 WASD，其他动作照常。
+                        keyboard?.StopAll();
+                    }
+                    else
+                    {
+                        keyboard?.Drive(new MovementIntent(
+                            lateral, vertical, pulseKind, pulseMs, snapshot.FrameSequence,
+                            !SafeMode && FishingInput.IsForeground(frame)));
+                    }
                     patrolMovementUntil = 0;
 
                     // 转向交给独立鼠标线程：主循环只给速度，线程按发送周期平滑发出。
@@ -889,27 +820,6 @@ internal sealed partial class WorkingSession
             FishingPreview = null;
             ReleaseFishingInput();
         }
-    }
-
-    /// <summary>下一个 05:59：当天窗口内算当天，过点则排到次日。</summary>
-    private static DateTime NextMonthCardScanAt(DateTime now)
-    {
-        var today = now.Date.AddHours(5).AddMinutes(59);
-        return now < today + MonthCardTriggerWindow ? today : today.AddDays(1);
-    }
-
-    private static async Task PressEscapeTwiceAsync(CancellationToken cancellationToken)
-    {
-        await PressEscapeAsync(cancellationToken);
-        await Task.Delay(1500, cancellationToken);
-        await PressEscapeAsync(cancellationToken);
-    }
-
-    private static async Task PressEscapeAsync(CancellationToken cancellationToken)
-    {
-        FishingInput.SendKey(EscapeScanCode, up: false);
-        try { await Task.Delay(30, cancellationToken); }
-        finally { FishingInput.SendKey(EscapeScanCode, up: true); }
     }
 
     private string FishingStartMessage()

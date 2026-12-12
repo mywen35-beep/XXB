@@ -378,8 +378,8 @@ internal sealed partial class WorkbenchViewModel
             Field("鱼中心间距", 10, 1000, o => o.FishSchoolCenterDistancePixels,
                 (o, x) => o with { FishSchoolCenterDistancePixels = x }, "px", "鱼群预览")
         ];
-        CastTimingFields = [CastFields[2], CastFields[0], CastFields[1]];
-        CastDragFields = CastFields.Skip(5).ToArray();
+        CastTimingFields = [CastFields[2], CastFields[0], CastFields[1], CastFields[8], CastFields[9]];
+        CastDragFields = CastFields.Skip(5).Take(3).ToArray();
         BiteDetectionFields = BiteFields.Take(5).ToArray();
         TensionDetectionFields = ReelFields.Take(7).ToArray();
         PatrolFindRegion = new(session, PickPreviewRegion, RecognitionRegion.PatrolFind, "寻路时找鱼");

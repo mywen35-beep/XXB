@@ -1,4 +1,5 @@
 using XXB.Core.Abstractions;
+using XXB.Core.Cooking;
 using XXB.Core.Fishing;
 using XXB.Core.Woodcutting;
 using XXB.Desktop.Themes;
@@ -11,7 +12,8 @@ internal sealed class PreviewSession : IWorkbenchSession
     {
         [ModuleId.Fishing] = false,
         [ModuleId.Recognition] = false,
-        [ModuleId.Wood] = false
+        [ModuleId.Wood] = false,
+        [ModuleId.Cooking] = false
     };
 
     private readonly Dictionary<InferenceTask, InferenceOptions> inference = new()
@@ -52,6 +54,7 @@ internal sealed class PreviewSession : IWorkbenchSession
     public int LogRetentionDays { get; private set; }
     public FishingOptions FishingOptions { get; private set; } = new();
     public WoodOptions WoodOptions { get; private set; } = new();
+    public CookingOptions CookingOptions { get; private set; } = new();
     public bool WoodPaused { get; private set; }
     public void SetWoodOptions(WoodOptions options)
     {
@@ -88,6 +91,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         {
             ModuleId.Fishing => "等待咬钩",
             ModuleId.Wood => WoodPaused ? "已暂停" : "第 1 行 · 第 1 棵",
+            ModuleId.Cooking => "搜索跳过提示",
             _ => "正在识别"
         };
         return new ModuleState(module, active, phase);
@@ -157,6 +161,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         {
             ModuleId.Fishing => "钓鱼",
             ModuleId.Wood => "砍树",
+            ModuleId.Cooking => "烹饪",
             _ => "获取统计"
         };
         Notify(name, value ? GetModule(module).Phase : "已停止");
@@ -261,6 +266,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         running[ModuleId.Fishing] = false;
         running[ModuleId.Recognition] = false;
         running[ModuleId.Wood] = false;
+        running[ModuleId.Cooking] = false;
         WoodPaused = false;
         Notify("运行", "已停止全部任务");
     }

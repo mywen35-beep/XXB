@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Windows.Threading;
 using XXB.Core.Abstractions;
 using XXB.Core.CreatureOcr;
+using XXB.Core.Cooking;
 using XXB.Core.Fishing;
 using XXB.Core.Runtime;
 using XXB.Core.Woodcutting;
@@ -74,6 +75,29 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 fishing = oldDefault with
                 {
                     BiteCaptureIntervalMilliseconds = FishingOptions.DefaultBiteCaptureIntervalMilliseconds
+                };
+                migrateSettings = true;
+            }
+            if (fishing?.ReelVision is { } oldReel &&
+                oldReel.MonthCardRegion.Normalize() == PreviousDefaultMonthCardRegion)
+            {
+                fishing = fishing with
+                {
+                    ReelVision = oldReel with { MonthCardRegion = new ReelVisionOptions().MonthCardRegion }
+                };
+                migrateSettings = true;
+            }
+            if (fishing?.Coastline is { DockBack: 0.5, DockRight: 0.7, DockForward: 1.3 } oldDock)
+            {
+                var dock = new CoastlineOptions();
+                fishing = fishing with
+                {
+                    Coastline = oldDock with
+                    {
+                        DockBack = dock.DockBack,
+                        DockRight = dock.DockRight,
+                        DockForward = dock.DockForward
+                    }
                 };
                 migrateSettings = true;
             }
@@ -176,6 +200,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     public bool BackgroundReel => settings.BackgroundReel;
     public PatrolMethod PatrolMethod => (settings.Fishing ?? new()).PatrolMethod;
     public FishingOptions FishingOptions => settings.Fishing ?? new();
+    public CookingOptions CookingOptions => settings.Cooking ?? new();
     public IReadOnlyList<string> FishingTemplates { get; private set; } = [];
     public string? SelectedFishingTemplate => settings.SelectedFishingTemplate;
     public bool PreviewVisible { get; private set; }
@@ -276,6 +301,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             SetCalibration(false);
             SetModuleRunning(ModuleId.Wood, false);
+            SetModuleRunning(ModuleId.Cooking, false);
             ReleaseFishingInput();
         }
         SaveSettings();
@@ -466,6 +492,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         ModuleId.Fishing => settings.FishingHotkey,
         ModuleId.Recognition => settings.RecognitionHotkey,
         ModuleId.Wood => settings.WoodHotkey,
+        ModuleId.Cooking => settings.CookingHotkey,
         _ => throw new ArgumentOutOfRangeException(nameof(module))
     };
 
@@ -479,6 +506,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             ModuleId.Fishing => settings with { FishingHotkey = hotkey },
             ModuleId.Recognition => settings with { RecognitionHotkey = hotkey },
             ModuleId.Wood => settings with { WoodHotkey = hotkey },
+            ModuleId.Cooking => settings with { CookingHotkey = hotkey },
             _ => throw new ArgumentOutOfRangeException(nameof(module))
         };
         store.Write(SettingsFile, candidate);
@@ -497,19 +525,28 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             {
                 phases[module] = "正在停止";
                 current.Source.Cancel();
-                if (module is ModuleId.Fishing or ModuleId.Wood)
+                if (module is ModuleId.Fishing or ModuleId.Wood or ModuleId.Cooking)
                 {
                     SyncStaminaWorker();
-                    if (module == ModuleId.Fishing)
+                    if (module is ModuleId.Fishing or ModuleId.Cooking)
                         ReleaseFishingInput();
                 }
                 Notify();
             }
             return;
         }
-        if (disposed || running.ContainsKey(module) ||
-            module == ModuleId.Fishing && (CalibrationRunning || running.ContainsKey(ModuleId.Wood)))
+        if (disposed || running.ContainsKey(module))
             return;
+        if (module == ModuleId.Fishing &&
+            (CalibrationRunning || running.ContainsKey(ModuleId.Wood) || running.ContainsKey(ModuleId.Cooking)))
+            return;
+        if (module == ModuleId.Cooking &&
+            (SafeMode || CalibrationRunning || running.ContainsKey(ModuleId.Fishing) ||
+             running.ContainsKey(ModuleId.Wood)))
+        {
+            SetPhase(module, SafeMode ? "请先关闭安全模式" : "请先停止其他操作模块");
+            return;
+        }
         // 识别统计只能跟着钓鱼跑，且开关要打开；不接受单独启动。
         if (module == ModuleId.Recognition &&
             (!running.ContainsKey(ModuleId.Fishing) || !FishingOptions.Recognition))
@@ -529,7 +566,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         running.Add(module, run);
         phases[module] = "正在初始化";
         UpdateCapture();
-        if (module is ModuleId.Fishing or ModuleId.Wood)
+        if (module is ModuleId.Fishing or ModuleId.Wood or ModuleId.Cooking)
             SyncStaminaWorker();
         Log(LogLevel.Normal, ModuleName(module), fishingLog is null ? "已启动" : FishingStartMessage());
         Notify();
@@ -548,6 +585,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 await RunRecognitionAsync(source.Token);
             else if (module == ModuleId.Wood)
                 await RunWoodAsync(source.Token);
+            else if (module == ModuleId.Cooking)
+                await RunCookingAsync(source.Token);
             else
                 await RunFishingAsync(source.Token, fishingLog);
             var summary = module == ModuleId.Wood ? $"已砍完 {WoodOptions.Rows} 行" : "已停止";
@@ -571,7 +610,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             running.Remove(module);
             source.Dispose();
-            if (module is ModuleId.Fishing or ModuleId.Wood)
+            if (module is ModuleId.Fishing or ModuleId.Wood or ModuleId.Cooking)
                 SyncStaminaWorker();
             if (module == ModuleId.Fishing)
             {
@@ -580,6 +619,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             }
             if (module == ModuleId.Wood)
                 WoodPaused = false;
+            if (module == ModuleId.Cooking)
+                ReleaseFishingInput();
             run.Completion.SetResult();
             UpdateCapture();
             Notify();
@@ -937,6 +978,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     {
         ModuleId.Fishing => "钓鱼",
         ModuleId.Wood => "砍树",
+        ModuleId.Cooking => "烹饪",
         _ => "获取统计"
     };
 
@@ -1007,6 +1049,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         string? ThemeModeKey = null, bool LogCleanupEnabled = true, int LogRetentionDays = 0,
         bool OpenSourceNoticeSeen = false, ScreenshotMethod CaptureMethod = ScreenshotMethod.PrintWindow,
         WoodOptions? Wood = null, ModuleHotkey? WoodHotkey = null,
+        CookingOptions? Cooking = null, ModuleHotkey? CookingHotkey = null,
         MainWindowCloseBehavior CloseBehavior = MainWindowCloseBehavior.Ask)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,

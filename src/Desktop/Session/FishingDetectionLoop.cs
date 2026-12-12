@@ -18,7 +18,6 @@ internal sealed record FishingDetectionRequest
     public bool DetectCoast { get; init; }
     public bool ListenForBite { get; init; }
     public bool DetectNavigationTab { get; init; }
-    public bool DetectJump { get; init; }
     public bool ShowPreview { get; init; }
     public float FishThreshold { get; init; }
     public float FloatThreshold { get; init; }
@@ -51,7 +50,6 @@ internal sealed record FishingDetectionSnapshot(
     TimeSpan? BiteRecognitionElapsed,
     bool? NavigationTabVisible,
     TimeSpan NavigationTabCheckedAt,
-    bool? JumpVisible,
     string? ModelError);
 
 /// <summary>
@@ -81,7 +79,6 @@ internal sealed class FishingDetectionLoop : IDisposable
     private TimeSpan nextNavigationTabScan;
     private bool? navigationTabVisible;
     private TimeSpan navigationTabCheckedAt;
-    private bool? jumpVisible;
     private Exception? failure;
     private bool disposed;
 
@@ -221,12 +218,10 @@ internal sealed class FishingDetectionLoop : IDisposable
             nextNavigationTabScan = TimeSpan.Zero;
             navigationTabVisible = null;
             navigationTabCheckedAt = TimeSpan.Zero;
-            jumpVisible = null;
         }
         else if (vision is not null && clock.Elapsed >= nextNavigationTabScan)
         {
             navigationTabVisible = vision.DetectTool(frame);
-            jumpVisible = current.DetectJump ? vision.DetectJump(frame) : null;
             navigationTabCheckedAt = clock.Elapsed;
             // 拉线阶段快扫（100ms），保证收杆结束回到找鱼时手上是最新鲜的结果；
             // 其余阶段 500ms 一次，省开销。
@@ -236,8 +231,7 @@ internal sealed class FishingDetectionLoop : IDisposable
 
         return new FishingDetectionSnapshot(frame.Sequence, Stopwatch.GetTimestamp(), producedAt, frame,
             detections, lineTask.Result, coastTask.Result, observation, patrolPreview, current.SearchRegion,
-            line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt,
-            jumpVisible, modelError);
+            line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt, modelError);
     }
 
     /// <summary>

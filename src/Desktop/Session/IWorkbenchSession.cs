@@ -1,6 +1,7 @@
 using System.IO;
 using XXB.Core.Abstractions;
 using XXB.Core.CreatureOcr;
+using XXB.Core.Cooking;
 using XXB.Core.Fishing;
 using XXB.Core.Woodcutting;
 using XXB.Desktop.Themes;
@@ -8,7 +9,7 @@ using XXB.Windows.Inference;
 
 namespace XXB.Desktop.Session;
 
-internal enum ModuleId { Fishing, Recognition, Wood }
+internal enum ModuleId { Fishing, Recognition, Wood, Cooking }
 internal enum InferenceTask { Detection, LineSegmentation }
 internal enum Backend { CPU = 0, DirectML = 1, CUDA = 2, TensorRT = 3 }
 internal enum ScreenshotMethod { PrintWindow, WindowsGraphicsCapture }
@@ -95,6 +96,7 @@ internal interface IWorkbenchSession
     void SetFishingOptions(FishingOptions options) { }
     WoodOptions WoodOptions => new();
     void SetWoodOptions(WoodOptions options) { }
+    CookingOptions CookingOptions => new();
     bool WoodPaused => false;
     void ToggleWoodPause() { }
     IReadOnlyList<LogEntry> Logs { get; }

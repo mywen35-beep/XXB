@@ -571,19 +571,20 @@
                                         <Button x:Name="PatrolBenchmark" Grid.Column="1" Style="{StaticResource FishingBenchmarkButton}"
                                                 Command="{Binding BenchmarkPatrolModel}" />
                                     </Grid>
-                                    <StackPanel IsEnabled="{Binding CanEditPatrolMethod}">
-                                        <Border Style="{StaticResource FishingDivider}" />
-                                        <TextBlock Text="人物基准点" Style="{StaticResource FishingHeading}" />
-                                        <UniformGrid Columns="2" AutomationProperties.AutomationId="FishingCharacterAnchorRow">
-                                            <ContentControl Style="{StaticResource FishingPairItem}" Content="{Binding CommonFields[0]}" />
-                                            <ContentControl Style="{StaticResource FishingPairItem}" Content="{Binding CommonFields[1]}" />
-                                        </UniformGrid>
-                                    </StackPanel>
                                 </StackPanel>
                             </StackPanel>
                         </controls:FishingColumns.Left>
                         <controls:FishingColumns.Right>
                             <StackPanel>
+                                <StackPanel IsEnabled="{Binding CanEditPatrolMethod}">
+                                    <TextBlock Text="共用" Style="{StaticResource FishingHeading}" />
+                                    <UniformGrid Columns="2" AutomationProperties.AutomationId="FishingCharacterAnchorRow">
+                                        <ContentControl Style="{StaticResource FishingPairItem}" Content="{Binding CommonFields[0]}" />
+                                        <ContentControl Style="{StaticResource FishingPairItem}" Content="{Binding CommonFields[1]}" />
+                                    </UniformGrid>
+                                    <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[10]}" />
+                                    <Border Style="{StaticResource FishingDivider}" />
+                                </StackPanel>
                                 <StackPanel Visibility="{Binding UsesWhiteLine, Converter={StaticResource VisibleWhen}}">
                                     <TextBlock Text="白线检测" Style="{StaticResource FishingHeading}" />
                                     <DockPanel IsEnabled="{Binding CanEditPatrolMethod}">
@@ -629,7 +630,6 @@
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding CoastDetectionFields}" />
                                     <Border Style="{StaticResource FishingDivider}" />
                                     <TextBlock Text="码头动作" Style="{StaticResource FishingHeading}" />
-                                    <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding CoastlineFields[10]}" />
                                     <ItemsControl Style="{StaticResource FishingFieldList}" ItemsSource="{Binding DockMovementFields}"
                                                   AutomationProperties.AutomationId="FishingDockSequence" />
                                     <Border Style="{StaticResource FishingDivider}" Margin="0,4,0,7" />

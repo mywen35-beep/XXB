@@ -26,6 +26,10 @@ public sealed record FishingOptions
     public double MouseScaleY { get; init; } = 4.60;
     public const int DefaultForwardMilliseconds = 600;
     public int ForwardMilliseconds { get; init; } = DefaultForwardMilliseconds;
+    /// <summary>抛竿连续失败多少次后执行凑近重抛。</summary>
+    public int CastRetryLimit { get; init; } = 2;
+    /// <summary>凑近重抛时 W 的按住时长（ms）。</summary>
+    public int ApproachForwardMilliseconds { get; init; } = 500;
     public int FloatThreshold { get; init; } = 50;
     public int AlternateFloatThreshold { get; init; } = 50;
     public int LineTurn { get; init; } = 40;
@@ -96,8 +100,8 @@ public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments 
     public WindowRegion BiteRegion { get; init; } = WindowRegion.Full;
     public WindowRegion TensionRegion { get; init; } = new(400, 300, 1380, 350);
     public WindowRegion NewCatchDialogueRegion { get; init; } = new(1328, 780, 120, 100);
-    /// <summary>月卡图标搜索范围（窗口参考坐标 1100,580–1230,700）。</summary>
-    public WindowRegion MonthCardRegion { get; init; } = new(1100, 580, 130, 120);
+    /// <summary>月卡图标搜索范围：整幅宽度，纵向 580–700。</summary>
+    public WindowRegion MonthCardRegion { get; init; } = new(0, 580, WindowRegion.ReferenceWidth, 120);
     public Dictionary<FishingImageSlot, ImageSearchOptions>? ImageSearches { get; init; }
 
     public ImageSearchOptions ImageSearch(FishingImageSlot slot)

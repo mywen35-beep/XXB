@@ -26,7 +26,8 @@ internal sealed partial class WorkingSession
             return;
         }
         if (disposed || CalibrationRunning || SafeMode ||
-            running.ContainsKey(ModuleId.Fishing) || running.ContainsKey(ModuleId.Wood))
+            running.ContainsKey(ModuleId.Fishing) || running.ContainsKey(ModuleId.Wood) ||
+            running.ContainsKey(ModuleId.Cooking))
             return;
         var run = new SessionRun();
         calibrationRun = run;

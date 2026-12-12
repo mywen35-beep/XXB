@@ -12,7 +12,6 @@ internal sealed class FishingImageAssets(string builtInDirectory, string? dataDi
             {
                 FishingImageSlot.Bite => "bite_icon.png",
                 FishingImageSlot.Tool => "tab.png",
-                FishingImageSlot.Jump => "jump.png",
                 FishingImageSlot.NewCatch1 => "new_fish_1.png",
                 FishingImageSlot.NewCatch2 => "new_fish_2.png",
                 FishingImageSlot.NewCatch3 => "new_fish_3.png",

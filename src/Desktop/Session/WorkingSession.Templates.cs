@@ -25,7 +25,9 @@ internal sealed partial class WorkingSession
     private const int PreviousDefaultForwardMilliseconds = 150;
     /// <summary>检测环内径的上一个默认值（60），仅用于把内置模板迁到新的 150。</summary>
     private const int PreviousDefaultWhiteLineInnerRadius = 60;
-    internal const int BuiltinPresetVersion = 13;
+    /// <summary>月卡搜索区域的旧默认值，仅用于把配置与内置模板迁到整幅宽度。</summary>
+    private static readonly WindowRegion PreviousDefaultMonthCardRegion = new(1100, 580, 130, 120);
+    internal const int BuiltinPresetVersion = 15;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -47,6 +49,7 @@ internal sealed partial class WorkingSession
             templates = MigrateBuiltinForwardMilliseconds(templates);
             templates = MigrateBuiltinDockTimings(templates);
             templates = MigrateBuiltinWhiteLineInnerRadius(templates);
+            templates = MigrateBuiltinMonthCardRegion(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -309,6 +312,28 @@ internal sealed partial class WorkingSession
                 Preset = preset with
                 {
                     Options = preset.Options with { WhiteLine = whiteLine with { InnerRadius = 150 } }
+                }
+            };
+        }).ToArray();
+
+    private static FishingTemplateEntry[] MigrateBuiltinMonthCardRegion(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { } preset ||
+                preset.Options.ReelVision is not { } reel ||
+                reel.MonthCardRegion.Normalize() != PreviousDefaultMonthCardRegion)
+                return item;
+
+            return item with
+            {
+                Preset = preset with
+                {
+                    Options = preset.Options with
+                    {
+                        ReelVision = reel with { MonthCardRegion = new ReelVisionOptions().MonthCardRegion }
+                    }
                 }
             };
         }).ToArray();

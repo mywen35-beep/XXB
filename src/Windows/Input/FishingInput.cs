@@ -7,7 +7,6 @@ namespace XXB.Windows.Input;
 public sealed class FishingInput
 {
     private const ushort LeftShiftScanCode = 0x2A;
-    private const ushort SpaceScanCode = 0x39;
     private const ushort DScanCode = 0x20;
     private const int LeftShiftVirtualKey = 0xA0;
     private const int AVirtualKey = 0x41;
@@ -123,6 +122,29 @@ public sealed class FishingInput
         finally { SendMouse(4); }
     }
 
+    public bool ClickReferencePoint(CapturedFrame frame, double referenceX, double referenceY,
+        bool safeMode)
+    {
+        if (safeMode || !IsTarget(frame.Window, frame.ProcessId) || !IsForeground(frame) ||
+            !CaptureCoordinateMapper.TryMapReferencePointToClient(
+                frame, referenceX, referenceY, out var clientX, out var clientY))
+            return false;
+
+        var point = new NativePoint
+        {
+            X = (int)Math.Round(clientX),
+            Y = (int)Math.Round(clientY)
+        };
+        if (!ClientToScreen(frame.Window, ref point) || !SetCursorPos(point.X, point.Y) ||
+            !IsForeground(frame))
+            return false;
+
+        if (!SendMouse(2))
+            return false;
+        try { return true; }
+        finally { SendMouse(4); }
+    }
+
     internal static (int X, int Y) RegionCenterClientPoint(WindowRegion region, int clientWidth, int clientHeight)
     {
         if (clientWidth <= 0)
@@ -196,14 +218,6 @@ public sealed class FishingInput
     public static bool IsAAndSHeld() =>
         (GetAsyncKeyState(AVirtualKey) & 0x8000) != 0 &&
         (GetAsyncKeyState(SVirtualKey) & 0x8000) != 0;
-
-    /// <summary>点按一次空格，用于跳过白线寻路时的「跳」提示。</summary>
-    public bool PressSpace()
-    {
-        var down = SendKey(SpaceScanCode, up: false);
-        var up = SendKey(SpaceScanCode, up: true);
-        return down && up;
-    }
 
     /// <summary>白线寻路时周期性点按 D：按下由主循环计时，到时再释放。</summary>
     public bool PressDPulse()

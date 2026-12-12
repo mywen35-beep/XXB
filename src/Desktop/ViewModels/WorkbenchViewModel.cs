@@ -70,8 +70,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         Fishing = new ModuleRow(this, session, ModuleId.Fishing, "钓鱼", "\uE7FC");
         Recognition = new ModuleRow(this, session, ModuleId.Recognition, "获取统计", "\uE8A1");
         Wood = new ModuleRow(this, session, ModuleId.Wood, "砍树", "\uE8B8");
-        Modules = [Fishing, Recognition, Wood];
-        VisibleModules = [Fishing, Wood];
+        Cooking = new ModuleRow(this, session, ModuleId.Cooking, "烹饪", "\uE7B8");
+        Modules = [Fishing, Recognition, Wood, Cooking];
+        VisibleModules = [Fishing, Wood, Cooking];
         InitializeWoodControls();
         SelectedModule = Fishing;
         runtimeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -161,7 +162,10 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             Field("拖动修正系数 Y", 10, 2000, o => (int)Math.Round(o.MouseScaleY * 100), (o, x) => o with { MouseScaleY = x / 100d }),
             CastField("拖漂移动速度", 500, 5000, o => o.DragSpeed, (o, x) => o with { DragSpeed = x }, "px/s"),
             CastField("鱼框边缘距离", 10, 200, o => o.Arrival, (o, x) => o with { Arrival = x }, "px"),
-            CastField("拖漂到位停留", 0, 1500, o => o.HoldMilliseconds, (o, x) => o with { HoldMilliseconds = x }, "ms")
+            CastField("拖漂到位停留", 0, 1500, o => o.HoldMilliseconds, (o, x) => o with { HoldMilliseconds = x }, "ms"),
+            Field("失败几次后凑近", 1, 10, o => o.CastRetryLimit, (o, x) => o with { CastRetryLimit = x }, "次"),
+            Field("凑近 W 时长", 20, 2000, o => o.ApproachForwardMilliseconds,
+                (o, x) => o with { ApproachForwardMilliseconds = x }, "ms")
         ];
         DetectionFields =
         [
@@ -351,6 +355,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public string? CatalogError => catalogError;
     public ModuleRow Fishing { get; }
     public ModuleRow Recognition { get; }
+    public ModuleRow Cooking { get; }
     public IReadOnlyList<ModuleRow> Modules { get; }
     /// <summary>运行页左侧显示的模块；获取统计改为通用 OCR 开关，不再占一行。</summary>
     public IReadOnlyList<ModuleRow> VisibleModules { get; }
@@ -851,8 +856,13 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool IsFishing => id == ModuleId.Fishing;
     public bool IsRecognition => id == ModuleId.Recognition;
     public bool IsWood => id == ModuleId.Wood;
-    public bool IsBlocked => !IsRunning && (IsFishing && (session.CalibrationRunning || owner.Wood.IsRunning) ||
-        IsWood && (session.SafeMode || session.CalibrationRunning || owner.Fishing.IsRunning));
+    public bool IsCooking => id == ModuleId.Cooking;
+    public bool IsBlocked => !IsRunning &&
+        (IsFishing && (session.CalibrationRunning || owner.Wood.IsRunning || owner.Cooking.IsRunning) ||
+         IsWood && (session.SafeMode || session.CalibrationRunning ||
+                    owner.Fishing.IsRunning || owner.Cooking.IsRunning) ||
+         IsCooking && (session.SafeMode || session.CalibrationRunning ||
+                       owner.Fishing.IsRunning || owner.Wood.IsRunning));
     public bool CanEditSteps => IsFishing && !IsRunning && !IsBlocked;
     public IReadOnlyList<string> FishingTemplates => owner.FishingTemplates;
     public string? SelectedFishingTemplate

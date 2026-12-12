@@ -39,6 +39,33 @@ public static class CaptureCoordinateMapper
         return true;
     }
 
+    public static bool TryMapReferencePointToClient(CapturedFrame frame, double x, double y,
+        out double clientX, out double clientY)
+    {
+        clientX = clientY = 0;
+        if (!TryGetClientArea(frame, out var area) ||
+            !double.IsFinite(x) || !double.IsFinite(y) ||
+            x < 0 || x >= WindowRegion.ReferenceWidth ||
+            y < 0 || y >= WindowRegion.ReferenceHeight)
+            return false;
+
+        clientX = x * area.Width / WindowRegion.ReferenceWidth;
+        clientY = y * area.Height / WindowRegion.ReferenceHeight;
+        return true;
+    }
+
+    public static bool IsSixteenByNine(CapturedFrame frame, double tolerance = .01) =>
+        TryGetClientArea(frame, out var area) && IsSixteenByNine(area, tolerance);
+
+    public static bool IsSixteenByNine(FrameBounds area, double tolerance = .01)
+    {
+        if (area.Width <= 0 || area.Height <= 0 || !double.IsFinite(tolerance) || tolerance < 0)
+            return false;
+
+        var ratio = area.Width / (double)area.Height;
+        return Math.Abs(ratio - 16d / 9d) <= tolerance;
+    }
+
     public static bool TryMapFramePointToReference(CapturedFrame frame, double x, double y,
         out double referenceX, out double referenceY)
     {

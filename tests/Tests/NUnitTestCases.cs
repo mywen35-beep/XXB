@@ -46,7 +46,8 @@ internal enum NUnitTestCase
     RecordedFrames,
     FishingRedLineSlopeConsistency,
     NvidiaGpuCompatibility,
-    FishingDetectionLoop
+    FishingDetectionLoop,
+    Cooking
 }
 
 internal static partial class Program
@@ -167,6 +168,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.FishingImageSearch:
                 TestFishingImageSearch();
+                break;
+            case NUnitTestCase.Cooking:
+                TestCooking();
                 break;
             case NUnitTestCase.FishingNewCatchOcr:
                 TestFishingNewCatchOcr(Path.Combine(AppContext.BaseDirectory, "assets"));
@@ -371,6 +375,10 @@ public sealed class NUnitTestCases
     [Test]
     [Category("Vision")]
     public void FishingImageSearch_matches_templates_and_ocr_regions() => Run(NUnitTestCase.FishingImageSearch);
+
+    [Test]
+    [Category("Unit")]
+    public void Cooking_maps_reference_coordinates_and_matches_multi_size_templates() => Run(NUnitTestCase.Cooking);
 
     [Test]
     [Category("VisionIntegration")]

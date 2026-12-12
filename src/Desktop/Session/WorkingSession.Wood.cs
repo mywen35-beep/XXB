@@ -33,7 +33,8 @@ internal sealed partial class WorkingSession
     }
 
     private string? WoodStartError() => SafeMode ? "请先关闭安全模式" :
-        CalibrationRunning || running.ContainsKey(ModuleId.Fishing) ? "请先停止钓鱼或校准" :
+        CalibrationRunning || running.ContainsKey(ModuleId.Fishing) || running.ContainsKey(ModuleId.Cooking)
+            ? "请先停止钓鱼、烹饪或校准" :
         WoodOptions.Columns == 0 ? "请设置每行树木数量" : null;
 
     private Task RunWoodAsync(CancellationToken cancellationToken)
