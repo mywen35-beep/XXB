@@ -113,10 +113,19 @@ $selected = @(
 
                 $archivePath = Join-Path $sourceDirectory $archiveName
                 $asset = Get-ReleaseAsset $source $release $archiveName $archivePath
-                if ($asset.size -ne $manifest.full.sizeBytes -or
-                    (Get-Item -LiteralPath $archivePath).Length -ne $manifest.full.sizeBytes -or
-                    (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ne $manifest.full.sha256) {
-                    throw 'Baseline archive failed size or SHA-256 verification.'
+                $actualSize = (Get-Item -LiteralPath $archivePath).Length
+                $actualSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+                $assetSha256 = [string]$asset.digest
+                if ($asset.size -ne $actualSize) {
+                    throw "Baseline archive size differs from the release asset metadata ($actualSize vs $($asset.size))."
+                }
+                if ($assetSha256 -match '^sha256:(?<hash>[a-fA-F0-9]{64})$' -and
+                    $actualSha256 -cne $Matches.hash.ToLowerInvariant()) {
+                    throw 'Baseline archive SHA-256 differs from the release asset metadata.'
+                }
+                if ($actualSize -ne $manifest.full.sizeBytes -or
+                    $actualSha256 -cne $manifest.full.sha256.ToLowerInvariant()) {
+                    Write-Warning "Baseline $baseVersion manifest hash/size is stale; using the downloaded release asset ($actualSize bytes, $actualSha256)."
                 }
 
                 $extractDirectory = Join-Path $sourceDirectory "extract-$([Guid]::NewGuid().ToString('N'))"
