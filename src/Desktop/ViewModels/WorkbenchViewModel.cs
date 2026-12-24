@@ -1066,9 +1066,8 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     private readonly IWorkbenchSession session;
     private readonly ModuleId id;
     private readonly UiCommand toggle;
-    private long? cookingStartedTimestamp;
-    private TimeSpan cookingElapsedAtStop;
-    private bool cookingWasRunning;
+    private long? startedTimestamp;
+    private TimeSpan elapsedAtStop;
 
     public ModuleRow(WorkbenchViewModel owner, IWorkbenchSession session, ModuleId id, string name, string glyph)
     {
@@ -1156,13 +1155,13 @@ internal sealed class ModuleRow : INotifyPropertyChanged
             return target > 0 ? $"已批量烹饪 {count} / {target} 次" : $"已批量烹饪 {count} 次";
         }
     }
-    public string CookingElapsedSummary
+    public string ElapsedSummary
     {
         get
         {
-            var elapsed = cookingStartedTimestamp is { } started && IsRunning
+            var elapsed = startedTimestamp is { } started && IsRunning
                 ? Stopwatch.GetElapsedTime(started)
-                : cookingElapsedAtStop;
+                : elapsedAtStop;
             return $"本次用时：{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
         }
     }
@@ -1376,30 +1375,29 @@ internal sealed class ModuleRow : INotifyPropertyChanged
 
     public void Refresh()
     {
-        if (IsCooking)
+        if (IsCooking || IsWood)
         {
             var isRunning = IsRunning;
-            if (isRunning && !cookingWasRunning)
+            if (isRunning && startedTimestamp is null)
             {
-                cookingStartedTimestamp = Stopwatch.GetTimestamp();
-                cookingElapsedAtStop = TimeSpan.Zero;
+                startedTimestamp = Stopwatch.GetTimestamp();
+                elapsedAtStop = TimeSpan.Zero;
             }
-            else if (!isRunning && cookingWasRunning && cookingStartedTimestamp is { } started)
+            else if (!isRunning && startedTimestamp is { } started)
             {
-                cookingElapsedAtStop = Stopwatch.GetElapsedTime(started);
-                cookingStartedTimestamp = null;
+                elapsedAtStop = Stopwatch.GetElapsedTime(started);
+                startedTimestamp = null;
             }
-            cookingWasRunning = isRunning;
         }
 
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         toggle.Requery();
     }
 
-    public void RefreshCookingElapsedTime()
+    public void RefreshElapsedTime()
     {
-        if (IsCooking && IsRunning && cookingStartedTimestamp is not null)
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CookingElapsedSummary)));
+        if (startedTimestamp is not null && IsRunning)
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ElapsedSummary)));
     }
 
     public void RefreshDanceJudgmentCounts()

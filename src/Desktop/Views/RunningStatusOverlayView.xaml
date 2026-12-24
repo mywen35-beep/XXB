@@ -258,12 +258,14 @@
                                         <TextBlock Grid.Column="1" Text="{Binding WoodCompletionSummary, Mode=OneWay}"
                                                    Foreground="#FF4A3F35" FontSize="12" />
                                     </Grid>
+                                    <TextBlock Text="{Binding ElapsedSummary, Mode=OneWay}"
+                                               Foreground="#FF4A3F35" FontSize="12" Margin="0,5,0,0" />
                                 </StackPanel>
 
                                 <TextBlock Text="{Binding CookingBatchSummary, Mode=OneWay}"
                                            Foreground="#FF4A3F35" FontSize="12"
                                            Visibility="{Binding ShowCookingOverlayDetails, Converter={StaticResource BooleanToVisibility}}" />
-                                <TextBlock Text="{Binding CookingElapsedSummary, Mode=OneWay}"
+                                <TextBlock Text="{Binding ElapsedSummary, Mode=OneWay}"
                                            Foreground="#FF4A3F35" FontSize="12" Margin="0,5,0,0"
                                            Visibility="{Binding ShowCookingOverlayDetails, Converter={StaticResource BooleanToVisibility}}" />
 

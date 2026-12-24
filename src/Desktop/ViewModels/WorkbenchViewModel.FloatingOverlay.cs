@@ -381,7 +381,8 @@ internal sealed partial class WorkbenchViewModel
 
     private void OnRunningStatusOverlayTick(object? sender, EventArgs e)
     {
-        Cooking.RefreshCookingElapsedTime();
+        Wood.RefreshElapsedTime();
+        Cooking.RefreshElapsedTime();
         RefreshRunningStatusOverlayFrame();
     }
 
@@ -497,6 +498,7 @@ internal sealed partial class WorkbenchViewModel
         public string WoodCompletionSummary => string.Empty;
         public bool ShowCookingOverlayDetails => false;
         public string CookingBatchSummary => string.Empty;
+        public string ElapsedSummary => string.Empty;
         public bool ShowDanceOverlayDetails => false;
         public int DancePerfectCount => 0;
         public int DanceGreatCount => 0;
