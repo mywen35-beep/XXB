@@ -1,0 +1,226 @@
+using System.Diagnostics;
+using System.IO;
+using OpenCvSharp;
+using XXB.Core.Abstractions;
+using XXB.Core.Fishing;
+using XXB.Windows.Inference;
+using XXB.Windows.Input;
+using XXB.Windows.Ocr;
+
+namespace XXB.Desktop.Session;
+
+internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
+{
+    private const ushort ScanF = 0x21;
+    private const ushort ScanSpace = 0x39;
+    private static readonly WindowRegion TextArea = WindowRegion.FromEdges(1320, 100, 1660, 700);
+    private static readonly WindowRegion PromptArea = WindowRegion.FromEdges(1327, 640, 1515, 700);
+    private static readonly WindowRegion HeartArea = WindowRegion.FromEdges(1200, 400, 1287, 600);
+    internal static readonly WindowRegion GiftArea = WindowRegion.FromEdges(1325, 77, 1780, 970);
+    private static readonly HsvOcrOptions WhiteText = new(0, 179, SaturationMaximum: 80, ValueMinimum: 190)
+    {
+        MinimumComponentWidth = 7,
+        MinimumComponentHeight = 7,
+        MergeGap = 4
+    };
+    private static readonly HsvOcrOptions PromptWhiteText = WhiteText with { MaximumMaskCoverageRatio = .45 };
+    private static readonly ReelVisionOptions ReelDefaults = new();
+
+    private readonly Func<CapturedFrame?> latest;
+    private readonly Func<bool> safeMode;
+    private readonly object targetGate = new();
+    private readonly FishingInput input = new();
+    private readonly List<IDisposable> resources = [];
+    private readonly HsvOcr dialogueOcr;
+    private readonly HsvOcr promptOcr;
+    private readonly FishingImageSearch heart;
+    private readonly FishingImageSearch fullHeart;
+    private readonly FishingImageSearch dialogue;
+    private readonly Dictionary<string, FishingImageSearch> gifts = new(StringComparer.Ordinal);
+    private (nint Window, uint Process)? target;
+
+    public FriendlyDailyGame(Func<CapturedFrame?> latest, Func<bool> safeMode,
+        IReadOnlyDictionary<string, byte[]> giftTemplates, CancellationToken ct)
+    {
+        this.latest = latest;
+        this.safeMode = safeMode;
+        var assets = Path.Combine(AppContext.BaseDirectory, "assets");
+        var heartOptions = new ImageSearchOptions(Similarity: 75);
+        try
+        {
+            heart = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "friendly-daily", "心瓶.png")), heartOptions));
+            fullHeart = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "friendly-daily", "满心瓶.png")), heartOptions));
+            dialogue = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "templates", "new_catch_dialogue.png")),
+                ReelDefaults.ImageSearch(FishingImageSlot.NewCatchDialogue)));
+            foreach (var (name, image) in giftTemplates)
+            {
+                try { gifts.Add(name, Own(CreateGiftSearch(image))); }
+                catch (Exception error) when (error is InvalidDataException or OpenCVException)
+                {
+                    throw new InvalidDataException($"{name}：礼物截图无法匹配，请重新截图。", error);
+                }
+            }
+            var model = Path.Combine(assets, "ocr");
+            dialogueOcr = Own(new HsvOcr(model));
+            promptOcr = Own(new HsvOcr(model));
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+
+        T Own<T>(T resource) where T : IDisposable
+        {
+            resources.Add(resource);
+            ct.ThrowIfCancellationRequested();
+            return resource;
+        }
+    }
+
+    private static FishingImageSearch CreateGiftSearch(byte[] image) =>
+        new(image, new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 95, MaximumScalePercent = 105 },
+            useAlpha: false);
+
+    public CapturedFrame? LatestFrame
+    {
+        get
+        {
+            if (latest() is not { } frame || frame.Window == 0 || frame.ProcessId == 0 ||
+                frame.CapturedContentTimestamp == 0 || !CaptureCoordinateMapper.TryGetClientArea(frame, out _))
+                return null;
+            lock (targetGate)
+            {
+                var identity = (frame.Window, frame.ProcessId);
+                target ??= identity;
+                if (target != identity)
+                    throw new InvalidOperationException("游戏窗口已变化，已停止友邻日常。");
+            }
+            return FishingInput.IsForeground(frame) ? frame : null;
+        }
+    }
+
+    public IReadOnlyList<FriendlyDailyText> ReadText(CapturedFrame frame, bool prompt, CancellationToken ct)
+    {
+        var results = prompt
+            ? promptOcr.Recognize(frame, PromptArea, PromptWhiteText, ct)
+            : dialogueOcr.Recognize(frame, TextArea, WhiteText, ct);
+        if (results.Count == 0)
+            return [];
+        using var image = prompt ? null : FishingVision.NativeImage(frame);
+        var found = new List<FriendlyDailyText>();
+        foreach (var result in results)
+        {
+            ct.ThrowIfCancellationRequested();
+            var rect = result.Bounds;
+            var text = prompt ? result.Text : CleanDialogueText(result.Text);
+            if (string.IsNullOrWhiteSpace(text) ||
+                (image is not null && !HasDarkBackground(image, rect)) ||
+                !CaptureCoordinateMapper.TryMapFramePointToReference(frame,
+                    rect.X + rect.Width / 2d, rect.Y + rect.Height / 2d, out var x, out var y))
+                continue;
+            found.Add(new(text, rect.Y, new(x, y)));
+        }
+        return found;
+    }
+
+    internal static string CleanDialogueText(string text)
+    {
+        var cleaned = new string(text.Where(ch => !char.IsAsciiLetter(ch) && !char.IsDigit(ch) &&
+            ch is not (>= '\uFF21' and <= '\uFF3A' or >= '\uFF41' and <= '\uFF5A')).ToArray());
+        return cleaned.Any(ch => ch is >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF'
+            or >= '\uF900' and <= '\uFAFF') ? cleaned.Trim() : string.Empty;
+    }
+
+    internal static bool HasDarkBackground(Mat image, Rect text)
+    {
+        const int padding = 4;
+        var valid = 0;
+        var dark = 0;
+        var bottom = Math.Min(image.Height, text.Bottom + padding);
+        var right = Math.Min(image.Width, text.Right + padding);
+        for (var y = Math.Max(0, text.Top - padding); y < bottom; y++)
+        for (var x = Math.Max(0, text.Left - padding); x < right; x++)
+        {
+            if (x >= text.Left && x < text.Right && y >= text.Top && y < text.Bottom)
+                continue;
+            var pixel = image.At<Vec4b>(y, x);
+            var value = Math.Max(pixel.Item0, Math.Max(pixel.Item1, pixel.Item2));
+            var minimum = Math.Min(pixel.Item0, Math.Min(pixel.Item1, pixel.Item2));
+            if (value >= 190 && (value - minimum) * 255 <= value * 80)
+                continue;
+            valid++;
+            if (value <= 90)
+                dark++;
+        }
+        return valid > 0 && dark * 5 >= valid * 3;
+    }
+
+    public FriendlyDailyPoint? Find(CapturedFrame frame, FriendlyDailyImage image, string neighbor,
+        CancellationToken ct)
+    {
+        using var native = FishingVision.NativeImage(frame);
+        var hit = image switch
+        {
+            FriendlyDailyImage.Heart => heart.Find(native, HeartArea, frame, ct) ??
+                                       fullHeart.Find(native, HeartArea, frame, ct),
+            FriendlyDailyImage.Dialogue => dialogue.Find(native, ReelDefaults.NewCatchDialogueRegion, frame, ct),
+            FriendlyDailyImage.Gift => gifts[neighbor].Find(native, GiftArea, frame, ct),
+            _ => throw new ArgumentOutOfRangeException(nameof(image))
+        };
+        return hit is { } match && CaptureCoordinateMapper.TryMapFramePointToReference(frame,
+            match.X + match.Width / 2d, match.Y + match.Height / 2d, out var x, out var y)
+            ? new(x, y) : null;
+    }
+
+    public async Task<bool> ActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (LatestFrame is not { } current || current.Window != frame.Window ||
+            current.ProcessId != frame.ProcessId ||
+            !CaptureCoordinateMapper.TryGetClientArea(current, out var currentArea) ||
+            !CaptureCoordinateMapper.TryGetClientArea(frame, out var area) || currentArea != area ||
+            Stopwatch.GetElapsedTime(frame.CapturedContentTimestamp) > TimeSpan.FromSeconds(1) || safeMode())
+            return false;
+
+        ct.ThrowIfCancellationRequested();
+        bool success;
+        switch (action)
+        {
+            case FriendlyDailyAction.Click:
+                success = input.ClickReferencePoint(frame, point.X, point.Y, safeMode());
+                break;
+            case FriendlyDailyAction.Scroll:
+                success = input.ScrollWheelDownReferencePoint(frame, point.X, point.Y, 3, safeMode());
+                break;
+            case FriendlyDailyAction.Interact:
+            case FriendlyDailyAction.Space:
+                var scan = action == FriendlyDailyAction.Interact ? ScanF : ScanSpace;
+                if (!FishingInput.IsForeground(frame) || safeMode())
+                    return false;
+                ct.ThrowIfCancellationRequested();
+                if (!FishingInput.SendKey(scan, up: false))
+                    throw new InvalidOperationException("无法发送友邻按键。");
+                try { await Task.Delay(35, ct); }
+                finally
+                {
+                    if (!FishingInput.SendKey(scan, up: true))
+                        FishingInput.SendKey(scan, up: true);
+                }
+                return true;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(action));
+        }
+        if (!success && FishingInput.IsForeground(frame) && !safeMode())
+            throw new InvalidOperationException("无法发送友邻鼠标操作。");
+        return success;
+    }
+
+    public void Dispose()
+    {
+        foreach (var resource in resources)
+            resource.Dispose();
+        resources.Clear();
+    }
+}

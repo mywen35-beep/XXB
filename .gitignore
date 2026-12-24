@@ -25,6 +25,10 @@ publish/
 !/scripts/New-PortablePackage.ps1
 /scripts/New-NvidiaAddonInstaller.ps1
 /assets/local/*
+!/assets/local/friendly-daily/
+/assets/local/friendly-daily/*
+!/assets/local/friendly-daily/心瓶.png
+!/assets/local/friendly-daily/满心瓶.png
 !/assets/local/house-family/
 !/assets/local/baixian/
 /assets/local/baixian/*

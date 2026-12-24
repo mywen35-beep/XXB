@@ -46,7 +46,11 @@
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0">
+                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ScrollViewer.Resources>
+                            <Style TargetType="ScrollBar" BasedOn="{StaticResource PageScrollBar}" />
+                        </ScrollViewer.Resources>
+                    <StackPanel>
                         <Button CommandParameter="Run" Content="运行" Tag="&#xE8FD;">
                             <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
                                 <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Run">
@@ -73,6 +77,14 @@
                         <Button CommandParameter="Wood" Content="砍树" Tag="&#xE8B8;">
                             <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
                                 <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="Wood">
+                                    <Setter Property="Selector.IsSelected" Value="True" />
+                                </DataTrigger></Style.Triggers>
+                            </Style></Button.Style>
+                        </Button>
+                        <Button CommandParameter="FriendlyDaily" Content="友邻日常" Tag="&#xEB51;"
+                                AutomationProperties.AutomationId="FriendlyDailyNavigation">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ShellNav}">
+                                <Style.Triggers><DataTrigger Binding="{Binding Page}" Value="FriendlyDaily">
                                     <Setter Property="Selector.IsSelected" Value="True" />
                                 </DataTrigger></Style.Triggers>
                             </Style></Button.Style>
@@ -108,6 +120,7 @@
                             </Style></Button.Style>
                         </Button>
                     </StackPanel>
+                    </ScrollViewer>
                     <StackPanel Grid.Row="1">
                         <Button CommandParameter="Settings" Content="设置" Tag="&#xE713;"
                                 ContentTemplate="{StaticResource SettingsNavLabel}">
@@ -150,6 +163,7 @@
                                     <DataTrigger Binding="{Binding Page}" Value="Fishing"><Setter Property="ContentTemplate" Value="{StaticResource FishingPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="Recognition"><Setter Property="ContentTemplate" Value="{StaticResource RecognitionPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="Wood"><Setter Property="ContentTemplate" Value="{StaticResource WoodPage}" /></DataTrigger>
+                                    <DataTrigger Binding="{Binding Page}" Value="FriendlyDaily"><Setter Property="ContentTemplate" Value="{StaticResource FriendlyDailyPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="Debug"><Setter Property="ContentTemplate" Value="{StaticResource DebugPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="DesktopTwin"><Setter Property="ContentTemplate" Value="{StaticResource DesktopTwinPage}" /></DataTrigger>
                                     <DataTrigger Binding="{Binding Page}" Value="GameOverlay"><Setter Property="ContentTemplate" Value="{StaticResource GameOverlayPage}" /></DataTrigger>

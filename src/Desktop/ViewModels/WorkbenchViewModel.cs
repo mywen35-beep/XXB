@@ -79,8 +79,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         Wood = new ModuleRow(this, session, ModuleId.Wood, "砍树", "\uE8B8");
         Cooking = new ModuleRow(this, session, ModuleId.Cooking, "批量烹饪", "\uE7B8");
         Dance = new ModuleRow(this, session, ModuleId.Dance, "跳舞", "\uE8D6");
-        Modules = [Fishing, Recognition, Wood, Cooking, Dance];
-        VisibleModules = [Fishing, Recognition, Wood, Cooking, Dance];
+        FriendlyDaily = new ModuleRow(this, session, ModuleId.FriendlyDaily, "友邻日常", "\uEB51");
+        Modules = [Fishing, Recognition, Wood, Cooking, Dance, FriendlyDaily];
+        VisibleModules = Modules;
         InitializeWoodControls();
         SelectedModule = Fishing;
         runtimeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -95,7 +96,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         ToggleCalibration = new UiCommand(_ => session.SetCalibration(!session.CalibrationRunning),
             () => session.CalibrationRunning ||
                 session.SupportsCalibration && !session.SafeMode && !session.HouseFamilyAutomationRunning &&
-                !Fishing.IsRunning && !Wood.IsRunning && !Dance.IsRunning);
+                !Fishing.IsRunning && !Wood.IsRunning && !Dance.IsRunning && !FriendlyDaily.IsRunning);
         ApplyCalibration = new UiCommand(_ => session.ApplyCalibration(),
             () => session.CanApplyCalibration && !Fishing.IsRunning);
         BenchmarkFishModel = new UiCommand(async _ => await RunBenchmarkAsync(YoloModelKind.Fish),
@@ -266,6 +267,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         InitializeVisionFields();
         InitializeFishingLayout();
         InitializeHouseFamilyEntryRows();
+        RefreshFriendlyDailyRows();
         session.Changed += (_, _) => Refresh();
         session.DanceJudgmentCountsChanged += OnDanceJudgmentCountsChanged;
         session.LogAdded += OnLogAdded;
@@ -483,6 +485,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public ModuleRow Recognition { get; }
     public ModuleRow Cooking { get; }
     public ModuleRow Dance { get; }
+    public ModuleRow FriendlyDaily { get; }
     public IReadOnlyList<ModuleRow> Modules { get; }
     /// <summary>运行页左侧显示的模块。</summary>
     public IReadOnlyList<ModuleRow> VisibleModules { get; }
@@ -959,6 +962,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             FishingTab = 0;
 
         RefreshHouseFamilyEntryRows();
+        RefreshFriendlyDailyRows();
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         foreach (var row in Modules)
             row.Refresh();
@@ -1092,6 +1096,10 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool IsWood => id == ModuleId.Wood;
     public bool IsCooking => id == ModuleId.Cooking;
     public bool IsDance => id == ModuleId.Dance;
+    public bool IsFriendlyDaily => id == ModuleId.FriendlyDaily;
+    public bool CanEditFriendlyDaily => IsFriendlyDaily && !IsRunning && !owner.FriendlyDailyPicking;
+    public ObservableCollection<FriendlyDailyRow> FriendlyDailyRows => owner.FriendlyDailyRows;
+    public UiCommand AddFriendlyDailyNeighbor => owner.AddFriendlyDailyNeighbor;
     public bool ShowDanceOverlayDetails => IsDance;
     public int DancePerfectCount => session.DancePerfectCount;
     public int DanceGreatCount => session.DanceGreatCount;
@@ -1220,7 +1228,16 @@ internal sealed class ModuleRow : INotifyPropertyChanged
         $"达到设定次数自动停止；兜底：右上角 Esc 连续 {CookingNoMatchTimeoutSeconds} 秒没搜到跳过图也会直接停止。";
     /// <summary>烹饪次数为 0 只是不能启动，字段仍要可编辑，否则用户改不回来。</summary>
     public bool IsCookingCountMissing => IsCooking && session.CookingOptions.CookingCount == 0;
-    private string? StartBlockReason => !IsRunning && IsFishing &&
+    private string? StartBlockReason => !IsRunning && IsFriendlyDaily && session.SafeMode
+        ? "请先关闭安全模式"
+        : !IsRunning && IsFriendlyDaily && (session.CalibrationRunning || session.PitCalibrationRunning ||
+                    owner.Modules.Any(module => module.Id is not (ModuleId.FriendlyDaily or ModuleId.Recognition) && module.IsRunning))
+            ? "请先停止其他操作模块"
+        : !IsRunning && !IsFriendlyDaily && !IsRecognition && owner.FriendlyDaily.IsRunning
+            ? "请先停止友邻日常"
+        : !IsRunning && IsFriendlyDaily && owner.FriendlyDailyPicking
+            ? "请先完成礼物截图"
+        : !IsRunning && IsFishing &&
             owner.Recognition.IsRunning && RecognitionEnabled
         ? "获取统计正在运行，请先停止它或关闭钓鱼识别统计"
         : !IsRunning && IsRecognition && owner.Fishing.IsRunning && owner.Fishing.RecognitionEnabled

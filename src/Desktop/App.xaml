@@ -11,6 +11,7 @@
                 <ResourceDictionary Source="Views/FishingView.xaml" />
                 <ResourceDictionary Source="Views/RecognitionView.xaml" />
                 <ResourceDictionary Source="Views/WoodView.xaml" />
+                <ResourceDictionary Source="Views/FriendlyDailyView.xaml" />
                 <ResourceDictionary Source="Views/AuxiliaryCalibrationView.xaml" />
                 <ResourceDictionary Source="Views/FlowerHybridizationView.xaml" />
                 <ResourceDictionary Source="Views/ChildControlView.xaml" />

@@ -27,7 +27,8 @@ internal sealed partial class WorkingSession
         }
         if (disposed || CalibrationRunning || SafeMode || HouseFamilyAutomationRunning ||
             running.ContainsKey(ModuleId.Fishing) || running.ContainsKey(ModuleId.Wood) ||
-            running.ContainsKey(ModuleId.Cooking) || running.ContainsKey(ModuleId.Dance))
+            running.ContainsKey(ModuleId.Cooking) || running.ContainsKey(ModuleId.Dance) ||
+            running.ContainsKey(ModuleId.FriendlyDaily))
             return;
         var run = new SessionRun();
         calibrationRun = run;

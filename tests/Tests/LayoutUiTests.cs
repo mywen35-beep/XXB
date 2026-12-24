@@ -17,6 +17,104 @@ using XXB.Windows.Storage;
 
 internal static partial class Program
 {
+    private static void TestFriendlyDailyPage(MainWindow window, WorkbenchViewModel viewModel)
+    {
+        window.Width = window.MinWidth;
+        window.Height = window.MinHeight;
+        window.UpdateLayout();
+        var pageScroll = (ScrollViewer)window.FindName("PageScroll");
+        var navigation = FindVisual<Button>(window,
+            button => AutomationProperties.GetAutomationId(button) == "FriendlyDailyNavigation")
+            ?? throw new InvalidOperationException("The Friendly Daily sidebar entry was not rendered.");
+        var sidebar = FindVisual<ScrollViewer>(window,
+            scroll => FindVisual<Button>(scroll, button => ReferenceEquals(button, navigation)) is not null);
+        var settings = FindVisual<Button>(window, button => Equals(button.CommandParameter, "Settings"));
+        Check(sidebar is { VerticalScrollBarVisibility: ScrollBarVisibility.Auto } &&
+            settings is { IsVisible: true } &&
+            settings.TranslatePoint(new Point(0, settings.ActualHeight), window).Y <= window.ActualHeight &&
+            FindVisual<Button>(sidebar, button => ReferenceEquals(button, settings)) is null,
+            "the sidebar scrolls independently of the pinned Settings button");
+
+        navigation.Command.Execute(navigation.CommandParameter);
+        window.UpdateLayout();
+        Check(viewModel.Page == "FriendlyDaily" && Selector.GetIsSelected(navigation),
+            "the sidebar entry opens and selects the Friendly Daily page");
+        var list = FindVisual<ItemsControl>(window,
+            control => AutomationProperties.GetAutomationId(control) == "FriendlyDailyNeighbors")
+            ?? throw new InvalidOperationException("The Friendly Daily list was not rendered.");
+        var add = FindVisual<Button>(window,
+            button => AutomationProperties.GetAutomationId(button) == "AddFriendlyDailyNeighbor")
+            ?? throw new InvalidOperationException("The Add Neighbor button was not rendered.");
+        add.Command.Execute(null);
+        add.Command.Execute(null);
+        window.UpdateLayout();
+        Check(list.Items.Count == 2, "two added neighbors appear in the configuration page");
+        var row = (FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(0);
+        var picker = FindVisual<ComboBox>(row)
+            ?? throw new InvalidOperationException("The neighbor picker was not rendered.");
+        var steps = Descendants(row).OfType<CheckBox>().ToArray();
+        var capture = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "截取礼物截图")
+            ?? throw new InvalidOperationException("The gift capture button was not rendered.");
+        var remove = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "移除此友邻")
+            ?? throw new InvalidOperationException("The Remove Neighbor button was not rendered.");
+        Check(steps.Select(step => step.Content).SequenceEqual(new[] { "寻路", "闲聊", "礼物", "特殊" }) &&
+            picker.TranslatePoint(new Point(), pageScroll).X < steps[0].TranslatePoint(new Point(), pageScroll).X &&
+            steps[^1].TranslatePoint(new Point(), pageScroll).X < capture.TranslatePoint(new Point(), pageScroll).X &&
+            remove.TranslatePoint(new Point(remove.ActualWidth, 0), pageScroll).X <= pageScroll.ViewportWidth + 1,
+            "the person, steps and gift controls fit in three columns at minimum width");
+
+        steps[1].SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        steps[2].SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        Check(viewModel.Session.FriendlyDailyNeighbors is [{ Chat: true, Gift: true }, { Chat: false, Gift: false }],
+            "step checkboxes update only the selected neighbor");
+
+        var original = viewModel.Session.FriendlyDailyNeighbors[0].Name;
+        var other = viewModel.Session.FriendlyDailyNeighbors[1].Name;
+        var next = picker.Items.OfType<string>().First(name => name != original);
+        var selectByMouse = typeof(ComboBox).GetMethod("NotifyComboBoxItemMouseUp", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("The WPF dropdown mouse selection handler was not found.");
+        void ChangeNeighbor(string previous, string name)
+        {
+            Check(PumpUntil(() => picker.IsLoaded, 1000), "the neighbor picker is loaded before opening");
+            picker.SetCurrentValue(ComboBox.IsDropDownOpenProperty, true);
+            Check(PumpUntil(() => picker.ItemContainerGenerator.ContainerFromItem(name) is ComboBoxItem, 1000),
+                $"the dropdown renders a selectable neighbor (open={picker.IsDropDownOpen}, items={picker.Items.Count})");
+            var item = (ComboBoxItem)picker.ItemContainerGenerator.ContainerFromItem(name);
+            // Exercise the same selection transaction as a popup mouse click without moving the system cursor.
+            selectByMouse.Invoke(picker, [item]);
+            Check(viewModel.Session.FriendlyDailyNeighbors[0].Name == previous,
+                "mouse selection completes before the view model commits the change");
+            Check(PumpUntil(() => viewModel.Session.FriendlyDailyNeighbors[0].Name == name, 1000),
+                "the changed neighbor is saved after selection");
+            window.UpdateLayout();
+            Check(ReferenceEquals(list.ItemContainerGenerator.ContainerFromIndex(0), row) &&
+                Equals(picker.SelectedItem, name) &&
+                viewModel.Session.FriendlyDailyNeighbors is [{ Chat: true, Gift: true }, { Chat: false, Gift: false }] &&
+                viewModel.Session.FriendlyDailyNeighbors[1].Name == other &&
+                !picker.Items.Contains(other),
+                "changing neighbor keeps the row, selection, step flags and unique choices");
+            var secondRow = (FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(1);
+            var secondPicker = FindVisual<ComboBox>(secondRow);
+            Check(secondPicker is not null && Equals(secondPicker.SelectedItem, other) &&
+                secondPicker.Items.Contains(previous) && !secondPicker.Items.Contains(name),
+                "the other dropdown releases the old name and excludes the new name");
+        }
+        ChangeNeighbor(original, next);
+        ChangeNeighbor(next, original);
+
+        remove.Command.Execute(null);
+        Check(viewModel.Session.FriendlyDailyNeighbors is [{ Chat: false, Gift: false }],
+            "removing a row preserves the other neighbor");
+
+        viewModel.Navigate.Execute("Run");
+        viewModel.SelectedModule = viewModel.FriendlyDaily;
+        window.UpdateLayout();
+        Check(FindVisual<ItemsControl>(window,
+                control => AutomationProperties.GetAutomationId(control) == "FriendlyDailyNeighbors") is null &&
+            FindVisual<Button>(window, button => ReferenceEquals(button.Command, viewModel.FriendlyDaily.Toggle)) is not null,
+            "the Run page keeps the module toggle without duplicating its configuration list");
+    }
+
     private static void TestFishingRunSwitches()
     {
         var root = Path.Combine(AppContext.BaseDirectory, $"fishing-run-switches-{Guid.NewGuid():N}");

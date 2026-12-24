@@ -1,0 +1,212 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using XXB.Desktop.Session;
+using XXB.Desktop.Views;
+
+namespace XXB.Desktop.ViewModels;
+
+internal sealed partial class WorkbenchViewModel
+{
+    private UiCommand? addFriendlyDailyNeighbor;
+    private IReadOnlyList<FriendlyDailyNeighbor> shownFriendlyDailyNeighbors = [];
+    private (FriendlyDailyRow Row, string Name)? friendlyDailyRename;
+    internal bool FriendlyDailyPicking { get; private set; }
+    internal ObservableCollection<FriendlyDailyRow> FriendlyDailyRows { get; } = [];
+    internal UiCommand AddFriendlyDailyNeighbor => addFriendlyDailyNeighbor ??= new UiCommand(_ =>
+    {
+        if (HouseFamilyAutomationCatalog.FamilyNames.FirstOrDefault(name =>
+                session.FriendlyDailyNeighbors.All(row => row.Name != name)) is { } name)
+            EditFriendlyDaily(() => session.SetFriendlyDailyNeighbors([.. session.FriendlyDailyNeighbors, new(name)]));
+    }, () => !FriendlyDaily.IsRunning && !FriendlyDailyPicking &&
+             session.FriendlyDailyNeighbors.Count < HouseFamilyAutomationCatalog.FamilyNames.Count);
+
+    private void RefreshFriendlyDailyRows()
+    {
+        var entries = session.FriendlyDailyNeighbors;
+        if (shownFriendlyDailyNeighbors.SequenceEqual(entries))
+            return;
+        shownFriendlyDailyNeighbors = entries.ToArray();
+        var used = entries.Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+        string RowName(FriendlyDailyRow row) =>
+            friendlyDailyRename is { } rename && ReferenceEquals(rename.Row, row) ? rename.Name : row.Name;
+        for (var index = FriendlyDailyRows.Count - 1; index >= 0; index--)
+            if (!used.Contains(RowName(FriendlyDailyRows[index])))
+                FriendlyDailyRows.RemoveAt(index);
+        for (var index = 0; index < entries.Count; index++)
+        {
+            var entry = entries[index];
+            var row = FriendlyDailyRows.FirstOrDefault(item => RowName(item) == entry.Name);
+            if (row is null)
+            {
+                row = new FriendlyDailyRow(this, entry);
+                FriendlyDailyRows.Insert(index, row);
+            }
+            else
+            {
+                var oldIndex = FriendlyDailyRows.IndexOf(row);
+                if (oldIndex != index)
+                    FriendlyDailyRows.Move(oldIndex, index);
+            }
+            row.Refresh(entry, HouseFamilyAutomationCatalog.FamilyNames
+                .Where(name => name == entry.Name || !used.Contains(name)).ToArray());
+        }
+        AddFriendlyDailyNeighbor.Requery();
+    }
+
+    internal void UpdateFriendlyDaily(FriendlyDailyRow row, FriendlyDailyNeighbor previous, FriendlyDailyNeighbor? replacement)
+    {
+        if (!FriendlyDaily.CanEditFriendlyDaily || !FriendlyDailyRows.Contains(row))
+            return;
+        var entries = session.FriendlyDailyNeighbors.ToList();
+        var index = entries.IndexOf(previous);
+        if (index < 0)
+            return;
+        if (replacement is null)
+            entries.RemoveAt(index);
+        else
+            entries[index] = replacement;
+        EditFriendlyDaily(() =>
+        {
+            if (replacement is { } updated && updated.Name != previous.Name)
+                friendlyDailyRename = (row, updated.Name);
+            try { session.SetFriendlyDailyNeighbors(entries); }
+            finally { friendlyDailyRename = null; }
+        });
+    }
+
+    internal string? GiftPath(Guid? template) => session.FriendlyDailyGiftPath(template);
+
+    internal async Task PickFriendlyDailyGiftAsync(string name)
+    {
+        if (!FriendlyDaily.CanEditFriendlyDaily)
+            return;
+        FriendlyDailyPicking = true;
+        FriendlyDaily.Refresh();
+        AddFriendlyDailyNeighbor.Requery();
+        try
+        {
+            var target = session.Target;
+            var frame = await session.CaptureFriendlyDailyGiftAsync();
+            var dialog = new FriendlyDailyGiftPicker(name, frame);
+            if (Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) is { } owner)
+                dialog.Owner = owner;
+            if (dialog.ShowDialog() == true && dialog.Png is { } png)
+            {
+                if (session.Target != target)
+                    throw new InvalidOperationException("目标窗口已变更，截图未保存。");
+                session.SaveFriendlyDailyGift(name, png);
+            }
+        }
+        catch (Exception error) when (IsFriendlyDailyEditError(error)) { ShowFriendlyDailyError(error); }
+        finally
+        {
+            FriendlyDailyPicking = false;
+            FriendlyDaily.Refresh();
+            AddFriendlyDailyNeighbor.Requery();
+        }
+    }
+
+    private static void EditFriendlyDaily(Action action)
+    {
+        try { action(); }
+        catch (Exception error) when (IsFriendlyDailyEditError(error)) { ShowFriendlyDailyError(error); }
+    }
+
+    private static bool IsFriendlyDailyEditError(Exception error) =>
+        error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException;
+
+    private static void ShowFriendlyDailyError(Exception error) =>
+        MessageBox.Show(error.Message, "友邻日常", MessageBoxButton.OK, MessageBoxImage.Warning);
+}
+
+internal sealed class FriendlyDailyRow : INotifyPropertyChanged
+{
+    private readonly WorkbenchViewModel owner;
+    private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    private FriendlyDailyNeighbor entry;
+    private Guid? displayedTemplate;
+    private DispatcherOperation? renameOperation;
+
+    public FriendlyDailyRow(WorkbenchViewModel owner, FriendlyDailyNeighbor entry)
+    {
+        this.owner = owner;
+        this.entry = entry;
+        Capture = new UiCommand(async _ => await owner.PickFriendlyDailyGiftAsync(Name));
+        Clear = new UiCommand(_ => Replace(this.entry with { GiftTemplateRef = null }));
+        Remove = new UiCommand(_ => owner.UpdateFriendlyDaily(this, this.entry, null));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public string Name
+    {
+        get => entry.Name;
+        set
+        {
+            if (!Choices.Contains(value))
+                return;
+            renameOperation?.Abort();
+            renameOperation = value == Name ? null : dispatcher.InvokeAsync(() =>
+            {
+                // Let WPF finish committing the selection before saving can refresh the list.
+                renameOperation = null;
+                if (value != Name && Choices.Contains(value))
+                    Replace(entry with { Name = value, GiftTemplateRef = null });
+                else
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
+            }, DispatcherPriority.DataBind);
+        }
+    }
+    public string[] Choices { get; private set; } = [];
+    public bool Navigate { get => entry.Navigate; set => Replace(entry with { Navigate = value }); }
+    public bool Chat { get => entry.Chat; set => Replace(entry with { Chat = value }); }
+    public bool Gift { get => entry.Gift; set => Replace(entry with { Gift = value }); }
+    public bool Special { get => entry.Special; set => Replace(entry with { Special = value }); }
+    public bool HasGift => entry.GiftTemplateRef.HasValue;
+    public BitmapSource? Thumbnail { get; private set; }
+    public UiCommand Capture { get; }
+    public UiCommand Clear { get; }
+    public UiCommand Remove { get; }
+
+    private void Replace(FriendlyDailyNeighbor replacement)
+    {
+        if (replacement != entry)
+        {
+            owner.UpdateFriendlyDaily(this, entry, replacement);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+        }
+    }
+
+    internal void Refresh(FriendlyDailyNeighbor value, string[] choices)
+    {
+        entry = value;
+        if (!Choices.SequenceEqual(choices))
+            Choices = choices;
+        if (displayedTemplate != value.GiftTemplateRef)
+        {
+            displayedTemplate = value.GiftTemplateRef;
+            Thumbnail = null;
+            if (owner.GiftPath(displayedTemplate) is { } path)
+            {
+                try
+                {
+                    using var stream = File.OpenRead(path);
+                    var bitmap = new BitmapImage();
+                    bitmap.BeginInit();
+                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.DecodePixelWidth = 96;
+                    bitmap.StreamSource = stream;
+                    bitmap.EndInit();
+                    bitmap.Freeze();
+                    Thumbnail = bitmap;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                                              NotSupportedException or ArgumentException or InvalidOperationException) { }
+            }
+        }
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+    }
+}

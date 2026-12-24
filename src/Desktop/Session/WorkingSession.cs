@@ -85,6 +85,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             var document = store.Read<JsonElement>(SettingsFile);
             settings = document.ValueKind == JsonValueKind.Object ? document.Deserialize<Settings>() ?? Settings.Default : Settings.Default;
+            if (settings.FriendlyDaily is { } daily)
+                settings = settings with { FriendlyDaily = FriendlyDailyOptions.Normalize(daily.Neighbors) };
             RestoreWoodSettings(document);
             var migrateSettings = false;
             if (document.ValueKind == JsonValueKind.Object &&
@@ -490,6 +492,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             SetModuleRunning(ModuleId.Wood, false);
             SetModuleRunning(ModuleId.Cooking, false);
             SetModuleRunning(ModuleId.Dance, false);
+            SetModuleRunning(ModuleId.FriendlyDaily, false);
             ReleaseFishingInput();
         }
         SaveSettings();
@@ -742,6 +745,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         ModuleId.Wood => settings.WoodHotkey,
         ModuleId.Cooking => settings.CookingHotkey,
         ModuleId.Dance => settings.DanceHotkey,
+        ModuleId.FriendlyDaily => settings.FriendlyDailyHotkey,
         _ => throw new ArgumentOutOfRangeException(nameof(module))
     };
 
@@ -757,6 +761,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             ModuleId.Wood => settings with { WoodHotkey = hotkey },
             ModuleId.Cooking => settings with { CookingHotkey = hotkey },
             ModuleId.Dance => settings with { DanceHotkey = hotkey },
+            ModuleId.FriendlyDaily => settings with { FriendlyDailyHotkey = hotkey },
             _ => throw new ArgumentOutOfRangeException(nameof(module))
         };
         store.Write(SettingsFile, candidate);
@@ -800,6 +805,16 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
         if (disposed || running.ContainsKey(module))
             return;
+        if (module != ModuleId.Recognition && running.ContainsKey(ModuleId.FriendlyDaily))
+        {
+            SetPhase(module, "请先停止友邻日常");
+            return;
+        }
+        if (module == ModuleId.FriendlyDaily && FriendlyDailyStartError() is { } dailyError)
+        {
+            SetPhase(module, dailyError);
+            return;
+        }
         if (HouseFamilyAutomationRunning)
         {
             SetPhase(module, "请先停止家庭自动化");
@@ -906,7 +921,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     {
         var source = run.Source;
         var woodSummary = module == ModuleId.Wood ? new WoodRunSummaryState(WoodOptions) : null;
-        var cookingSummary = (string?)null;
+        var moduleSummary = (string?)null;
         try
         {
             if (module == ModuleId.Recognition)
@@ -914,12 +929,14 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             else if (module == ModuleId.Wood)
                 await RunWoodAsync(source.Token, woodSummary!);
             else if (module == ModuleId.Cooking)
-                cookingSummary = await RunCookingAsync(source.Token);
+                moduleSummary = await RunCookingAsync(source.Token);
             else if (module == ModuleId.Dance)
                 await RunDanceAsync(source.Token);
+            else if (module == ModuleId.FriendlyDaily)
+                moduleSummary = await RunFriendlyDailyAsync(source.Token);
             else
                 await RunFishingAsync(source.Token, fishingLog);
-            var summary = cookingSummary ??
+            var summary = moduleSummary ??
                 (module == ModuleId.Wood ? $"已砍完 {WoodOptions.Rows} 行" : "已停止");
             phases[module] = summary;
             Log(LogLevel.Normal, ModuleName(module), fishingLog?.Summary("正常结束") ?? summary);
@@ -934,8 +951,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
         catch (Exception error)
         {
-            var administratorHint = module == ModuleId.Dance ? "" : AdministratorTroubleshootingHint;
-            phases[module] = module == ModuleId.Dance
+            var administratorHint = module is ModuleId.Dance or ModuleId.FriendlyDaily ? "" : AdministratorTroubleshootingHint;
+            phases[module] = module is ModuleId.Dance or ModuleId.FriendlyDaily
                 ? $"运行失败：{error.Message}"
                 : $"运行失败{administratorHint}";
             var detail = fishingLog?.Summary($"运行失败：{error.Message}") ?? error.Message;
@@ -1247,7 +1264,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private void UpdateCapture()
     {
-        if (!disposed && ShouldCapture(PreviewVisible,
+        if (!disposed && ShouldCapture(PreviewVisible || friendlyDailyCapturePending,
                 running.Count + (HouseFamilyAutomationRunning ? 1 : 0),
                 CalibrationRunning || PitCalibrationRunning))
         {
@@ -1475,6 +1492,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         ModuleId.Wood => "砍树",
         ModuleId.Cooking => "批量烹饪",
         ModuleId.Dance => "跳舞",
+        ModuleId.FriendlyDaily => "友邻日常",
         _ => "获取统计"
     };
 
@@ -1568,7 +1586,9 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         ModuleHotkey? HouseFamilyHotkey = null,
         ModuleHotkey? DanceHotkey = null,
         int DancePlaybackOffsetMilliseconds = DefaultDancePlaybackOffsetMilliseconds,
-        bool DanceAutoKeyEnabled = false)
+        bool DanceAutoKeyEnabled = false,
+        FriendlyDailyOptions? FriendlyDaily = null,
+        ModuleHotkey? FriendlyDailyHotkey = null)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

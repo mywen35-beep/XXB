@@ -16,7 +16,8 @@ internal sealed class PreviewSession : IWorkbenchSession
         [ModuleId.Recognition] = false,
         [ModuleId.Wood] = false,
         [ModuleId.Cooking] = false,
-        [ModuleId.Dance] = false
+        [ModuleId.Dance] = false,
+        [ModuleId.FriendlyDaily] = false
     };
 
     private readonly Dictionary<InferenceTask, InferenceOptions> inference = new()
@@ -51,6 +52,12 @@ internal sealed class PreviewSession : IWorkbenchSession
     }
 
     public event EventHandler? Changed;
+    public IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors { get; private set; } = [];
+    public void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors)
+    {
+        FriendlyDailyNeighbors = FriendlyDailyOptions.Normalize(neighbors).Neighbors;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
     public event Action<LogEntry>? LogAdded;
     public IReadOnlyList<WindowTarget> Targets { get; } =
         [new("game", "默认游戏窗口"), new("example", "自选窗口（示例）")];
@@ -173,6 +180,7 @@ internal sealed class PreviewSession : IWorkbenchSession
             ModuleId.Wood => WoodPaused ? "已暂停" : "第 1 行 · 第 1 棵",
             ModuleId.Cooking => "搜索跳过提示",
             ModuleId.Dance => "准备预演",
+            ModuleId.FriendlyDaily => "预览友邻日常",
             _ => "正在识别"
         };
         return new ModuleState(module, active, phase);
@@ -234,6 +242,12 @@ internal sealed class PreviewSession : IWorkbenchSession
     {
         if (value && houseFamilyAutomationRunning)
             return;
+        if (value && module is not (ModuleId.Recognition or ModuleId.FriendlyDaily) &&
+            running[ModuleId.FriendlyDaily])
+            return;
+        if (value && module == ModuleId.FriendlyDaily && (SafeMode ||
+            running.Any(item => item.Key != ModuleId.Recognition && item.Value)))
+            return;
         if (value && module == ModuleId.Dance &&
             (SafeMode || running[ModuleId.Fishing] || running[ModuleId.Wood] ||
              running[ModuleId.Cooking]))
@@ -276,6 +290,7 @@ internal sealed class PreviewSession : IWorkbenchSession
             ModuleId.Wood => "砍树",
             ModuleId.Cooking => "批量烹饪",
             ModuleId.Dance => "跳舞",
+            ModuleId.FriendlyDaily => "友邻日常",
             _ => "获取统计"
         };
         Notify(name, value ? GetModule(module).Phase : "已停止");
@@ -309,6 +324,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         {
             StopHouseFamilyAutomation();
             SetModuleRunning(ModuleId.Dance, false);
+            SetModuleRunning(ModuleId.FriendlyDaily, false);
         }
         Notify("调试", enabled ? "已开启安全模式" : "已关闭安全模式");
     }
@@ -556,6 +572,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         running[ModuleId.Wood] = false;
         running[ModuleId.Cooking] = false;
         running[ModuleId.Dance] = false;
+        running[ModuleId.FriendlyDaily] = false;
         WoodPaused = false;
         houseFamilyAutomationRunning = false;
         houseFamilyAutomationStatus = "预览模拟已停止";

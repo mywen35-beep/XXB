@@ -140,6 +140,15 @@
                     <StackPanel>
                         <controls:ModuleHotkeyEditor Margin="0,0,0,10" />
                         <StackPanel Margin="0,0,0,10">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsFriendlyDaily}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
                             <TextBlock Text="通用功能" Style="{StaticResource Supporting}" Margin="0,0,0,4" />
                             <Grid AutomationProperties.AutomationId="CommonFishingSwitches">
                                 <Grid.ColumnDefinitions>
@@ -300,6 +309,7 @@
                                 <TextBlock Text="{Binding Status}" Style="{StaticResource StatusText}" />
                             </Border>
                             <TextBlock Text="{Binding Phase}" Style="{StaticResource Supporting}" VerticalAlignment="Center"
+                                       TextWrapping="Wrap"
                                        Visibility="{Binding ShowPhase, Converter={StaticResource VisibleWhen}}" />
                         </WrapPanel>
                     </StackPanel>

@@ -9,7 +9,7 @@ using XXB.Windows.Inference;
 
 namespace XXB.Desktop.Session;
 
-internal enum ModuleId { Fishing, Recognition, Wood, Cooking, Dance }
+internal enum ModuleId { Fishing, Recognition, Wood, Cooking, Dance, FriendlyDaily }
 internal enum InferenceTask { Detection, LineSegmentation, Keng }
 internal enum Backend { CPU = 0, DirectML = 1, CUDA = 2, TensorRT = 3 }
 internal enum ScreenshotMethod { PrintWindow, WindowsGraphicsCapture }
@@ -106,6 +106,12 @@ internal interface IWorkbenchSession
     bool HouseFamilyOverlayEnabled => false;
     ModuleHotkey? HouseFamilyHotkey => SelectedHouseFamilyEntry?.Hotkey;
     bool HouseFamilyAutomationRunning => false;
+    IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors => [];
+    void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors) { }
+    string? FriendlyDailyGiftPath(Guid? templateRef) => null;
+    Task<CapturedFrame> CaptureFriendlyDailyGiftAsync() =>
+        Task.FromException<CapturedFrame>(new InvalidOperationException("当前会话无法截取礼物。"));
+    void SaveFriendlyDailyGift(string name, byte[] png) { }
     bool CanSelectHouseFamily => !HouseFamilyAutomationRunning;
     bool CanDeleteHouseFamilyEntry => false;
     bool CanStartHouseFamilyAutomation => false;

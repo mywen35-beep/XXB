@@ -66,8 +66,10 @@ public sealed class HsvOcr : IDisposable
     /// HSV hue bounds may wrap around OpenCV's 0-179 hue scale.
     /// </summary>
     public IReadOnlyList<HsvOcrResult> Recognize(
-        CapturedFrame frame, WindowRegion area, HsvOcrOptions options)
+        CapturedFrame frame, WindowRegion area, HsvOcrOptions options,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(options);
@@ -99,6 +101,7 @@ public sealed class HsvOcr : IDisposable
         var results = new List<HsvOcrResult>(componentCount - 1);
         for (var component = 1; component < componentCount; component++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var x = stats.At<int>(component, 0);
             var y = stats.At<int>(component, 1);
             var width = stats.At<int>(component, 2);

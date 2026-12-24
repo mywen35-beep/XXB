@@ -39,6 +39,7 @@ internal enum NUnitTestCase
     Logs,
     LayoutUi,
     FishingRunSwitches,
+    FriendlyDailyPage,
     FishingTutorialImage,
     SharedControls,
     SwitchInteraction,
@@ -162,6 +163,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.FishingRunSwitches:
                 TestFishingRunSwitches();
+                break;
+            case NUnitTestCase.FriendlyDailyPage:
+                RunPreviewWorkbenchTest(TestFriendlyDailyPage);
                 break;
             case NUnitTestCase.FishingTutorialImage:
                 TestFishingTutorialImage();
@@ -380,6 +384,11 @@ public sealed class NUnitTestCases
     [Category("UI")]
     public void FishingRunSwitches_use_two_columns_and_persist_footprint_settings() =>
         Run(NUnitTestCase.FishingRunSwitches);
+
+    [Test]
+    [Category("UI")]
+    public void FriendlyDailyPage_hosts_per_neighbor_controls_outside_the_Run_page() =>
+        Run(NUnitTestCase.FriendlyDailyPage);
 
     [Test]
     [Category("UI")]
