@@ -58,6 +58,12 @@ public sealed class SlidingTabControl : TabControl
 
     protected override void OnSelectionChanged(SelectionChangedEventArgs e)
     {
+        if (!ReferenceEquals(e.OriginalSource, this))
+        {
+            base.OnSelectionChanged(e);
+            return;
+        }
+
         var previousIndex = presentedIndex;
         var nextIndex = SelectedIndex;
         presentedIndex = nextIndex;
@@ -69,7 +75,7 @@ public sealed class SlidingTabControl : TabControl
         var direction = nextIndex > previousIndex ? 1 : -1;
         var returning = snapshot is not null && outgoingIndex == nextIndex;
         var startX = returning ? outgoing!.RenderTransform.Value.OffsetX : direction * 34;
-        var startOpacity = returning ? outgoing!.Opacity : .22;
+        var startOpacity = returning ? outgoing!.Opacity : .45;
         var previousX = incoming?.RenderTransform.Value.OffsetX ?? 0;
         var previousOpacity = incoming?.Opacity ?? 1;
 
@@ -82,14 +88,17 @@ public sealed class SlidingTabControl : TabControl
             return;
 
         outgoingIndex = previousIndex;
-        outgoing!.Source = snapshot;
-        viewport!.MinHeight = snapshot.Height;
+        outgoing!.Width = snapshot.Width;
+        outgoing.Height = snapshot.Height;
+        outgoing.Source = snapshot;
         var sequence = transition;
         AnimatePage(outgoing, previousX, -24 * direction, previousOpacity, 0, 180, () =>
         {
             if (sequence == transition)
             {
                 outgoing.Source = null;
+                outgoing.ClearValue(WidthProperty);
+                outgoing.ClearValue(HeightProperty);
                 outgoingIndex = -1;
             }
         });
@@ -98,6 +107,18 @@ public sealed class SlidingTabControl : TabControl
             if (sequence == transition)
                 ResetContent();
         });
+        if (viewport is not null && contentHost is not null)
+        {
+            contentHost.Measure(new Size(viewport.ActualWidth > 0 ? viewport.ActualWidth : double.PositiveInfinity,
+                double.PositiveInfinity));
+            var targetHeight = contentHost.DesiredSize.Height;
+            if (targetHeight > 0 && Math.Abs(snapshot.Height - targetHeight) > 1)
+            {
+                viewport.MinHeight = targetHeight;
+                viewport.BeginAnimation(MinHeightProperty,
+                    Motion(snapshot.Height, targetHeight, EnterMilliseconds));
+            }
+        }
     }
 
     private bool SkipsContentTransition(int index) =>
@@ -131,17 +152,23 @@ public sealed class SlidingTabControl : TabControl
         if (outgoing is not null)
         {
             outgoing.Source = null;
+            outgoing.ClearValue(WidthProperty);
+            outgoing.ClearValue(HeightProperty);
             ResetPage(outgoing);
         }
         if (incoming is not null)
             ResetPage(incoming);
         if (viewport is not null)
+        {
+            viewport.BeginAnimation(MinHeightProperty, null);
             viewport.MinHeight = 0;
+        }
     }
 
     private static void ResetPage(UIElement page)
     {
         page.BeginAnimation(OpacityProperty, null);
+        page.Opacity = 1;
         page.RenderTransform = Transform.Identity;
     }
 
@@ -195,6 +222,8 @@ public sealed class SlidingTabControl : TabControl
     private static void AnimatePage(UIElement page, double fromX, double toX, double fromOpacity, double toOpacity,
         int milliseconds, Action complete)
     {
+        // Set base values to the animation endpoints so FillBehavior.Stop never flashes back to the old value.
+        page.Opacity = toOpacity;
         var translation = new TranslateTransform(toX, 0);
         page.RenderTransform = translation;
         translation.BeginAnimation(TranslateTransform.XProperty, Motion(fromX, toX, milliseconds));

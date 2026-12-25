@@ -131,6 +131,9 @@
                             <DataTrigger Binding="{Binding Page}" Value="Wood">
                                 <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
                             </DataTrigger>
+                            <DataTrigger Binding="{Binding Page}" Value="DesktopTwin">
+                                <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding Page}" Value="FlowerHybridization">
                                 <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
                             </DataTrigger>

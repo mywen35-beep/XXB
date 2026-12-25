@@ -13,8 +13,11 @@
             </Style>
         </DataTemplate.Resources>
         <Grid MaxWidth="900" AutomationProperties.AutomationId="DesktopTwinContent">
-            <StackPanel>
-                <DockPanel Margin="0,0,0,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <DockPanel Grid.Row="0" Margin="0,0,0,16">
                     <!-- 分身画布入口固定在标题栏右侧：连接后随时可见，不用滚到会话状态行。 -->
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Content="显示分身窗口"
@@ -37,10 +40,11 @@
                         </Button>
                     </StackPanel>
                 </DockPanel>
-                <controls:SlidingTabControl SelectedIndex="{Binding DesktopTwinTab, Mode=TwoWay}"
+                <controls:SlidingTabControl Grid.Row="1" SelectedIndex="{Binding DesktopTwinTab, Mode=TwoWay}"
                                             Style="{StaticResource SlidingTabs}">
                     <TabItem Header="连接与启动">
-                        <StackPanel>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
                             <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,14">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -197,19 +201,25 @@
                                     </Border>
                                 </StackPanel>
                             </Border>
-                        </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
                     </TabItem>
                     <TabItem Header="分身控制" Style="{StaticResource ChildSessionPageTab}">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildControlPage}" />
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildControlPage}" />
+                        </ScrollViewer>
                     </TabItem>
                     <TabItem Header="分身获取统计" Style="{StaticResource ChildSessionPageTab}">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildRecognitionPage}" />
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildRecognitionPage}" />
+                        </ScrollViewer>
                     </TabItem>
                     <TabItem Header="分身日志" Style="{StaticResource ChildSessionPageTab}">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildControlLogsPage}" />
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChildControlLogsPage}" />
+                        </ScrollViewer>
                     </TabItem>
                 </controls:SlidingTabControl>
-            </StackPanel>
         </Grid>
     </DataTemplate>
 </ResourceDictionary>
