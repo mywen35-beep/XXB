@@ -3,14 +3,25 @@ using XXB.Core.Abstractions;
 
 namespace XXB.Desktop.Session;
 
-internal sealed record FriendlyDailyNeighbor(string Name, bool Navigate = false, bool Chat = false,
-    bool Gift = false, bool Special = false, Guid? GiftTemplateRef = null)
+internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
+    bool Gift = false, bool Special = false, Guid? GiftTemplateRef = null, FriendlyDailyGiftPage? GiftPage = null)
 {
     public bool HasImplementedStep => Chat || Gift;
+    internal string? SpecialLabel => Name switch
+    {
+        "热贝尔" => "好运猜石",
+        "哈佩诺" => "交通问答",
+        "绵朵莉" => "玩偶兑换",
+        "萨飞里" => "探险",
+        "多杰郎" => "买帽子",
+        "蛮蛮" => "对决",
+        _ => null
+    };
 }
 
+internal enum FriendlyDailyGiftPage { Consumables = 1, PlantingMaterials = 2, Creatures = 3 }
 internal enum FriendlyDailyImage { Heart, Dialogue, Gift }
-internal enum FriendlyDailyAction { Interact, Space, Click, Scroll }
+internal enum FriendlyDailyAction { Interact, Space, Click, Scroll, Escape, Map, DragLeft, DragRight, ClickAtCursor }
 internal readonly record struct FriendlyDailyPoint(double X, double Y);
 internal readonly record struct FriendlyDailyText(string Text, int Y, FriendlyDailyPoint Center);
 
@@ -34,15 +45,17 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan InputWait { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan Settle { get; init; } = TimeSpan.FromMilliseconds(180);
     public TimeSpan PromptRepeat { get; init; } = TimeSpan.FromMilliseconds(450);
-    public TimeSpan ChatSpaceInterval { get; init; } = TimeSpan.FromMilliseconds(300);
+    public TimeSpan AdvanceSpaceInterval { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan SpaceInterval { get; init; } = TimeSpan.FromMilliseconds(300);
+    public TimeSpan GiftPageClickInterval { get; init; } = TimeSpan.FromMilliseconds(200);
+    public TimeSpan GiftPageSettle { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan GiftConfirmation { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan GiftFallbackConfirmation { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan FramePoll { get; init; } = TimeSpan.FromMilliseconds(25);
 }
 
 internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string> phase, Action<string> log,
-    FriendlyDailyTiming? timing = null) : IDisposable
+    FriendlyDailyTiming? timing = null, Action<string>? neighborCompleted = null) : IDisposable
 {
     private readonly FriendlyDailyTiming timing = timing ?? new();
     private readonly SemaphoreSlim inputGate = new(1);
@@ -55,68 +68,138 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         public long ContentTime { get; set; }
     }
 
-    public async Task<string> RunAsync(IReadOnlyList<FriendlyDailyNeighbor> neighbors, CancellationToken ct)
+    public async Task<string> RunAsync(IReadOnlyList<FriendlyDailyNeighbor> neighbors, CancellationToken ct,
+        bool navigate = false, IReadOnlyDictionary<string, FriendlyDailyChecks>? review = null)
     {
-        var completed = 0;
-        var skipped = 0;
-        foreach (var neighbor in neighbors)
+        ct.ThrowIfCancellationRequested();
+        foreach (var neighbor in neighbors.Where(row => row.Special))
+            if (neighbor.SpecialLabel is { } label)
+                log($"{neighbor.Name}：已跳过尚未实现的「{label}」");
+
+        var enabled = neighbors.Where(row => row.HasImplementedStep).ToArray();
+        var remaining = new List<FriendlyDailyNeighbor>();
+        foreach (var neighbor in enabled)
         {
-            ct.ThrowIfCancellationRequested();
-            var name = neighbor.Name;
-            if (neighbor.Navigate || neighbor.Special)
-                log($"{name}：已跳过尚未实现的{(neighbor.Navigate ? "「寻路」" : "")}{(neighbor.Special ? "「特殊」" : "")}");
-            if (!neighbor.HasImplementedStep)
+            var checkedSteps = review?.GetValueOrDefault(neighbor.Name) ?? default;
+            var pendingSteps = neighbor with
             {
-                skipped++;
-                continue;
-            }
-            if (neighbor.Chat)
-            {
-                await PreludeAsync(name, "闲聊", Timeout.InfiniteTimeSpan, ct);
-                await ChooseMenuAsync(name, gift: false, ct);
-                await DialogueAsync(name, "闲聊", ct, advanceWithSpace: true);
-                log($"{name}：闲聊完成");
-            }
-            if (neighbor.Gift)
-            {
-                await PreludeAsync(name, "送礼", timing.GiftPreludeTimeout, ct);
-                if (await ChooseMenuAsync(name, gift: true, ct))
-                {
-                    phase($"{name}：打开礼物列表");
-                    for (var index = 0; index < 5; index++)
-                    {
-                        if (index > 0)
-                            await Task.Delay(timing.SpaceInterval, ct);
-                        await PerformNextAsync(name, FriendlyDailyAction.Space, default, ct);
-                    }
-                    await SelectGiftAsync(name, ct);
-                    await PerformNextAsync(name, FriendlyDailyAction.Click, new(1140, 700), ct);
-                    await PerformNextAsync(name, FriendlyDailyAction.Space, default, ct);
-                    await DialogueAsync(name, "送礼", ct);
-                    log($"{name}：送礼完成");
-                }
-                else
-                {
-                    await DialogueAsync(name, "闲聊兜底", ct);
-                    log($"{name}：已送过礼，改为闲聊");
-                }
-            }
-            completed++;
+                Chat = neighbor.Chat && !checkedSteps.Chat,
+                Gift = neighbor.Gift && !checkedSteps.Gift
+            };
+            if (pendingSteps.HasImplementedStep)
+                remaining.Add(pendingSteps);
+            else
+                neighborCompleted?.Invoke(neighbor.Name);
         }
-        return skipped > 0 ? $"已处理 {completed} 位友邻，跳过 {skipped} 位" : $"已处理 {completed} 位友邻";
+        if (navigate && remaining.Count > 0)
+        {
+            log("寻路尚未实现，本轮跳过寻路，按列表顺序等待友邻");
+            foreach (var neighbor in remaining)
+            {
+                ct.ThrowIfCancellationRequested();
+                await RunNeighborAsync(neighbor, fromPrompt: false,
+                    chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, ct);
+            }
+        }
+        else
+        {
+            var pending = remaining.ToDictionary(row => row.Name, StringComparer.Ordinal);
+            var cursor = new FrameCursor();
+            while (pending.Count > 0)
+            {
+                phase($"等待友邻提示（剩余 {pending.Count} 位）");
+                var neighbor = await InteractWithPendingAsync(pending, cursor, ct);
+                await RunNeighborAsync(neighbor, fromPrompt: true,
+                    chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, ct);
+                pending.Remove(neighbor.Name);
+            }
+        }
+        var skipped = neighbors.Count - enabled.Length;
+        var summary = $"已处理 {enabled.Length} 位友邻";
+        if (enabled.Length > remaining.Count)
+            summary += $"（核查已完成 {enabled.Length - remaining.Count} 位）";
+        return skipped > 0 ? $"{summary}，跳过 {skipped} 位" : summary;
     }
 
-    private Task PreludeAsync(string name, string step, TimeSpan timeout, CancellationToken ct) =>
+    private async Task<FriendlyDailyNeighbor> InteractWithPendingAsync(
+        IReadOnlyDictionary<string, FriendlyDailyNeighbor> pending, FrameCursor cursor, CancellationToken ct)
+    {
+        while (true)
+        {
+            var frame = await NextFrameAsync(cursor, ct);
+            var prompt = First(game.ReadText(frame, prompt: true, ct).Where(text => pending.ContainsKey(text.Text)));
+            if (prompt is { } found && await TryActAsync(frame, FriendlyDailyAction.Interact, default, ct))
+                return pending[found.Text];
+        }
+    }
+
+    private async Task RunNeighborAsync(FriendlyDailyNeighbor neighbor, bool fromPrompt, bool chatVerified,
+        CancellationToken ct)
+    {
+        var name = neighbor.Name;
+        if (neighbor.Chat)
+        {
+            await PreludeAsync(name, "闲聊", Timeout.InfiniteTimeSpan, timing.PromptRepeat,
+                alreadyInteracted: fromPrompt, ct);
+            await ChooseMenuAsync(name, gift: false, ct);
+            await DialogueAsync(name, "闲聊", ct);
+            log($"{name}：闲聊完成");
+        }
+        if (neighbor.Gift)
+        {
+            await PreludeAsync(name, "送礼", timing.GiftPreludeTimeout, timing.AdvanceSpaceInterval,
+                alreadyInteracted: fromPrompt && !neighbor.Chat, ct);
+            if (await ChooseMenuAsync(name, gift: true, ct, chatVerified))
+            {
+                var pagePoint = neighbor.GiftPage switch
+                {
+                    FriendlyDailyGiftPage.Consumables => new FriendlyDailyPoint(1838, 332),
+                    FriendlyDailyGiftPage.PlantingMaterials => new FriendlyDailyPoint(1838, 400),
+                    FriendlyDailyGiftPage.Creatures => new FriendlyDailyPoint(1838, 500),
+                    _ => throw new InvalidOperationException($"{name}：请先选择礼物页数")
+                };
+                phase($"{name}：打开礼物列表");
+                for (var index = 0; index < 5; index++)
+                {
+                    if (index > 0)
+                        await Task.Delay(timing.SpaceInterval, ct);
+                    await PerformNextAsync(name, FriendlyDailyAction.Space, default, ct);
+                }
+                await PerformNextAsync(name, FriendlyDailyAction.Click, pagePoint, ct);
+                await PerformNextAsync(name, FriendlyDailyAction.Click, pagePoint, ct,
+                    earliestContentTime: After(timing.GiftPageClickInterval));
+                var pageReadyAt = After(timing.GiftPageSettle);
+                await Task.Delay(timing.GiftPageSettle, ct);
+                await SelectGiftAsync(name, pageReadyAt, ct);
+                await PerformNextAsync(name, FriendlyDailyAction.Click, new(1140, 700), ct);
+                await PerformNextAsync(name, FriendlyDailyAction.Space, default, ct);
+                await DialogueAsync(name, "送礼", ct);
+                log($"{name}：送礼完成");
+            }
+            else if (chatVerified)
+                log($"{name}：已送过礼，核查已确认闲聊完成，不重复闲聊");
+            else
+            {
+                await DialogueAsync(name, "闲聊兜底", ct);
+                log($"{name}：已送过礼，改为闲聊");
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        neighborCompleted?.Invoke(name);
+    }
+
+    private Task PreludeAsync(string name, string step, TimeSpan timeout, TimeSpan spaceInterval,
+        bool alreadyInteracted, CancellationToken ct) =>
         WithinAsync(timeout, $"{name}：{step}前置对话超时", async token =>
         {
             phase($"{name}：{step} · 等待友邻提示");
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var opened = 0;
+            var opened = alreadyInteracted ? 1 : 0;
             var prompt = Task.Run(async () =>
             {
                 var cursor = new FrameCursor();
-                var interacted = false;
-                var nextTapAt = 0L;
+                var interacted = alreadyInteracted;
+                var nextTapAt = alreadyInteracted ? After(timing.PromptRepeat) : 0L;
                 while (true)
                 {
                     var frame = await NextFrameAsync(cursor, stop.Token);
@@ -135,7 +218,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                             interacted = true;
                             Volatile.Write(ref opened, 1);
                         }
-                        nextTapAt = After(timing.PromptRepeat);
+                        nextTapAt = After(found ? timing.PromptRepeat : spaceInterval);
                     }
                 }
             }, CancellationToken.None);
@@ -187,7 +270,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             return true;
         }, ct);
 
-    private Task<bool> ChooseMenuAsync(string name, bool gift, CancellationToken ct) =>
+    private Task<bool> ChooseMenuAsync(string name, bool gift, CancellationToken ct, bool chatVerified = false) =>
         WithinAsync(timing.OpenDialogue, $"{name}：未找到互动菜单的「聊」{(gift ? "或「礼」" : "")}", async token =>
         {
             phase($"{name}：搜索{(gift ? "送礼" : "闲聊")}选项");
@@ -209,20 +292,22 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 if (First(text.Where(item => item.Text.Contains('聊'))) is not { } chat)
                 {
                     chatVisibleSince = null;
-                    if (!gift && Stopwatch.GetTimestamp() >= nextSpaceAt &&
+                    if (Stopwatch.GetTimestamp() >= nextSpaceAt &&
                         await TryActAsync(frame, FriendlyDailyAction.Space, default, token))
-                        nextSpaceAt = After(timing.ChatSpaceInterval);
+                        nextSpaceAt = After(timing.AdvanceSpaceInterval);
                     continue;
                 }
                 chatVisibleSince ??= frame.CapturedContentTimestamp;
-                if ((!gift || Stopwatch.GetElapsedTime(chatVisibleSince.Value, frame.CapturedContentTimestamp)
-                              >= timing.GiftFallbackConfirmation) &&
-                    await TryActAsync(frame, FriendlyDailyAction.Click, chat.Center, token))
+                if (gift && Stopwatch.GetElapsedTime(chatVisibleSince.Value, frame.CapturedContentTimestamp) <
+                    timing.GiftFallbackConfirmation)
+                    continue;
+                var action = gift && chatVerified ? FriendlyDailyAction.Escape : FriendlyDailyAction.Click;
+                if (await TryActAsync(frame, action, chat.Center, token))
                     return false;
             }
         }, ct);
 
-    private async Task DialogueAsync(string name, string step, CancellationToken ct, bool advanceWithSpace = false)
+    private async Task DialogueAsync(string name, string step, CancellationToken ct)
     {
         phase($"{name}：等待{step}对话");
         var cursor = new FrameCursor();
@@ -244,9 +329,9 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             {
                 if (First(game.ReadText(frame, prompt: false, token)) is { } text)
                     await TryActAsync(frame, FriendlyDailyAction.Click, text.Center, token);
-                else if (advanceWithSpace && Stopwatch.GetTimestamp() >= nextSpaceAt &&
+                else if (Stopwatch.GetTimestamp() >= nextSpaceAt &&
                          await TryActAsync(frame, FriendlyDailyAction.Space, default, token))
-                    nextSpaceAt = After(timing.ChatSpaceInterval);
+                    nextSpaceAt = After(timing.AdvanceSpaceInterval);
                 frame = await NextFrameAsync(cursor, token);
                 if (!game.Find(frame, FriendlyDailyImage.Dialogue, name, token).HasValue)
                     return true;
@@ -254,7 +339,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         }, ct);
     }
 
-    private Task SelectGiftAsync(string name, CancellationToken ct) =>
+    private Task SelectGiftAsync(string name, long pageReadyAt, CancellationToken ct) =>
         WithinAsync(timing.GiftSearch, $"{name}：未找到礼物（含确认超时）", async token =>
         {
             phase($"{name}：查找礼物");
@@ -263,7 +348,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             while (true)
             {
                 var frame = await NextFrameAsync(cursor, token,
-                    onMissing: () => visibleSince = null);
+                    onMissing: () => visibleSince = null, earliestContentTime: pageReadyAt);
                 if (game.Find(frame, FriendlyDailyImage.Gift, name, token) is not { } point)
                 {
                     visibleSince = null;
@@ -277,13 +362,14 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             }
         }, ct);
 
-    private Task PerformNextAsync(string name, FriendlyDailyAction action, FriendlyDailyPoint point, CancellationToken ct) =>
+    private Task PerformNextAsync(string name, FriendlyDailyAction action, FriendlyDailyPoint point,
+        CancellationToken ct, long earliestContentTime = 0) =>
         WithinAsync(timing.InputWait, $"{name}：无法在目标窗口执行送礼操作", async token =>
         {
             var cursor = new FrameCursor();
             while (true)
             {
-                var frame = await NextFrameAsync(cursor, token);
+                var frame = await NextFrameAsync(cursor, token, earliestContentTime: earliestContentTime);
                 if (await TryActAsync(frame, action, point, token))
                     return true;
             }

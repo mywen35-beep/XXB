@@ -21,6 +21,8 @@ public sealed class FriendlyDailyTests
         Settle = TimeSpan.Zero,
         PromptRepeat = TimeSpan.FromMilliseconds(10),
         SpaceInterval = TimeSpan.FromMilliseconds(15),
+        GiftPageClickInterval = TimeSpan.FromMilliseconds(20),
+        GiftPageSettle = TimeSpan.FromMilliseconds(20),
         GiftConfirmation = TimeSpan.FromMilliseconds(50),
         GiftFallbackConfirmation = TimeSpan.FromMilliseconds(20),
         FramePoll = TimeSpan.FromMilliseconds(2)
@@ -29,19 +31,25 @@ public sealed class FriendlyDailyTests
     [Test]
     public async Task ProcessesListInOrderAndRerunsPreludeForGiftFallback()
     {
-        var game = new Game(["热贝尔", "热贝尔", "云果"]);
+        var game = new Game(["热贝尔", "热贝尔", "云果"])
+        {
+            PromptLeadIns = new Dictionary<int, string[]> { [0] = ["云果"] }
+        };
         var logs = new ConcurrentQueue<string>();
-        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast);
+        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast,
+            neighborCompleted: name => logs.Enqueue($"{name}：整位完成"));
 
         var summary = await worker.RunAsync([
-            new("热贝尔", Navigate: true, Chat: true, Gift: true),
+            new("热贝尔", Chat: true, Gift: true, Special: true),
             new("伊佐奇", Special: true),
             new("云果", Chat: true)
-        ], CancellationToken.None);
+        ], CancellationToken.None, navigate: true);
 
         Assert.Multiple(() =>
         {
             Assert.That(summary, Is.EqualTo("已处理 2 位友邻，跳过 1 位"));
+            Assert.That(logs.Where(message => message.Contains("尚未实现的")),
+                Is.EqualTo(new[] { "热贝尔：已跳过尚未实现的「好运猜石」" }));
             Assert.That(game.Inputs.Where(x => x.Action == FriendlyDailyAction.Interact).Select(x => x.Name),
                 Is.EqualTo(new[] { "热贝尔", "热贝尔", "云果" }));
             Assert.That(game.Inputs.Where(x => x.At == Scene.Prelude && x.Action == FriendlyDailyAction.Click)
@@ -58,7 +66,132 @@ public sealed class FriendlyDailyTests
             Assert.That(game.Inputs.Any(x => x.At is Scene.Gift or Scene.Submit), Is.False);
             Assert.That(logs, Does.Contain("热贝尔：已送过礼，改为闲聊"));
             Assert.That(logs, Does.Not.Contain("热贝尔：送礼完成"));
+            Assert.That(logs.Where(message => message.EndsWith("整位完成", StringComparison.Ordinal)),
+                Is.EqualTo(new[] { "热贝尔：整位完成", "云果：整位完成" }));
         });
+    }
+
+    [Test]
+    public async Task ManualModeUsesEncounterOrderAndFinishesBothStepsBeforeTakingAnotherNeighbor()
+    {
+        var game = new Game(["云果", "云果", "热贝尔"])
+        {
+            PromptLeadIns = new Dictionary<int, string[]>
+            {
+                [0] = ["", "绵朵莉", "伊佐奇"],
+                [1] = ["热贝尔"],
+                [2] = ["云果", "云果"]
+            }
+        };
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var logs = new ConcurrentQueue<string>();
+        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast,
+            neighborCompleted: name => logs.Enqueue($"{name}：整位完成"));
+
+        var summary = await worker.RunAsync([
+            new("热贝尔", Chat: true),
+            new("伊佐奇", Special: true),
+            new("云果", Chat: true, Gift: true)
+        ], ct.Token);
+
+        Assert.That(summary, Is.EqualTo("已处理 2 位友邻，跳过 1 位"));
+        Assert.That(game.Inputs.Where(input => input.Action == FriendlyDailyAction.Interact).Select(input => input.Name),
+            Is.EqualTo(new[] { "云果", "云果", "热贝尔" }));
+        Assert.That(logs.Where(message => message.Contains("闲聊完成") ||
+                message.Contains("已送过礼") || message.Contains("整位完成")),
+            Is.EqualTo(new[] { "云果：闲聊完成", "云果：已送过礼，改为闲聊", "云果：整位完成",
+                "热贝尔：闲聊完成", "热贝尔：整位完成" }));
+    }
+
+    [Test]
+    public async Task StartupReviewSkipsCompletedPeopleAndIndividualStepsButKeepsUnknownPeople()
+    {
+        var game = new Game(["云果", "鹤玉", "蛮蛮"]) { GiftMenu = true, GiftPresent = true, GiftInitiallyVisible = true };
+        var completed = new List<string>();
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast, completed.Add);
+        var summary = await worker.RunAsync([
+            new("热贝尔", Chat: true, Gift: true),
+            new("多杰郎", Chat: true),
+            new("云果", Chat: true, Gift: true, GiftPage: FriendlyDailyGiftPage.Consumables),
+            new("鹤玉", Chat: true, Gift: true),
+            new("蛮蛮", Chat: true)
+        ], ct.Token, review: new Dictionary<string, FriendlyDailyChecks>
+        {
+            ["热贝尔"] = new(true, true),
+            ["多杰郎"] = new(true, false),
+            ["云果"] = new(true, false),
+            ["鹤玉"] = new(false, true)
+        });
+
+        Assert.That(summary, Does.Contain("核查已完成 2 位"));
+        Assert.That(completed, Is.EqualTo(new[] { "热贝尔", "多杰郎", "云果", "鹤玉", "蛮蛮" }));
+        Assert.That(game.Inputs.Where(x => x.Action == FriendlyDailyAction.Interact).Select(x => x.Name),
+            Is.EqualTo(new[] { "云果", "鹤玉", "蛮蛮" }));
+        Assert.That(game.Inputs.Where(x => x.At == Scene.Menu && x.Action == FriendlyDailyAction.Click)
+            .Select(x => (x.Name, x.Point.Y)), Is.EqualTo(new[] { ("云果", 240d), ("鹤玉", 200d), ("蛮蛮", 200d) }));
+    }
+
+    [Test]
+    public async Task FullyReviewedQueueDoesNotSendInteractionInput()
+    {
+        var game = new Game([]);
+        var completed = new List<string>();
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast, completed.Add);
+        await worker.RunAsync([new("热贝尔", Chat: true, Gift: true)], CancellationToken.None,
+            navigate: true, review: new Dictionary<string, FriendlyDailyChecks> { ["热贝尔"] = new(true, true) });
+        Assert.That(completed, Is.EqualTo(new[] { "热贝尔" }));
+        Assert.That(game.Inputs, Is.Empty);
+    }
+
+    [Test]
+    public async Task GiftFallbackDoesNotChatWhenStartupReviewAlreadyConfirmedChat()
+    {
+        var game = new Game(["热贝尔"]);
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await worker.RunAsync([new("热贝尔", Chat: true, Gift: true)], ct.Token,
+            review: new Dictionary<string, FriendlyDailyChecks> { ["热贝尔"] = new(true, false) });
+        Assert.That(game.Inputs.Where(input => input.At == Scene.Menu).Select(input => input.Action),
+            Is.EqualTo(new[] { FriendlyDailyAction.Escape }));
+        Assert.That(game.Inputs.Any(input => input.At == Scene.Dialogue), Is.False);
+    }
+
+    [Test]
+    public void ManualModeWaitsForAnEligibleNameWithoutPressingAnyKeys()
+    {
+        var game = new Game(["热贝尔"]) { WrongPrompt = true };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
+        using var ct = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        Assert.CatchAsync<OperationCanceledException>(() =>
+            worker.RunAsync([new("热贝尔", Gift: true)], ct.Token));
+
+        Assert.That(game.Inputs, Is.Empty);
+    }
+
+    [Test]
+    public async Task GiftPreludeTapsSpaceBeforeTheSameNeighborReappearsAfterChat()
+    {
+        var game = new Game(["热贝尔", "热贝尔"])
+        {
+            ReopenSpacesRequired = 2, GiftMenu = true, GiftPresent = true
+        };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
+
+        await worker.RunAsync([new("热贝尔", Chat: true, Gift: true, GiftPage: FriendlyDailyGiftPage.Consumables)],
+            CancellationToken.None);
+
+        var inputs = game.Inputs.Where(x => x.At is Scene.Prompt or Scene.Reopen).ToArray();
+        Assert.That(inputs.Select(x => (x.At, x.Action)), Is.EqualTo(new[]
+        {
+            (Scene.Prompt, FriendlyDailyAction.Interact),
+            (Scene.Reopen, FriendlyDailyAction.Space),
+            (Scene.Reopen, FriendlyDailyAction.Space),
+            (Scene.Prompt, FriendlyDailyAction.Interact)
+        }));
+        Assert.That(Stopwatch.GetElapsedTime(inputs[1].Time, inputs[2].Time),
+            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
     }
 
     [Test]
@@ -105,7 +238,7 @@ public sealed class FriendlyDailyTests
     [Test]
     public async Task ChatSearchTapsSpaceUntilTheMenuOptionAppears()
     {
-        var interval = new FriendlyDailyTiming().ChatSpaceInterval;
+        var interval = new FriendlyDailyTiming().AdvanceSpaceInterval;
         Assert.That(interval, Is.EqualTo(TimeSpan.FromMilliseconds(300)));
         var game = new Game(["热贝尔"]) { MenuSpacesRequired = 2 };
         using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
@@ -136,61 +269,104 @@ public sealed class FriendlyDailyTests
         Assert.That(error!.Message, Does.Contain("未找到互动菜单的「聊」"));
     }
 
-    [Test]
-    public void GiftSearchDoesNotTapSpaceWhileWaitingForTheMenu()
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task GiftSearchTapsSpaceUntilGiftOrChatAppears(bool giftMenu)
     {
-        var game = new Game(["热贝尔"]) { MenuSpacesRequired = 1 };
-        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { },
-            Fast with { OpenDialogue = TimeSpan.FromMilliseconds(150) });
+        var game = new Game(["热贝尔"]) { MenuSpacesRequired = 2, GiftMenu = giftMenu, GiftPresent = true };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
 
-        var error = Assert.ThrowsAsync<TimeoutException>(() =>
-            worker.RunAsync([new("热贝尔", Gift: true)], CancellationToken.None));
+        await worker.RunAsync([new("热贝尔", Gift: true, GiftPage: FriendlyDailyGiftPage.Consumables)], CancellationToken.None);
 
-        Assert.That(error!.Message, Does.Contain("未找到互动菜单"));
-        Assert.That(game.Inputs.Any(x => x.At == Scene.Menu), Is.False);
+        var menu = game.Inputs.Where(x => x.At == Scene.Menu).ToArray();
+        Assert.That(menu.Select(x => x.Action), Is.EqualTo(new[]
+        {
+            FriendlyDailyAction.Space, FriendlyDailyAction.Space, FriendlyDailyAction.Click
+        }));
+        Assert.That(Stopwatch.GetElapsedTime(menu[0].Time, menu[1].Time),
+            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+        Assert.That(menu[^1].Point, Is.EqualTo(new FriendlyDailyPoint(1420, giftMenu ? 240 : 200)));
     }
 
     [Test]
-    public async Task GiftScrollsUntilStableThenClicksOnceAndDoesNotResubmit()
+    public async Task GiftAppearingAfterChatTakesPriorityOverFallback()
     {
-        var game = new Game(["热贝尔"]) { GiftMenu = true, GiftPresent = true };
-        var logs = new ConcurrentQueue<string>();
-        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast);
+        var game = new Game(["热贝尔"]) { GiftMenu = true, GiftMenuDelayFrames = 1, GiftPresent = true };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
 
-        await worker.RunAsync([new("热贝尔", Gift: true)], CancellationToken.None);
+        await worker.RunAsync([new("热贝尔", Gift: true, GiftPage: FriendlyDailyGiftPage.Consumables)], CancellationToken.None);
+
+        Assert.That(game.Inputs.Where(x => x.At == Scene.Menu).Select(x => (x.Action, x.Point)),
+            Is.EqualTo(new[] { (FriendlyDailyAction.Click, new FriendlyDailyPoint(1420, 240)) }));
+    }
+
+    [TestCase(1, 332, false)]
+    [TestCase(2, 400, false)]
+    [TestCase(3, 500, true)]
+    public async Task GiftSelectsPageTwiceThenSearchesAndSubmits(int page, int y, bool initiallyVisible)
+    {
+        var game = new Game(["热贝尔"])
+        {
+            GiftMenu = true, GiftPresent = true, GiftInitiallyVisible = initiallyVisible
+        };
+        var defaults = new FriendlyDailyTiming();
+        var logs = new ConcurrentQueue<string>();
+        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast with
+        {
+            GiftPageClickInterval = defaults.GiftPageClickInterval,
+            GiftPageSettle = defaults.GiftPageSettle
+        }, neighborCompleted: name => logs.Enqueue($"{name}：整位完成"));
+
+        await worker.RunAsync([new("热贝尔", Gift: true, GiftPage: (FriendlyDailyGiftPage)page)], CancellationToken.None);
 
         var taps = game.Inputs.Where(x => x.At == Scene.GiftIntro).ToArray();
+        var pageClicks = game.Inputs.Where(x => x.At == Scene.GiftPage).ToArray();
         var giftInputs = game.Inputs.Where(x => x.At == Scene.Gift).ToArray();
         Assert.Multiple(() =>
         {
             Assert.That(taps.Select(x => x.Action), Is.EqualTo(Enumerable.Repeat(FriendlyDailyAction.Space, 5)));
             Assert.That(Stopwatch.GetElapsedTime(taps[0].Time, taps[^1].Time),
                 Is.GreaterThanOrEqualTo(Fast.SpaceInterval * 3));
-            Assert.That(giftInputs.Select(x => x.Action), Is.EqualTo(new[]
-                { FriendlyDailyAction.Scroll, FriendlyDailyAction.Scroll, FriendlyDailyAction.Click }));
-            Assert.That(giftInputs[0].Point, Is.EqualTo(new FriendlyDailyPoint(1767, 557)));
+            Assert.That(pageClicks.Select(x => (x.Action, x.Point)),
+                Is.EqualTo(Enumerable.Repeat((FriendlyDailyAction.Click, new FriendlyDailyPoint(1838, y)), 2)));
+            Assert.That(defaults.GiftPageClickInterval, Is.EqualTo(TimeSpan.FromMilliseconds(200)));
+            Assert.That(Stopwatch.GetElapsedTime(pageClicks[0].Time, pageClicks[1].Time),
+                Is.GreaterThanOrEqualTo(defaults.GiftPageClickInterval));
+            Assert.That(defaults.GiftPageSettle, Is.EqualTo(TimeSpan.FromMilliseconds(300)));
+            Assert.That(Stopwatch.GetElapsedTime(pageClicks[1].Time, game.FirstGiftSearchAt),
+                Is.GreaterThanOrEqualTo(defaults.GiftPageSettle));
+            Assert.That(giftInputs.Select(x => x.Action), Is.EqualTo(initiallyVisible
+                ? new[] { FriendlyDailyAction.Click }
+                : new[] { FriendlyDailyAction.Scroll, FriendlyDailyAction.Scroll, FriendlyDailyAction.Click }));
+            Assert.That(giftInputs.Where(x => x.Action == FriendlyDailyAction.Scroll).Select(x => x.Point),
+                Is.EqualTo(Enumerable.Repeat(new FriendlyDailyPoint(1767, 557), initiallyVisible ? 0 : 2)));
             Assert.That(giftInputs[^1].Point, Is.EqualTo(new FriendlyDailyPoint(1440, 250)));
             Assert.That(Stopwatch.GetElapsedTime(game.StableSince, giftInputs[^1].Time),
                 Is.GreaterThanOrEqualTo(Fast.GiftConfirmation));
             Assert.That(game.Inputs.Where(x => x.At == Scene.Submit).Select(x => x.Point),
                 Is.EqualTo(new[] { new FriendlyDailyPoint(1140, 700) }));
             Assert.That(game.Inputs.Count(x => x.At == Scene.Acknowledge && x.Action == FriendlyDailyAction.Space), Is.EqualTo(1));
-            Assert.That(logs, Does.Contain("热贝尔：送礼完成"));
+            Assert.That(logs.TakeLast(2), Is.EqualTo(new[] { "热贝尔：送礼完成", "热贝尔：整位完成" }));
         });
     }
 
     [Test]
     public void MissingGiftStopsWithoutSubmittingOrAdvancing()
     {
-        var game = new Game(["热贝尔", "云果"]) { GiftMenu = true };
-        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { },
-            Fast with { GiftSearch = TimeSpan.FromMilliseconds(120) });
+        var game = new Game(["热贝尔", "热贝尔", "云果"]) { GiftMenu = true };
+        var completed = new List<string>();
+        var logs = new ConcurrentQueue<string>();
+        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue,
+            Fast with { GiftSearch = TimeSpan.FromMilliseconds(120) }, neighborCompleted: completed.Add);
 
         var error = Assert.ThrowsAsync<TimeoutException>(() =>
-            worker.RunAsync([new("热贝尔", Gift: true), new("云果", Chat: true)], CancellationToken.None));
+            worker.RunAsync([new("热贝尔", Chat: true, Gift: true, GiftPage: FriendlyDailyGiftPage.Consumables),
+                new("云果", Chat: true)], CancellationToken.None));
 
         Assert.That(error!.Message, Does.Contain("热贝尔：未找到礼物"));
         Assert.That(game.Inputs.Any(x => x.At == Scene.Submit || x.Name == "云果"), Is.False);
+        Assert.That(logs, Does.Contain("热贝尔：闲聊完成"));
+        Assert.That(completed, Is.Empty);
     }
 
     [Test]
@@ -203,7 +379,7 @@ public sealed class FriendlyDailyTests
         using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         var error = Assert.ThrowsAsync<TimeoutException>(() =>
-            worker.RunAsync([new("热贝尔", Gift: true)], ct.Token));
+            worker.RunAsync([new("热贝尔", Gift: true)], ct.Token, navigate: true));
 
         Assert.That(error!.Message, Does.Contain("送礼前置对话超时"));
         Assert.That(game.Inputs, Is.Not.Empty);
@@ -248,15 +424,22 @@ public sealed class FriendlyDailyTests
 
     [TestCase(true)]
     [TestCase(false)]
-    public async Task GiftDialogueAndFallbackDoNotTapSpaceOnBlankOptions(bool giftMenu)
+    public async Task GiftDialogueAndFallbackTapSpaceUntilAnOptionAppears(bool giftMenu)
     {
-        var game = new Game(["热贝尔"]) { GiftMenu = giftMenu, GiftPresent = true, DialogueBlankFrames = 2 };
+        var game = new Game(["热贝尔"]) { GiftMenu = giftMenu, GiftPresent = true, DialogueSpacesRequired = 2 };
         using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
 
-        await worker.RunAsync([new("热贝尔", Gift: true)], CancellationToken.None);
+        await worker.RunAsync([new("热贝尔", Gift: true, GiftPage: FriendlyDailyGiftPage.Consumables)], CancellationToken.None);
 
-        Assert.That(game.Inputs.Where(x => x.At == Scene.Dialogue).Select(x => x.Action),
-            Is.EqualTo(new[] { FriendlyDailyAction.Click }));
+        var dialogue = game.Inputs.Where(x => x.At == Scene.Dialogue).ToArray();
+        Assert.That(dialogue.Select(x => x.Action), Is.EqualTo(new[]
+        {
+            FriendlyDailyAction.Space, FriendlyDailyAction.Space, FriendlyDailyAction.Click
+        }));
+        Assert.That(Stopwatch.GetElapsedTime(dialogue[0].Time, dialogue[1].Time),
+            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+        Assert.That(dialogue[^1].Point, Is.EqualTo(new FriendlyDailyPoint(1450, 210)));
+        Assert.That(game.Inputs.Last(), Is.EqualTo(dialogue[^1]));
     }
 
     [Test]
@@ -264,12 +447,14 @@ public sealed class FriendlyDailyTests
     {
         using var ct = new CancellationTokenSource();
         var game = new Game(["云果"]) { WrongPrompt = true, OnInput = ct.Cancel };
-        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
+        var completed = new List<string>();
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast, neighborCompleted: completed.Add);
 
         Assert.CatchAsync<OperationCanceledException>(() =>
-            worker.RunAsync([new("云果", Chat: true)], ct.Token));
+            worker.RunAsync([new("云果", Chat: true)], ct.Token, navigate: true));
         await Task.Delay(25);
         Assert.That(game.Inputs.Select(x => x.Action), Is.EqualTo(new[] { FriendlyDailyAction.Space }));
+        Assert.That(completed, Is.Empty);
     }
 
     [Test]
@@ -301,10 +486,26 @@ public sealed class FriendlyDailyTests
     {
         var gift = Guid.NewGuid();
         var options = FriendlyDailyOptions.Normalize([
-            new("云果", Gift: true, GiftTemplateRef: gift), new("码头"), new("热贝尔", Chat: true), new("云果")
+            new("云果", Gift: true, GiftTemplateRef: gift), new("码头"),
+            new("热贝尔", Chat: true, GiftPage: (FriendlyDailyGiftPage)99), new("云果")
         ]);
         Assert.That(options.Neighbors.Select(row => row.Name), Is.EqualTo(new[] { "云果", "热贝尔" }));
         Assert.That(options.Neighbors.Select(row => row.GiftTemplateRef), Is.EqualTo(new Guid?[] { gift, null }));
+        Assert.That(options.Neighbors.Select(row => row.GiftPage), Is.All.Null);
+    }
+
+    [Test]
+    public void OptionsKeepSpecialSelectionsOnlyForNeighborsWithNamedSteps()
+    {
+        var names = HouseFamilyAutomationCatalog.FamilyNames;
+        var options = FriendlyDailyOptions.Normalize(names.Select(name => new FriendlyDailyNeighbor(name, Special: true)));
+        Assert.That(options.Neighbors.Select(row => row.Name), Is.EqualTo(names));
+        Assert.That(options.Neighbors.Select(row => row.SpecialLabel), Is.EqualTo(new[]
+        {
+            "好运猜石", "探险", null, null, null, "买帽子", "交通问答", null, "对决", "玩偶兑换"
+        }));
+        Assert.That(options.Neighbors.Where(row => row.Special).Select(row => row.Name),
+            Is.EqualTo(new[] { "热贝尔", "萨飞里", "多杰郎", "哈佩诺", "蛮蛮", "绵朵莉" }));
     }
 
     [Test]
@@ -315,13 +516,42 @@ public sealed class FriendlyDailyTests
         try
         {
             var store = new PortableStore(root);
+            var legacyGift = Guid.NewGuid();
+            var legacyPath = Path.Combine(store.DataDirectory, "friendly-daily", $"{legacyGift:N}.png");
+            var png = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily", "心瓶.png"));
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyPath)!);
+            File.WriteAllBytes(legacyPath, png);
+            store.Write("config/settings.json", new
+            {
+                FriendlyDaily = new
+                {
+                    Neighbors = new[] { new { Name = "热贝尔", Navigate = true, Chat = true, Gift = true, GiftTemplateRef = legacyGift } }
+                }
+            });
             Guid? original;
             Guid? other;
             using (var session = new WorkingSession(store))
             {
-                session.SetFriendlyDailyNeighbors([new("热贝尔", Gift: true), new("云果", Gift: true)]);
-                var png = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily", "心瓶.png"));
-                session.SaveFriendlyDailyGift("热贝尔", png);
+                Assert.That(session.FriendlyDailyNavigate, Is.False);
+                Assert.That(session.FriendlyDailyNeighbors.Single().Chat, Is.True);
+                Assert.That(session.FriendlyDailyNeighbors.Single().GiftPage, Is.Null);
+                Assert.That(session.FriendlyDailyNeighbors.Single().GiftTemplateRef, Is.EqualTo(legacyGift));
+                session.SetSafeMode(false);
+                session.SetModuleRunning(ModuleId.FriendlyDaily, true);
+                var module = session.GetModule(ModuleId.FriendlyDaily);
+                Assert.That(module.IsRunning, Is.False);
+                Assert.That(module.Phase, Is.EqualTo("热贝尔：请先选择礼物页数"));
+                Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+                    () => session.CaptureFriendlyDailyGiftAsync("热贝尔"))!.Message, Does.Contain("请先选择礼物页数"));
+                Assert.That(Assert.Throws<InvalidOperationException>(
+                    () => session.SaveFriendlyDailyGift("热贝尔", png))!.Message, Does.Contain("请先选择礼物页数"));
+                session.SetFriendlyDailyNavigate(true);
+                session.SetFriendlyDailyNeighbors([
+                    session.FriendlyDailyNeighbors.Single() with { GiftPage = FriendlyDailyGiftPage.PlantingMaterials },
+                    new("云果", Gift: true, GiftPage: FriendlyDailyGiftPage.Creatures)
+                ]);
+                Assert.That(session.FriendlyDailyNeighbors[0].GiftTemplateRef, Is.EqualTo(legacyGift));
+                Assert.That(File.Exists(legacyPath), Is.True);
                 session.SaveFriendlyDailyGift("云果", png);
                 original = session.FriendlyDailyNeighbors[0].GiftTemplateRef;
                 other = session.FriendlyDailyNeighbors[1].GiftTemplateRef;
@@ -335,10 +565,12 @@ public sealed class FriendlyDailyTests
             }
             using (var restored = new WorkingSession(store))
             {
+                Assert.That(restored.FriendlyDailyNavigate, Is.True);
                 Assert.That(restored.FriendlyDailyNeighbors.Select(row => row.Name),
                     Is.EqualTo(new[] { "萨飞里", "云果" }));
                 Assert.That(restored.FriendlyDailyNeighbors.Select(row => row.GiftTemplateRef),
                     Is.EqualTo(new Guid?[] { null, other }));
+                Assert.That(restored.FriendlyDailyNeighbors[1].GiftPage, Is.EqualTo(FriendlyDailyGiftPage.Creatures));
             }
         }
         finally
@@ -348,7 +580,10 @@ public sealed class FriendlyDailyTests
         }
     }
 
-    private enum Scene { Prompt, PreludeTransition, Prelude, Heart, Menu, Dialogue, GiftIntro, Gift, Submit, Acknowledge }
+    private enum Scene
+    {
+        Prompt, Reopen, PreludeTransition, Prelude, Heart, Menu, Dialogue, GiftIntro, GiftPage, Gift, Submit, Acknowledge
+    }
     private readonly record struct Input(Scene At, string Name, FriendlyDailyAction Action, FriendlyDailyPoint Point, long Time);
 
     private sealed class Game(string[] names) : IFriendlyDailyGame
@@ -359,23 +594,31 @@ public sealed class FriendlyDailyTests
         private readonly TaskCompletionSource preludeAdvanced = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private long sequence;
         private int index;
+        private int promptReads;
+        private int reopenSpaces;
         private int preludeSpaces;
         private int menuSpaces;
+        private int menuReads;
         private int spaces;
+        private int pageClicks;
         private int giftChecks;
         private int dialogueChecks;
         private int dialogueSpaces;
         private Scene scene;
         public bool GiftMenu { get; init; }
         public bool GiftPresent { get; init; }
+        public bool GiftInitiallyVisible { get; init; }
         public bool WrongPrompt { get; init; }
+        public IReadOnlyDictionary<int, string[]> PromptLeadIns { get; init; } = new Dictionary<int, string[]>();
         public bool DialogueNeverOpens { get; init; }
         public int PreludeSpacesRequired { get; init; }
+        public int ReopenSpacesRequired { get; init; }
         public int MenuSpacesRequired { get; init; }
+        public int GiftMenuDelayFrames { get; init; }
         public int DialogueSpacesRequired { get; init; }
-        public int DialogueBlankFrames { get; init; }
         public Action? OnInput { get; init; }
         public long StableSince { get; private set; }
+        public long FirstGiftSearchAt { get; private set; }
         public ConcurrentQueue<Input> Inputs { get; } = [];
         public ConcurrentDictionary<Scene, long> FirstPreludeText { get; } = new();
         public ConcurrentQueue<(Scene At, long FrameTime)> HeartSearches { get; } = [];
@@ -408,9 +651,18 @@ public sealed class FriendlyDailyTests
                 return [];
             }
             if (prompt)
-                return (Scene)frame.Width == Scene.Prompt
-                    ? WrongPrompt ? [new("热贝", 0, default), new("绵朵莉", 20, default)]
-                    : [new(names[frame.Height], 0, default)] : [];
+            {
+                if ((Scene)frame.Width != Scene.Prompt)
+                    return [];
+                if (WrongPrompt)
+                    return [new("热贝", 0, default), new("绵朵莉", 20, default)];
+                lock (gate)
+                {
+                    var name = PromptLeadIns.TryGetValue(frame.Height, out var leadIns) &&
+                               promptReads < leadIns.Length ? leadIns[promptReads++] : names[frame.Height];
+                    return name.Length > 0 ? [new(name, 0, default)] : [];
+                }
+            }
 
             var at = (Scene)frame.Width;
             if (at is Scene.Prelude or Scene.Heart)
@@ -420,10 +672,10 @@ public sealed class FriendlyDailyTests
                 Scene.Prelude => [new("下面", 350, new(1350, 350)), new("上面", 180, new(1450, 180))],
                 Scene.Heart => [new("选项", 180, new(1450, 180))],
                 Scene.Menu when menuSpaces < MenuSpacesRequired => [],
-                Scene.Menu when GiftMenu => [new("聊", 200, new(1420, 200)), new("礼", 240, new(1420, 240))],
+                Scene.Menu when GiftMenu && menuReads++ >= GiftMenuDelayFrames
+                    => [new("聊", 200, new(1420, 200)), new("礼", 240, new(1420, 240))],
                 Scene.Menu => [new("聊", 300, new(1340, 300)), new("聊", 200, new(1420, 200))],
-                Scene.Dialogue when dialogueSpaces < DialogueSpacesRequired ||
-                    dialogueChecks < DialogueOpeningChecks + DialogueBlankFrames => [],
+                Scene.Dialogue when dialogueSpaces < DialogueSpacesRequired => [],
                 Scene.Dialogue => [new("下面", 350, new(1350, 350)), new("继续", 210, new(1450, 210))],
                 _ => []
             };
@@ -448,9 +700,11 @@ public sealed class FriendlyDailyTests
                 if (image != FriendlyDailyImage.Gift || !GiftPresent)
                     return null;
                 var check = ++giftChecks;
-                if (check == 4)
+                if (check == 1)
+                    FirstGiftSearchAt = frame.CapturedContentTimestamp;
+                if (check == (GiftInitiallyVisible ? 1 : 4))
                     StableSince = frame.CapturedContentTimestamp;
-                return check is 1 or 3 ? null : new(1440, 250);
+                return !GiftInitiallyVisible && check is 1 or 3 ? null : new(1440, 250);
             }
         }
 
@@ -469,6 +723,7 @@ public sealed class FriendlyDailyTests
                     dialogueSpaces++;
                 scene = (scene, action) switch
                 {
+                    (Scene.Reopen, FriendlyDailyAction.Space) when ++reopenSpaces == ReopenSpacesRequired => Scene.Prompt,
                     (Scene.Prompt, FriendlyDailyAction.Interact) when PreludeSpacesRequired > 0 => Scene.PreludeTransition,
                     (Scene.Prompt, FriendlyDailyAction.Interact) => Scene.Prelude,
                     (Scene.PreludeTransition, FriendlyDailyAction.Space) when ++preludeSpaces == PreludeSpacesRequired
@@ -477,7 +732,8 @@ public sealed class FriendlyDailyTests
                     (Scene.Heart, FriendlyDailyAction.Click) => Scene.Menu,
                     (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 240 => Scene.GiftIntro,
                     (Scene.Menu, FriendlyDailyAction.Click) => Scene.Dialogue,
-                    (Scene.GiftIntro, FriendlyDailyAction.Space) when ++spaces == 5 => Scene.Gift,
+                    (Scene.GiftIntro, FriendlyDailyAction.Space) when ++spaces == 5 => Scene.GiftPage,
+                    (Scene.GiftPage, FriendlyDailyAction.Click) when ++pageClicks == 2 => Scene.Gift,
                     (Scene.Gift, FriendlyDailyAction.Click) => Scene.Submit,
                     (Scene.Submit, FriendlyDailyAction.Click) => Scene.Acknowledge,
                     (Scene.Acknowledge, FriendlyDailyAction.Space) => Scene.Dialogue,
@@ -498,10 +754,16 @@ public sealed class FriendlyDailyTests
         private Scene CompleteDialogue()
         {
             index++;
+            promptReads = 0;
+            reopenSpaces = 0;
             menuSpaces = 0;
+            menuReads = 0;
+            spaces = 0;
+            pageClicks = 0;
             dialogueChecks = 0;
             dialogueSpaces = 0;
-            return Scene.Prompt;
+            return ReopenSpacesRequired > 0 && index < names.Length && names[index] == names[index - 1]
+                ? Scene.Reopen : Scene.Prompt;
         }
     }
 }

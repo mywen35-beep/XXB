@@ -40,6 +40,7 @@ internal enum NUnitTestCase
     LayoutUi,
     FishingRunSwitches,
     FriendlyDailyPage,
+    FriendlyDailyOverlay,
     FishingTutorialImage,
     SharedControls,
     SwitchInteraction,
@@ -166,6 +167,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.FriendlyDailyPage:
                 RunPreviewWorkbenchTest(TestFriendlyDailyPage);
+                break;
+            case NUnitTestCase.FriendlyDailyOverlay:
+                TestFriendlyDailyOverlay();
                 break;
             case NUnitTestCase.FishingTutorialImage:
                 TestFishingTutorialImage();
@@ -389,6 +393,11 @@ public sealed class NUnitTestCases
     [Category("UI")]
     public void FriendlyDailyPage_hosts_per_neighbor_controls_outside_the_Run_page() =>
         Run(NUnitTestCase.FriendlyDailyPage);
+
+    [Test]
+    [Category("UI")]
+    public void FriendlyDailyOverlay_tracks_running_status_and_respects_idle_visibility() =>
+        Run(NUnitTestCase.FriendlyDailyOverlay);
 
     [Test]
     [Category("UI")]

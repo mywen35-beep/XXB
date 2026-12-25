@@ -13,9 +13,12 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
 {
     private const ushort ScanF = 0x21;
     private const ushort ScanSpace = 0x39;
+    private const ushort ScanEscape = 0x01;
+    private const ushort ScanM = 0x32;
     private static readonly WindowRegion TextArea = WindowRegion.FromEdges(1320, 100, 1660, 700);
     private static readonly WindowRegion PromptArea = WindowRegion.FromEdges(1327, 640, 1515, 700);
     private static readonly WindowRegion HeartArea = WindowRegion.FromEdges(1200, 400, 1287, 600);
+    private static readonly WindowRegion MapNameArea = WindowRegion.FromEdges(1600, 510, 1800, 566);
     internal static readonly WindowRegion GiftArea = WindowRegion.FromEdges(1325, 77, 1780, 970);
     private static readonly HsvOcrOptions WhiteText = new(0, 179, SaturationMaximum: 80, ValueMinimum: 190)
     {
@@ -124,6 +127,13 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         return found;
     }
 
+    public string? ReadMapNeighborName(CapturedFrame frame, CancellationToken ct) =>
+        dialogueOcr.Recognize(frame, MapNameArea, WhiteText, ct)
+            .Where(result => result.Text.Length > 0)
+            .OrderByDescending(result => result.Bounds.Width * result.Bounds.Height)
+            .Select(result => result.Text)
+            .FirstOrDefault();
+
     internal static string CleanDialogueText(string text)
     {
         var cleaned = new string(text.Where(ch => !char.IsAsciiLetter(ch) && !char.IsDigit(ch) &&
@@ -191,12 +201,28 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             case FriendlyDailyAction.Click:
                 success = input.ClickReferencePoint(frame, point.X, point.Y, safeMode());
                 break;
+            case FriendlyDailyAction.ClickAtCursor:
+                return FishingInput.ClickAtCursor(frame, safeMode());
             case FriendlyDailyAction.Scroll:
                 success = input.ScrollWheelDownReferencePoint(frame, point.X, point.Y, 3, safeMode());
                 break;
+            case FriendlyDailyAction.DragLeft:
+            case FriendlyDailyAction.DragRight:
+                var left = action == FriendlyDailyAction.DragLeft;
+                return await FishingInput.DragReferencePointsAsync(frame, left ? 1770 : 150, left ? 150 : 1770, 938,
+                    () => !safeMode() && LatestFrame is { } live &&
+                        CaptureCoordinateMapper.TryGetClientArea(live, out var liveArea) && liveArea == area, ct);
             case FriendlyDailyAction.Interact:
             case FriendlyDailyAction.Space:
-                var scan = action == FriendlyDailyAction.Interact ? ScanF : ScanSpace;
+            case FriendlyDailyAction.Escape:
+            case FriendlyDailyAction.Map:
+                var scan = action switch
+                {
+                    FriendlyDailyAction.Interact => ScanF,
+                    FriendlyDailyAction.Space => ScanSpace,
+                    FriendlyDailyAction.Escape => ScanEscape,
+                    _ => ScanM
+                };
                 if (!FishingInput.IsForeground(frame) || safeMode())
                     return false;
                 ct.ThrowIfCancellationRequested();

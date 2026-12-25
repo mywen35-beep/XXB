@@ -18,7 +18,7 @@ internal sealed record StaminaScanTiming(
     internal TimeSpan RefillPostKeyDelay { get; init; } = TimeSpan.FromMilliseconds(1000);
 
     internal static StaminaScanTiming Default { get; } = new(
-        TimeSpan.FromSeconds(3),
+        TimeSpan.FromSeconds(1),
         TimeSpan.FromSeconds(1),
         TimeSpan.FromMilliseconds(100),
         TimeSpan.FromMilliseconds(80));

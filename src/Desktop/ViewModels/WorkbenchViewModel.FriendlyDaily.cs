@@ -24,6 +24,15 @@ internal sealed partial class WorkbenchViewModel
     }, () => !FriendlyDaily.IsRunning && !FriendlyDailyPicking &&
              session.FriendlyDailyNeighbors.Count < HouseFamilyAutomationCatalog.FamilyNames.Count);
 
+    internal void SetFriendlyDailyNavigate(bool enabled)
+    {
+        if (!FriendlyDaily.CanEditFriendlyDaily || session.FriendlyDailyNavigate == enabled)
+            return;
+        EditFriendlyDaily(() => session.SetFriendlyDailyNavigate(enabled));
+        if (session.FriendlyDailyNavigate != enabled)
+            FriendlyDaily.Refresh();
+    }
+
     private void RefreshFriendlyDailyRows()
     {
         var entries = session.FriendlyDailyNeighbors;
@@ -90,7 +99,7 @@ internal sealed partial class WorkbenchViewModel
         try
         {
             var target = session.Target;
-            var frame = await session.CaptureFriendlyDailyGiftAsync();
+            var frame = await session.CaptureFriendlyDailyGiftAsync(name);
             var dialog = new FriendlyDailyGiftPicker(name, frame);
             if (Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) is { } owner)
                 dialog.Owner = owner;
@@ -125,6 +134,13 @@ internal sealed partial class WorkbenchViewModel
 
 internal sealed class FriendlyDailyRow : INotifyPropertyChanged
 {
+    public sealed record GiftPageChoice(FriendlyDailyGiftPage Value, string Label);
+
+    private static readonly IReadOnlyList<GiftPageChoice> giftPageChoices = [
+        new(FriendlyDailyGiftPage.Consumables, "消耗品"),
+        new(FriendlyDailyGiftPage.PlantingMaterials, "种植及材料"),
+        new(FriendlyDailyGiftPage.Creatures, "生物")
+    ];
     private readonly WorkbenchViewModel owner;
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     private FriendlyDailyNeighbor entry;
@@ -135,7 +151,7 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
     {
         this.owner = owner;
         this.entry = entry;
-        Capture = new UiCommand(async _ => await owner.PickFriendlyDailyGiftAsync(Name));
+        Capture = new UiCommand(async _ => await owner.PickFriendlyDailyGiftAsync(Name), () => GiftPage.HasValue);
         Clear = new UiCommand(_ => Replace(this.entry with { GiftTemplateRef = null }));
         Remove = new UiCommand(_ => owner.UpdateFriendlyDaily(this, this.entry, null));
     }
@@ -154,17 +170,28 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
                 // Let WPF finish committing the selection before saving can refresh the list.
                 renameOperation = null;
                 if (value != Name && Choices.Contains(value))
-                    Replace(entry with { Name = value, GiftTemplateRef = null });
+                    Replace(entry with { Name = value, GiftTemplateRef = null, GiftPage = null });
                 else
                     PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
             }, DispatcherPriority.DataBind);
         }
     }
     public string[] Choices { get; private set; } = [];
-    public bool Navigate { get => entry.Navigate; set => Replace(entry with { Navigate = value }); }
     public bool Chat { get => entry.Chat; set => Replace(entry with { Chat = value }); }
     public bool Gift { get => entry.Gift; set => Replace(entry with { Gift = value }); }
-    public bool Special { get => entry.Special; set => Replace(entry with { Special = value }); }
+    public string? SpecialLabel => entry.SpecialLabel;
+    public bool HasSpecial => SpecialLabel is not null;
+    public bool Special { get => entry.Special && HasSpecial; set => Replace(entry with { Special = value && HasSpecial }); }
+    public IReadOnlyList<GiftPageChoice> GiftPageChoices => giftPageChoices;
+    public FriendlyDailyGiftPage? GiftPage
+    {
+        get => entry.GiftPage;
+        set
+        {
+            if (value is { } page)
+                Replace(entry with { GiftPage = page });
+        }
+    }
     public bool HasGift => entry.GiftTemplateRef.HasValue;
     public BitmapSource? Thumbnail { get; private set; }
     public UiCommand Capture { get; }
@@ -183,6 +210,7 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
     internal void Refresh(FriendlyDailyNeighbor value, string[] choices)
     {
         entry = value;
+        Capture.Requery();
         if (!Choices.SequenceEqual(choices))
             Choices = choices;
         if (displayedTemplate != value.GiftTemplateRef)

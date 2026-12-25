@@ -4,14 +4,19 @@ using XXB.Core.Abstractions;
 
 namespace XXB.Desktop.Session;
 
-internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors)
+internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors, bool Navigate = false)
 {
-    internal static FriendlyDailyOptions Normalize(IEnumerable<FriendlyDailyNeighbor>? neighbors) =>
+    internal static FriendlyDailyOptions Normalize(IEnumerable<FriendlyDailyNeighbor>? neighbors, bool navigate = false) =>
         new((neighbors ?? [])
             .Where(row => row is not null && HouseFamilyAutomationCatalog.FamilyNames.Contains(row.Name))
             .DistinctBy(row => row.Name, StringComparer.Ordinal)
-            .Select(row => row.GiftTemplateRef == Guid.Empty ? row with { GiftTemplateRef = null } : row)
-            .ToArray());
+            .Select(row => row with
+            {
+                Special = row.Special && row.SpecialLabel is not null,
+                GiftTemplateRef = row.GiftTemplateRef == Guid.Empty ? null : row.GiftTemplateRef,
+                GiftPage = row.GiftPage is { } page && Enum.IsDefined(page) ? page : null
+            })
+            .ToArray(), navigate);
 }
 
 internal sealed partial class WorkingSession
@@ -20,6 +25,8 @@ internal sealed partial class WorkingSession
     private bool friendlyDailyCapturePending;
 
     public IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors => settings.FriendlyDaily?.Neighbors ?? [];
+    public IReadOnlyList<string> FriendlyDailyCompletedNeighbors { get; private set; } = [];
+    public bool FriendlyDailyNavigate => settings.FriendlyDaily?.Navigate ?? false;
 
     public string? FriendlyDailyGiftPath(Guid? templateRef) => templateRef is { } id && id != Guid.Empty
         ? Path.Combine(store.DataDirectory, "friendly-daily", $"{id:N}.png") : null;
@@ -32,11 +39,17 @@ internal sealed partial class WorkingSession
             previous.GetValueOrDefault(row.Name) != row.GiftTemplateRef ? row with { GiftTemplateRef = null } : row));
     }
 
+    public void SetFriendlyDailyNavigate(bool enabled)
+    {
+        EnsureFriendlyDailyEditable();
+        if (FriendlyDailyNavigate != enabled)
+            CommitFriendlyDailyNeighbors(FriendlyDailyNeighbors, enabled);
+    }
+
     public void SaveFriendlyDailyGift(string name, byte[] png)
     {
         EnsureFriendlyDailyEditable();
-        if (!FriendlyDailyNeighbors.Any(row => row.Name == name))
-            throw new InvalidOperationException("友邻已被移除，截图未保存。");
+        EnsureFriendlyDailyGiftPageSelected(name);
         var id = Guid.NewGuid();
         var path = FriendlyDailyGiftPath(id)!;
         try
@@ -55,9 +68,10 @@ internal sealed partial class WorkingSession
         }
     }
 
-    public async Task<CapturedFrame> CaptureFriendlyDailyGiftAsync()
+    public async Task<CapturedFrame> CaptureFriendlyDailyGiftAsync(string name)
     {
         EnsureFriendlyDailyEditable();
+        EnsureFriendlyDailyGiftPageSelected(name);
         if (friendlyDailyCapturePending || CalibrationRunning || PitCalibrationRunning ||
             HouseFamilyAutomationRunning || running.Keys.Any(module => module != ModuleId.Recognition))
             throw new InvalidOperationException("请先停止其他操作模块再截图。");
@@ -92,9 +106,17 @@ internal sealed partial class WorkingSession
             throw new InvalidOperationException("请先停止友邻日常再修改配置。");
     }
 
-    private void CommitFriendlyDailyNeighbors(IEnumerable<FriendlyDailyNeighbor> neighbors)
+    private void EnsureFriendlyDailyGiftPageSelected(string name)
     {
-        var options = FriendlyDailyOptions.Normalize(neighbors);
+        var neighbor = FriendlyDailyNeighbors.FirstOrDefault(row => row.Name == name)
+            ?? throw new InvalidOperationException("友邻已被移除，无法设置礼物截图。");
+        if (neighbor.GiftPage is null)
+            throw new InvalidOperationException($"{name}：请先选择礼物页数。");
+    }
+
+    private void CommitFriendlyDailyNeighbors(IEnumerable<FriendlyDailyNeighbor> neighbors, bool? navigate = null)
+    {
+        var options = FriendlyDailyOptions.Normalize(neighbors, navigate ?? FriendlyDailyNavigate);
         var previous = FriendlyDailyNeighbors;
         var candidate = settings with { FriendlyDaily = options };
         store.Write(SettingsFile, candidate);
@@ -128,6 +150,9 @@ internal sealed partial class WorkingSession
             return "请先完成礼物截图";
         if (!FriendlyDailyNeighbors.Any(row => row.HasImplementedStep))
             return "请为至少一位友邻勾选闲聊或礼物";
+        var missingPage = FriendlyDailyNeighbors.FirstOrDefault(row => row.Gift && row.GiftPage is null);
+        if (missingPage is not null)
+            return $"{missingPage.Name}：请先选择礼物页数";
         var missing = FriendlyDailyNeighbors.FirstOrDefault(row =>
             row.Gift && !File.Exists(FriendlyDailyGiftPath(row.GiftTemplateRef)));
         return missing is null ? null : $"{missing.Name}：请先设置礼物截图";
@@ -136,12 +161,20 @@ internal sealed partial class WorkingSession
     private Task<string> RunFriendlyDailyAsync(CancellationToken ct)
     {
         var snapshot = FriendlyDailyNeighbors.ToArray();
+        var navigate = FriendlyDailyNavigate;
         var gifts = snapshot.Where(row => row.Gift).ToDictionary(row => row.Name,
             row => FriendlyDailyGiftPath(row.GiftTemplateRef)!);
         var phase = new Progress<string>(value =>
         {
             if (!ct.IsCancellationRequested && IsModuleActive(ModuleId.FriendlyDaily))
                 SetPhase(ModuleId.FriendlyDaily, value);
+        });
+        var progress = new Progress<string>(name =>
+        {
+            if (ct.IsCancellationRequested || !IsModuleActive(ModuleId.FriendlyDaily))
+                return;
+            FriendlyDailyCompletedNeighbors = [..FriendlyDailyCompletedNeighbors, name];
+            Notify();
         });
         var report = new Progress<string>(message => Log(LogLevel.Normal, FriendlyDailyLabel, message));
         return Task.Run(async () =>
@@ -161,9 +194,16 @@ internal sealed partial class WorkingSession
                 var result = capture.Latest;
                 return result.IsFallback ? null : result.Frame;
             }, () => SafeMode, bytes, ct);
-            using var worker = new FriendlyDailyWorker(game, ((IProgress<string>)phase).Report,
-                ((IProgress<string>)report).Report);
-            return await worker.RunAsync(snapshot, ct);
+            var publishPhase = ((IProgress<string>)phase).Report;
+            var writeLog = ((IProgress<string>)report).Report;
+            var reviewNames = snapshot.Select(row => row.Name).ToArray();
+            IReadOnlyDictionary<string, FriendlyDailyChecks> checks;
+            using (var reviewGame = new FriendlyDailyReviewGame(game, reviewNames, ct))
+                checks = await new FriendlyDailyReviewWorker(reviewGame, publishPhase, writeLog).RunAsync(reviewNames, ct);
+
+            using var worker = new FriendlyDailyWorker(game, publishPhase, writeLog,
+                neighborCompleted: ((IProgress<string>)progress).Report);
+            return await worker.RunAsync(snapshot, ct, navigate, checks);
         }, ct);
     }
 }

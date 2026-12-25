@@ -1,5 +1,13 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib"
+                    xmlns:controls="clr-namespace:XXB.Desktop.Controls">
+    <GridLength x:Key="FriendlyDailyNeighborColumn">96</GridLength>
+    <sys:Double x:Key="FriendlyDailyStepsMaxWidth">362</sys:Double>
+    <GridLength x:Key="FriendlyDailySpecialColumn">96</GridLength>
+    <GridLength x:Key="FriendlyDailyRemoveColumn">36</GridLength>
+    <Thickness x:Key="FriendlyDailyStepsInset">18,0,4,0</Thickness>
+    <Thickness x:Key="FriendlyDailySpecialInset">14,0,0,0</Thickness>
     <DataTemplate x:Key="FriendlyDailyPage">
         <StackPanel DataContext="{Binding FriendlyDaily}" MaxWidth="880" HorizontalAlignment="Stretch">
             <DockPanel Margin="0,0,0,16">
@@ -7,17 +15,26 @@
                         FontFamily="Segoe MDL2 Assets" Command="{Binding AddFriendlyDailyNeighbor}"
                         IsEnabled="{Binding CanEditFriendlyDaily}" ToolTip="添加友邻"
                         AutomationProperties.Name="添加友邻" AutomationProperties.AutomationId="AddFriendlyDailyNeighbor" />
+                <controls:ToggleSwitch DockPanel.Dock="Right" Content="寻路" Style="{StaticResource Switch}"
+                                       Margin="0,0,12,0" VerticalAlignment="Center"
+                                       IsChecked="{Binding FriendlyDailyNavigate, Mode=TwoWay}"
+                                       IsEnabled="{Binding CanEditFriendlyDaily}"
+                                       AutomationProperties.AutomationId="FriendlyDailyNavigateSwitch"
+                                       ToolTip="开启后按列表顺序处理；自动寻路尚未实现" />
                 <TextBlock Text="友邻日常" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
             </DockPanel>
             <Grid Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="104" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="160" />
+                    <ColumnDefinition Width="{StaticResource FriendlyDailyNeighborColumn}" />
+                    <ColumnDefinition Width="*" MaxWidth="{StaticResource FriendlyDailyStepsMaxWidth}" />
+                    <ColumnDefinition Width="{StaticResource FriendlyDailySpecialColumn}" />
+                    <ColumnDefinition Width="{StaticResource FriendlyDailyRemoveColumn}" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="人物" Style="{StaticResource Supporting}" />
-                <TextBlock Text="步骤" Grid.Column="1" Margin="14,0" Style="{StaticResource Supporting}" />
-                <TextBlock Text="礼物截图" Grid.Column="2" Style="{StaticResource Supporting}" />
+                <TextBlock Text="友邻" Style="{StaticResource Supporting}" />
+                <TextBlock Text="步骤" Grid.Column="1" Margin="{StaticResource FriendlyDailyStepsInset}"
+                           Style="{StaticResource Supporting}" />
+                <TextBlock Text="专属" Grid.Column="2" Margin="{StaticResource FriendlyDailySpecialInset}"
+                           Style="{StaticResource Supporting}" />
             </Grid>
             <ItemsControl ItemsSource="{Binding FriendlyDailyRows}" IsEnabled="{Binding CanEditFriendlyDaily}"
                           AutomationProperties.AutomationId="FriendlyDailyNeighbors">
@@ -26,35 +43,76 @@
                         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,7">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="104" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="160" />
+                                    <ColumnDefinition Width="{StaticResource FriendlyDailyRemoveColumn}" />
                                 </Grid.ColumnDefinitions>
-                                <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Name, Mode=TwoWay}"
-                                          AutomationProperties.Name="友邻姓名" VerticalAlignment="Center" />
-                                <UniformGrid Grid.Column="1" Rows="1" Columns="4"
-                                             Margin="14,0,8,0" VerticalAlignment="Center">
-                                    <CheckBox Content="寻路" IsChecked="{Binding Navigate}" ToolTip="寻路尚未实现，本轮跳过" />
-                                    <CheckBox Content="闲聊" IsChecked="{Binding Chat}" />
-                                    <CheckBox Content="礼物" IsChecked="{Binding Gift}" />
-                                    <CheckBox Content="特殊" IsChecked="{Binding Special}" ToolTip="特殊尚未实现，本轮跳过" />
-                                </UniformGrid>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border Width="60" Height="36" Margin="0,0,8,0"
-                                            Background="{DynamicResource Soft}" CornerRadius="4">
-                                        <Image Source="{Binding Thumbnail}" Stretch="Uniform" Margin="2"
-                                               AutomationProperties.Name="礼物截图预览" />
-                                    </Border>
-                                    <Button Content="&#xE722;" Style="{StaticResource RegionIconButton}"
-                                            Command="{Binding Capture}" ToolTip="截取或替换礼物截图"
-                                            AutomationProperties.Name="截取礼物截图" />
-                                    <Button Content="&#xE894;" Style="{StaticResource RegionIconButton}"
-                                            Command="{Binding Clear}" IsEnabled="{Binding HasGift}"
-                                            ToolTip="清除礼物截图" AutomationProperties.Name="清除礼物截图" />
-                                    <Button Content="&#xE74D;" Style="{StaticResource RegionIconButton}"
-                                            Command="{Binding Remove}" ToolTip="移除此友邻"
-                                            AutomationProperties.Name="移除此友邻" />
-                                </StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="{StaticResource FriendlyDailyNeighborColumn}" />
+                                        <ColumnDefinition Width="*" MaxWidth="{StaticResource FriendlyDailyStepsMaxWidth}" />
+                                        <ColumnDefinition Width="{StaticResource FriendlyDailySpecialColumn}" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Name, Mode=TwoWay}"
+                                              AutomationProperties.Name="友邻姓名" VerticalAlignment="Center" />
+                                    <WrapPanel Grid.Column="1" Margin="{StaticResource FriendlyDailyStepsInset}" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal">
+                                            <CheckBox Content="闲聊" IsChecked="{Binding Chat}" Margin="0,0,24,0"
+                                                      VerticalAlignment="Center" />
+                                            <CheckBox Content="礼物" IsChecked="{Binding Gift}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="8,0,0,0">
+                                            <Grid Width="116" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                <ComboBox ItemsSource="{Binding GiftPageChoices}" DisplayMemberPath="Label"
+                                                          SelectedValuePath="Value" SelectedValue="{Binding GiftPage, Mode=TwoWay}"
+                                                          AutomationProperties.Name="礼物页数" ToolTip="礼物页数" />
+                                                <TextBlock Text="请选择种类" Margin="10,0,30,0" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource Muted}" IsHitTestVisible="False">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding GiftPage}" Value="{x:Null}">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+                                            <Button Width="42" Style="{StaticResource RegionIconButton}"
+                                                    Command="{Binding Capture}" ToolTip="截取或替换礼物截图"
+                                                    AutomationProperties.Name="截取礼物截图">
+                                                <Grid Width="34" Height="24">
+                                                    <TextBlock Text="&#xE722;" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding Thumbnail}" Value="{x:Null}">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <Image Source="{Binding Thumbnail}" Stretch="Uniform"
+                                                           AutomationProperties.Name="礼物截图预览" />
+                                                </Grid>
+                                            </Button>
+                                            <Button Content="&#xE894;" Style="{StaticResource RegionIconButton}"
+                                                    Command="{Binding Clear}" IsEnabled="{Binding HasGift}"
+                                                    ToolTip="清除礼物截图" AutomationProperties.Name="清除礼物截图" />
+                                        </StackPanel>
+                                    </WrapPanel>
+                                    <CheckBox Grid.Column="2" Content="{Binding SpecialLabel}" IsChecked="{Binding Special}"
+                                              Visibility="{Binding HasSpecial, Converter={StaticResource VisibleWhen}}"
+                                              Margin="{StaticResource FriendlyDailySpecialInset}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="尚未实现，本轮跳过" />
+                                </Grid>
+                                <Button Grid.Column="1" Content="&#xE74D;" Style="{StaticResource RegionIconButton}"
+                                        Command="{Binding Remove}" ToolTip="移除此友邻"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        AutomationProperties.Name="移除此友邻" />
                             </Grid>
                         </Border>
                     </DataTemplate>

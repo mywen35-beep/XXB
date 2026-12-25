@@ -86,7 +86,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             var document = store.Read<JsonElement>(SettingsFile);
             settings = document.ValueKind == JsonValueKind.Object ? document.Deserialize<Settings>() ?? Settings.Default : Settings.Default;
             if (settings.FriendlyDaily is { } daily)
-                settings = settings with { FriendlyDaily = FriendlyDailyOptions.Normalize(daily.Neighbors) };
+                settings = settings with { FriendlyDaily = FriendlyDailyOptions.Normalize(daily.Neighbors, daily.Navigate) };
             RestoreWoodSettings(document);
             var migrateSettings = false;
             if (document.ValueKind == JsonValueKind.Object &&
@@ -897,6 +897,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         else if (module == ModuleId.Dance)
         {
             ResetDanceJudgmentCounts();
+        }
+        else if (module == ModuleId.FriendlyDaily)
+        {
+            FriendlyDailyCompletedNeighbors = [];
         }
         running.Add(module, run);
         phases[module] = "正在初始化";

@@ -1324,6 +1324,11 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool IsDance => id == ModuleId.Dance;
     public bool IsFriendlyDaily => id == ModuleId.FriendlyDaily;
     public bool CanEditFriendlyDaily => IsFriendlyDaily && !IsRunning && !owner.FriendlyDailyPicking;
+    public bool FriendlyDailyNavigate
+    {
+        get => session.FriendlyDailyNavigate;
+        set => owner.SetFriendlyDailyNavigate(value);
+    }
     public ObservableCollection<FriendlyDailyRow> FriendlyDailyRows => owner.FriendlyDailyRows;
     public UiCommand AddFriendlyDailyNeighbor => owner.AddFriendlyDailyNeighbor;
     public bool ShowDanceOverlayDetails => IsDance;
@@ -1348,6 +1353,7 @@ internal sealed class ModuleRow : INotifyPropertyChanged
         ModuleId.Cooking => "批量烹饪运行中",
         ModuleId.Recognition => "获取统计运行中",
         ModuleId.Dance => "跳舞运行中",
+        ModuleId.FriendlyDaily => "友邻日常运行中",
         _ => Name
     };
     public string OverlayHotkeyLabel => Hotkey is { } hotkey ? $"  {hotkey}" : string.Empty;
@@ -1356,12 +1362,23 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     public bool ShowRecognitionOverlayDetails => IsRecognition;
     public bool ShowWoodOverlayDetails => IsWood;
     public bool ShowCookingOverlayDetails => IsCooking;
+    public bool ShowFriendlyDailyOverlayDetails => IsFriendlyDaily;
+    public string FriendlyDailyPendingSummary => FormatFriendlyDailyNames(session.FriendlyDailyNeighbors
+        .Where(neighbor => neighbor.HasImplementedStep)
+        .Select(neighbor => neighbor.Name)
+        .Except(session.FriendlyDailyCompletedNeighbors, StringComparer.Ordinal));
+    public string FriendlyDailyCompletedSummary => FormatFriendlyDailyNames(session.FriendlyDailyCompletedNeighbors);
+
+    private static string FormatFriendlyDailyNames(IEnumerable<string> names) =>
+        string.Join("、", names) is { Length: > 0 } summary ? summary : "无";
+
     public bool HasOverlayDetails => ShowFishingOverlayDetails ||
                                      ShowRecognitionOverlayDetails ||
                                      ShowWoodOverlayDetails ||
                                      ShowCookingOverlayDetails ||
-                                     ShowDanceOverlayDetails;
-    public bool ShowOverlayPhase => !IsWood || Phase != CurrentWoodPosition;
+                                     ShowDanceOverlayDetails ||
+                                     ShowFriendlyDailyOverlayDetails;
+    public bool ShowOverlayPhase => !IsFriendlyDaily && (!IsWood || Phase != CurrentWoodPosition);
     public string CurrentWoodPosition
     {
         get

@@ -1,0 +1,341 @@
+using System.Diagnostics;
+using System.IO;
+using NUnit.Framework;
+using OpenCvSharp;
+using XXB.Core.Abstractions;
+using XXB.Desktop.Session;
+
+[TestFixture]
+public sealed class FriendlyDailyReviewTests
+{
+    private static readonly string[] ConfiguredNames = ["萨飞里", "热贝尔", "云果"];
+    private static readonly FriendlyDailyReviewTiming Fast = new()
+    {
+        EscapeRetry = TimeSpan.FromMilliseconds(5),
+        MapOpen = TimeSpan.FromMilliseconds(10),
+        PortraitConfirmDelay = TimeSpan.FromMilliseconds(10),
+        PortraitOpen = TimeSpan.FromMilliseconds(10),
+        NameRetry = TimeSpan.FromMilliseconds(10),
+        NameConfirmWindow = TimeSpan.FromMilliseconds(250),
+        DragSettle = TimeSpan.FromMilliseconds(5),
+        CaptureTimeout = TimeSpan.FromSeconds(1)
+    };
+
+    [Test]
+    public async Task ChecksOnlyConfiguredNeighborsInTheirListOrderAndClosesTheMap()
+    {
+        var game = new ReviewGame { EscapeAfter = 2 };
+        var logs = new List<string>();
+        var phases = new List<string>();
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await new FriendlyDailyReviewWorker(game, phases.Add, logs.Add, Fast)
+            .RunAsync(ConfiguredNames, ct.Token);
+        var names = ConfiguredNames;
+        var actions = game.Inputs.Select(input => input.Action).ToArray();
+
+        Assert.That(game.Searches.Distinct(), Is.EqualTo(names));
+        Assert.That(game.Searches, Is.EqualTo(new[] {
+            names[0], names[0], names[0], names[1], names[1], names[2], names[2], names[2]
+        }));
+        Assert.That(actions, Is.EqualTo(new[] {
+            FriendlyDailyAction.Escape, FriendlyDailyAction.Escape, FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor,
+            FriendlyDailyAction.DragLeft, FriendlyDailyAction.Click, FriendlyDailyAction.Click,
+            FriendlyDailyAction.DragLeft, FriendlyDailyAction.DragRight, FriendlyDailyAction.Map
+        }));
+        Assert.That(game.MapOpen, Is.False);
+        Assert.That(game.LastFrame.Sequence, Is.GreaterThan(game.Inputs[^1].Frame.Sequence));
+        Assert.That(result.Keys, Is.EquivalentTo(names.Take(2)));
+        Assert.That(result[names[0]], Is.EqualTo(new FriendlyDailyChecks(true, false)));
+        Assert.That(result[names[1]], Is.EqualTo(new FriendlyDailyChecks(false, true)));
+        Assert.That(logs, Does.Contain($"{names[0]}：头像匹配 92.0%，参考坐标 (500, 935)，已发送点击"));
+        Assert.That(logs, Does.Contain($"{names[2]}：未找到头像，未核查"));
+        Assert.That(phases.Where(phase => phase.Contains("第 ")), Is.EqualTo(new[] {
+            $"正在核查：第 1/3 位（{names[0]}）",
+            $"正在核查：第 2/3 位（{names[1]}）",
+            $"正在核查：第 3/3 位（{names[2]}）"
+        }));
+        var mapClick = game.Inputs.Single(input => input.Action == FriendlyDailyAction.ClickAtCursor);
+        Assert.That(Stopwatch.GetElapsedTime(game.Inputs[2].Time, mapClick.Frame.CapturedContentTimestamp),
+            Is.GreaterThanOrEqualTo(Fast.MapOpen));
+        Assert.That(game.PortraitFrames[0].Sequence, Is.GreaterThan(mapClick.Frame.Sequence));
+        Assert.That(game.PortraitFrames[0].CapturedContentTimestamp, Is.GreaterThanOrEqualTo(mapClick.Time));
+        Assert.That(logs, Does.Contain("地图准备：已发送原地左键单击"));
+        var clicks = game.Inputs.Where(input => input.Action == FriendlyDailyAction.Click).ToArray();
+        Assert.That(clicks.Select(click => click.Point), Is.All.EqualTo(new FriendlyDailyPoint(500, 935)));
+        Assert.That(game.CheckFrames.Zip(clicks).All(pair =>
+            pair.First.Sequence > pair.Second.Frame.Sequence &&
+            Stopwatch.GetElapsedTime(pair.Second.Time, pair.First.CapturedContentTimestamp) >= Fast.PortraitOpen), Is.True);
+    }
+
+    [Test]
+    public async Task DoesNotRetryMapClickWhenTheCursorIsOutsideTheGame()
+    {
+        var name = ConfiguredNames[1];
+        var game = new ReviewGame { EscapeAfter = 0, CursorOverGame = false };
+        var logs = new List<string>();
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await new FriendlyDailyReviewWorker(game, _ => { }, logs.Add, Fast)
+            .RunAsync([name], ct.Token);
+
+        Assert.That(result.Keys, Is.EqualTo(new[] { name }));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] {
+            FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor, FriendlyDailyAction.Click, FriendlyDailyAction.Map
+        }));
+        Assert.That(logs.Any(message => message.Contains("原地左键未发送")), Is.True);
+    }
+
+    [Test]
+    public async Task RechecksPortraitAfterTheDelayAndClicksItsNewCoordinates()
+    {
+        var point = new FriendlyDailyPoint(620, 940);
+        var game = new ReviewGame
+        {
+            PortraitOnSearch = (_, count) => count == 1 ? new(new(500, 935), .92) : new(point, .97)
+        };
+        var logs = new List<string>();
+        var timing = Fast with { PortraitConfirmDelay = new FriendlyDailyReviewTiming().PortraitConfirmDelay };
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await new FriendlyDailyReviewWorker(game, _ => { }, logs.Add, timing)
+            .RunAsync([ConfiguredNames[0]], ct.Token);
+
+        Assert.That(game.PortraitFrames, Has.Count.EqualTo(2));
+        var first = game.PortraitFrames[0];
+        var confirmed = game.PortraitFrames[1];
+        var click = game.Inputs.Single(input => input.Action == FriendlyDailyAction.Click);
+        Assert.That(timing.PortraitConfirmDelay, Is.EqualTo(TimeSpan.FromMilliseconds(150)));
+        Assert.That(Stopwatch.GetElapsedTime(first.CapturedContentTimestamp, confirmed.CapturedContentTimestamp),
+            Is.GreaterThanOrEqualTo(timing.PortraitConfirmDelay));
+        Assert.That(confirmed.Sequence, Is.GreaterThan(first.Sequence));
+        Assert.That(click.Frame, Is.SameAs(confirmed));
+        Assert.That(click.Point, Is.EqualTo(point));
+        Assert.That(logs, Does.Contain($"{ConfiguredNames[0]}：头像匹配 97.0%，参考坐标 (620, 940)，已发送点击"));
+    }
+
+    [Test]
+    public async Task DisappearingPortraitIsNotClickedAndUsesTheExistingDragRetries()
+    {
+        var first = ConfiguredNames[0];
+        var next = ConfiguredNames[1];
+        var game = new ReviewGame
+        {
+            EscapeAfter = 0,
+            PortraitOnSearch = (name, count) => name == next || count == 1 ? new(new(500, 935), .92) : null
+        };
+        var logs = new List<string>();
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await new FriendlyDailyReviewWorker(game, _ => { }, logs.Add, Fast).RunAsync([first, next], ct.Token);
+
+        Assert.That(game.Searches, Is.EqualTo(new[] { first, first, first, first, next, next }));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] {
+            FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor, FriendlyDailyAction.DragLeft, FriendlyDailyAction.DragRight,
+            FriendlyDailyAction.Click, FriendlyDailyAction.Map
+        }));
+        Assert.That(result.Keys, Is.EqualTo(new[] { next }));
+        Assert.That(logs, Does.Contain($"{first}：头像复核未命中，未点击"));
+        Assert.That(logs, Does.Contain($"{first}：未找到头像，未核查"));
+    }
+
+    [Test]
+    public async Task WaitsForTheRightSideNameAndReadsChecksFromTheConfirmedFrame()
+    {
+        var name = ConfiguredNames[0];
+        var game = new ReviewGame { NameOnRead = (selected, read) => read == 1 ? "鹤玉" : selected };
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast).RunAsync([name], ct.Token);
+
+        Assert.That(result[name], Is.EqualTo(new FriendlyDailyChecks(true, false)));
+        Assert.That(game.Inputs.Count(input => input.Action == FriendlyDailyAction.Click), Is.EqualTo(1));
+        Assert.That(game.NameFrames, Has.Count.EqualTo(2));
+        var first = game.NameFrames[0].Frame;
+        var confirmed = game.NameFrames[1].Frame;
+        Assert.That(confirmed.Sequence, Is.GreaterThan(first.Sequence));
+        Assert.That(Stopwatch.GetElapsedTime(first.CapturedContentTimestamp, confirmed.CapturedContentTimestamp),
+            Is.GreaterThanOrEqualTo(Fast.NameRetry));
+        Assert.That(game.CheckFrames.Single(), Is.SameAs(confirmed));
+    }
+
+    [TestCase("鹤玉", "右侧最后识别为「鹤玉」")]
+    [TestCase(null, "未识别到右侧姓名")]
+    public async Task LeavesUnconfirmedNeighborUncheckedAndContinues(string? actual, string detail)
+    {
+        var first = ConfiguredNames[0];
+        var next = ConfiguredNames[1];
+        var game = new ReviewGame { NameOnRead = (selected, _) => selected == first ? actual : selected };
+        var logs = new List<string>();
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await new FriendlyDailyReviewWorker(game, _ => { }, logs.Add, Fast).RunAsync([first, next], ct.Token);
+
+        Assert.That(result.Keys, Is.EqualTo(new[] { next }));
+        Assert.That(result[next], Is.EqualTo(new FriendlyDailyChecks(false, true)));
+        Assert.That(game.NameFrames.Count(entry => entry.Selected == first), Is.GreaterThan(1));
+        Assert.That(game.CheckFrames.Single(), Is.SameAs(game.NameFrames.Single(entry => entry.Selected == next).Frame));
+        Assert.That(logs, Does.Contain($"{first}：{detail}，未核查"));
+        Assert.That(game.MapOpen, Is.False);
+    }
+
+    [TestCase(5, true)]
+    [TestCase(6, false)]
+    public async Task EscapeRetryIsCappedAtFiveButSearchesAfterTheLastPress(int revealAfter, bool opens)
+    {
+        var game = new ReviewGame { EscapeAfter = revealAfter };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        if (opens)
+            await worker.RunAsync(ConfiguredNames, ct.Token);
+        else
+            Assert.That(Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync(ConfiguredNames, ct.Token))!.Message,
+                Does.Contain("按 Esc 5 次"));
+
+        var escapes = game.Inputs.Where(input => input.Action == FriendlyDailyAction.Escape).ToArray();
+        Assert.That(escapes.Length, Is.EqualTo(5));
+        Assert.That(game.EscapeFrames.Count, Is.EqualTo(6));
+        Assert.That(game.Inputs.Count(input => input.Action == FriendlyDailyAction.Map), Is.EqualTo(opens ? 2 : 0));
+        Assert.That(game.Inputs.Count(input => input.Action == FriendlyDailyAction.ClickAtCursor), Is.EqualTo(opens ? 1 : 0));
+        Assert.That(game.EscapeFrames.Skip(1).Zip(escapes).All(pair =>
+            Stopwatch.GetElapsedTime(pair.Second.Time, pair.First.CapturedContentTimestamp) >= Fast.EscapeRetry), Is.True);
+    }
+
+    [Test]
+    public void CancellationDoesNotSendFurtherInput()
+    {
+        using var ct = new CancellationTokenSource();
+        var game = new ReviewGame { OnInput = _ => ct.Cancel() };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+        Assert.CatchAsync<OperationCanceledException>(() => worker.RunAsync(ConfiguredNames, ct.Token));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] { FriendlyDailyAction.Escape }));
+    }
+
+    [Test]
+    public void CancellationAfterOpeningMapDoesNotClickOrSearch()
+    {
+        using var ct = new CancellationTokenSource();
+        var game = new ReviewGame { EscapeAfter = 0, OnInput = _ => ct.Cancel() };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+
+        Assert.CatchAsync<OperationCanceledException>(() => worker.RunAsync(ConfiguredNames, ct.Token));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] { FriendlyDailyAction.Map }));
+        Assert.That(game.PortraitFrames, Is.Empty);
+    }
+
+    [Test]
+    public void ReusedImagesDoNotConsumeEscapeAttempts()
+    {
+        var game = new ReviewGame { Freeze = true };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { },
+            Fast with { CaptureTimeout = TimeSpan.FromMilliseconds(70) });
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.RunAsync(ConfiguredNames, CancellationToken.None))!.Message,
+            Does.Contain("未取得新的游戏画面"));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] { FriendlyDailyAction.Escape }));
+    }
+
+    [Test]
+    public void ReadsOnlyYellowCheckShapesInTheTwoMappedRegions()
+    {
+        var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");
+        using var esc = Cv2.ImRead(Path.Combine(assets, "map-esc.png"));
+        using var source = Cv2.ImRead(Path.Combine(assets, "map-check.png"));
+        Assert.That(esc.Empty() || source.Empty(), Is.False);
+        using var mask = new Mat();
+        FriendlyDailyReviewGame.ExtractYellow(source, mask);
+        Assert.That(Cv2.CountNonZero(mask), Is.InRange(100, 250));
+
+        const int offsetX = 11;
+        const int offsetY = 29;
+        using var native = new Mat(1080 + offsetY, 1920 + offsetX, MatType.CV_8UC4, new Scalar(190, 110, 65, 255));
+        var frame = new CapturedFrame(1, native.Width, native.Height, ReadOnlyMemory<byte>.Empty)
+        {
+            ClientAreaInFrame = new(offsetX, offsetY, 1920, 1080)
+        };
+        using var chat = new Mat(native, new Rect(offsetX + 1645, offsetY + 660, mask.Width, mask.Height));
+        using var gift = new Mat(native, new Rect(offsetX + 1648, offsetY + 710, mask.Width, mask.Height));
+        using var outside = new Mat(native, new Rect(offsetX + 1648, offsetY + 740, mask.Width, mask.Height));
+        var yellow = new Scalar(95, 240, 255, 255);
+        outside.SetTo(yellow, mask);
+        Assert.That(Read(), Is.EqualTo(new FriendlyDailyChecks(false, false)));
+        chat.SetTo(yellow, mask);
+        gift.SetTo(yellow);
+        Assert.That(Read(), Is.EqualTo(new FriendlyDailyChecks(true, false)));
+        gift.SetTo(new Scalar(245, 245, 245, 255));
+        gift.SetTo(yellow, mask);
+        Assert.That(Read(), Is.EqualTo(new FriendlyDailyChecks(true, true)));
+        chat.SetTo(new Scalar(35, 35, 35, 255));
+        Assert.That(Read(), Is.EqualTo(new FriendlyDailyChecks(false, true)));
+
+        FriendlyDailyChecks Read() => FriendlyDailyReviewGame.MatchChecks(native, frame, mask, CancellationToken.None);
+    }
+
+    private sealed class ReviewGame : IFriendlyDailyReviewGame
+    {
+        private string candidate = "";
+        private string selected = "";
+        private int nameReads;
+        private int escapePresses;
+        public int EscapeAfter { get; init; } = 2;
+        public Action<FriendlyDailyAction>? OnInput { get; init; }
+        public Func<string, int, FriendlyDailyPortraitHit?>? PortraitOnSearch { get; init; }
+        public Func<string, int, string?>? NameOnRead { get; init; }
+        public bool CursorOverGame { get; init; } = true;
+        public bool Freeze { get; init; }
+        public bool MapOpen { get; private set; }
+        public List<string> Searches { get; } = [];
+        public List<CapturedFrame> EscapeFrames { get; } = [];
+        public List<CapturedFrame> PortraitFrames { get; } = [];
+        public List<(string Selected, CapturedFrame Frame)> NameFrames { get; } = [];
+        public List<CapturedFrame> CheckFrames { get; } = [];
+        public List<(FriendlyDailyAction Action, FriendlyDailyPoint Point, CapturedFrame Frame, long Time)> Inputs { get; } = [];
+        public CapturedFrame LastFrame { get; private set; } = new(0, 1920, 1080, ReadOnlyMemory<byte>.Empty);
+        public CapturedFrame? LatestFrame => Freeze && LastFrame.Sequence > 0 ? LastFrame : LastFrame = LastFrame with
+        {
+            Sequence = LastFrame.Sequence + 1,
+            CapturedContentTimestamp = Stopwatch.GetTimestamp()
+        };
+
+        public bool HasEscapeHint(CapturedFrame frame, CancellationToken ct)
+        {
+            EscapeFrames.Add(frame);
+            return escapePresses >= EscapeAfter;
+        }
+
+        public FriendlyDailyPortraitHit? FindPortrait(CapturedFrame frame, string name, CancellationToken ct)
+        {
+            Assert.That(MapOpen, Is.True);
+            PortraitFrames.Add(frame);
+            Searches.Add(name);
+            candidate = name;
+            if (PortraitOnSearch is { } search)
+                return search(name, Searches.Count);
+            return name == ConfiguredNames[2] || (name == ConfiguredNames[0] && Searches.Count == 1)
+                ? null : new(new(500, 935), .92);
+        }
+
+        public string? ReadSelectedName(CapturedFrame frame, CancellationToken ct)
+        {
+            NameFrames.Add((selected, frame));
+            return NameOnRead is { } read ? read(selected, ++nameReads) : selected;
+        }
+
+        public FriendlyDailyChecks ReadChecks(CapturedFrame frame, CancellationToken ct)
+        {
+            CheckFrames.Add(frame);
+            return selected == ConfiguredNames[0] ? new(true, false) : new(false, true);
+        }
+
+        public Task<bool> ActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point, CancellationToken ct)
+        {
+            Inputs.Add((action, point, frame, Stopwatch.GetTimestamp()));
+            if (action == FriendlyDailyAction.Escape)
+                escapePresses++;
+            if (action == FriendlyDailyAction.Map)
+                MapOpen = !MapOpen;
+            if (action == FriendlyDailyAction.Click)
+            {
+                selected = candidate;
+                nameReads = 0;
+            }
+            OnInput?.Invoke(action);
+            return Task.FromResult(action != FriendlyDailyAction.ClickAtCursor || CursorOverGame);
+        }
+    }
+}

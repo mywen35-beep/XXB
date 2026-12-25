@@ -7,18 +7,21 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
 using XXB.Desktop;
 using XXB.Desktop.Controls;
 using XXB.Desktop.Session;
 using XXB.Desktop.ViewModels;
 using XXB.Desktop.Views;
+using XXB.Windows.Capture;
 using XXB.Windows.Storage;
 
 internal static partial class Program
 {
     private static void TestFriendlyDailyPage(MainWindow window, WorkbenchViewModel viewModel)
     {
+        var normalWidth = window.Width;
         window.Width = window.MinWidth;
         window.Height = window.MinHeight;
         window.UpdateLayout();
@@ -45,34 +48,96 @@ internal static partial class Program
         var add = FindVisual<Button>(window,
             button => AutomationProperties.GetAutomationId(button) == "AddFriendlyDailyNeighbor")
             ?? throw new InvalidOperationException("The Add Neighbor button was not rendered.");
+        var navigate = FindVisual<ToggleSwitch>(window,
+            toggle => AutomationProperties.GetAutomationId(toggle) == "FriendlyDailyNavigateSwitch")
+            ?? throw new InvalidOperationException("The global navigation switch was not rendered.");
+        Check(PumpUntil(() => list.IsLoaded && navigate.IsLoaded && add.IsLoaded, 1500),
+            "the Friendly Daily controls are loaded before editing settings");
+        Check(navigate.IsChecked == false && navigate.TranslatePoint(new Point(), pageScroll).Y <
+            list.TranslatePoint(new Point(), pageScroll).Y, "the global navigation switch is off and above the list");
+        navigate.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        Check(viewModel.Session.FriendlyDailyNavigate, "the global navigation switch updates the module setting");
         add.Command.Execute(null);
         add.Command.Execute(null);
         window.UpdateLayout();
         Check(list.Items.Count == 2, "two added neighbors appear in the configuration page");
         var row = (FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(0);
-        var picker = FindVisual<ComboBox>(row)
+        var picker = FindVisual<ComboBox>(row, box => AutomationProperties.GetName(box) == "友邻姓名")
             ?? throw new InvalidOperationException("The neighbor picker was not rendered.");
+        Check(PumpUntil(() => picker.IsLoaded, 1500), "the added neighbor row is loaded before editing");
         var steps = Descendants(row).OfType<CheckBox>().ToArray();
+        var giftPage = FindVisual<ComboBox>(row, box => AutomationProperties.GetName(box) == "礼物页数")
+            ?? throw new InvalidOperationException("The gift page selector was not rendered.");
         var capture = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "截取礼物截图")
             ?? throw new InvalidOperationException("The gift capture button was not rendered.");
         var remove = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "移除此友邻")
             ?? throw new InvalidOperationException("The Remove Neighbor button was not rendered.");
-        Check(steps.Select(step => step.Content).SequenceEqual(new[] { "寻路", "闲聊", "礼物", "特殊" }) &&
-            picker.TranslatePoint(new Point(), pageScroll).X < steps[0].TranslatePoint(new Point(), pageScroll).X &&
-            steps[^1].TranslatePoint(new Point(), pageScroll).X < capture.TranslatePoint(new Point(), pageScroll).X &&
-            remove.TranslatePoint(new Point(remove.ActualWidth, 0), pageScroll).X <= pageScroll.ViewportWidth + 1,
-            "the person, steps and gift controls fit in three columns at minimum width");
+        double Left(FrameworkElement control) => control.TranslatePoint(new Point(), pageScroll).X;
+        double Top(FrameworkElement control) => control.TranslatePoint(new Point(), pageScroll).Y;
+        double Right(FrameworkElement control) =>
+            control.TranslatePoint(new Point(control.ActualWidth, 0), pageScroll).X;
+        TextBlock Header(string text) => FindVisual<TextBlock>(pageScroll, block => block.Text == text && block.IsVisible)
+            ?? throw new InvalidOperationException($"The {text} column header was not rendered.");
+        var neighborHeader = Header("友邻");
+        var stepsHeader = Header("步骤");
+        var specialHeader = Header("专属");
+        var clear = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "清除礼物截图")
+            ?? throw new InvalidOperationException("The Clear Gift button was not rendered.");
+        var chatGiftGap = Left(steps[1]) - Right(steps[0]);
+        bool NeighborGapFits() => Left(steps[0]) - Right(picker) is >= 16 and <= 20;
+        bool RemoveAtRowEnd() => Right(steps[2]) <= Left(remove) &&
+            Math.Abs(Right(remove) - Right(row)) <= 1 && Right(remove) <= pageScroll.ViewportWidth + 1;
+        Check(steps.Select(step => step.Content).SequenceEqual(new[] { "闲聊", "礼物", "好运猜石" }) &&
+            steps[2].Visibility == Visibility.Visible &&
+            NeighborGapFits() && chatGiftGap is >= 20 and <= 28 &&
+            (Right(steps[1]) < Left(giftPage) || Top(giftPage) >= Top(steps[1]) + steps[1].ActualHeight - 1) &&
+            Right(giftPage) < Left(capture) &&
+            Right(capture) <= Left(clear) && Right(clear) <= Left(steps[2]) &&
+            RemoveAtRowEnd(),
+            $"compact gift controls fit (chat/gift gap {chatGiftGap}, gift right {Right(steps[1])}, " +
+            $"page {Left(giftPage)}-{Right(giftPage)}, capture {Left(capture)}-{Right(capture)}, " +
+            $"clear {Left(clear)}-{Right(clear)}, special {Left(steps[2])}-{Right(steps[2])}, " +
+            $"remove {Left(remove)}-{Right(remove)}, viewport {pageScroll.ViewportWidth})");
+        bool HeadersAlign() => Math.Abs(Left(neighborHeader) - Left(picker)) <= 1 &&
+            Math.Abs(Left(stepsHeader) - Left(steps[0])) <= 1 &&
+            Math.Abs(Left(specialHeader) - Left(steps[2])) <= 1;
+        Check(HeadersAlign(), "the neighbor, steps, and special headers align at minimum width");
+        foreach (var width in new[] { normalWidth, normalWidth + 280 })
+        {
+            window.Width = width;
+            window.UpdateLayout();
+            var specialGap = Left(steps[2]) - Right(clear);
+            Check(HeadersAlign() && NeighborGapFits() && RemoveAtRowEnd() &&
+                Right(steps[1]) < Left(giftPage) && Math.Abs(Top(giftPage) - Top(steps[1])) <= 1 &&
+                specialGap is >= 16 and <= 34,
+                $"the columns are spaced and remove stays at the row end at width {width} (special gap {specialGap})");
+        }
+        window.Width = window.MinWidth;
+        window.UpdateLayout();
 
+        Check(giftPage.Items.OfType<FriendlyDailyRow.GiftPageChoice>().Select(choice => choice.Label)
+            .SequenceEqual(new[] { "消耗品", "种植及材料", "生物" }) &&
+            giftPage.SelectedIndex == -1 && !capture.IsEnabled,
+            "the three categories start unselected and capture is disabled");
+        var selectByMouse = typeof(ComboBox).GetMethod("NotifyComboBoxItemMouseUp", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("The WPF dropdown mouse selection handler was not found.");
+        giftPage.SetCurrentValue(ComboBox.IsDropDownOpenProperty, true);
+        Check(PumpUntil(() => giftPage.ItemContainerGenerator.ContainerFromIndex(1) is ComboBoxItem, 1000),
+            "the dropdown renders a selectable gift category");
+        selectByMouse.Invoke(giftPage, [giftPage.ItemContainerGenerator.ContainerFromIndex(1)]);
+        Check(PumpUntil(() => capture.IsEnabled && viewModel.Session.FriendlyDailyNeighbors is
+                [{ GiftPage: FriendlyDailyGiftPage.PlantingMaterials }, { GiftPage: null }], 1000),
+            "selecting a category enables capture and changes only the selected neighbor");
+
+        steps[0].SetCurrentValue(ToggleButton.IsCheckedProperty, true);
         steps[1].SetCurrentValue(ToggleButton.IsCheckedProperty, true);
         steps[2].SetCurrentValue(ToggleButton.IsCheckedProperty, true);
-        Check(viewModel.Session.FriendlyDailyNeighbors is [{ Chat: true, Gift: true }, { Chat: false, Gift: false }],
+        Check(viewModel.Session.FriendlyDailyNeighbors is [{ Chat: true, Gift: true, Special: true }, { Chat: false, Gift: false, Special: false }],
             "step checkboxes update only the selected neighbor");
 
         var original = viewModel.Session.FriendlyDailyNeighbors[0].Name;
         var other = viewModel.Session.FriendlyDailyNeighbors[1].Name;
-        var next = picker.Items.OfType<string>().First(name => name != original);
-        var selectByMouse = typeof(ComboBox).GetMethod("NotifyComboBoxItemMouseUp", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("The WPF dropdown mouse selection handler was not found.");
+        const string next = "缇卡";
         void ChangeNeighbor(string previous, string name)
         {
             Check(PumpUntil(() => picker.IsLoaded, 1000), "the neighbor picker is loaded before opening");
@@ -89,22 +154,36 @@ internal static partial class Program
             window.UpdateLayout();
             Check(ReferenceEquals(list.ItemContainerGenerator.ContainerFromIndex(0), row) &&
                 Equals(picker.SelectedItem, name) &&
-                viewModel.Session.FriendlyDailyNeighbors is [{ Chat: true, Gift: true }, { Chat: false, Gift: false }] &&
+                viewModel.Session.FriendlyDailyNeighbors is [{ Chat: true, Gift: true, GiftPage: null }, { Chat: false, Gift: false }] &&
+                giftPage.SelectedIndex == -1 && !capture.IsEnabled &&
                 viewModel.Session.FriendlyDailyNeighbors[1].Name == other &&
                 !picker.Items.Contains(other),
                 "changing neighbor keeps the row, selection, step flags and unique choices");
             var secondRow = (FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(1);
-            var secondPicker = FindVisual<ComboBox>(secondRow);
+            var secondPicker = FindVisual<ComboBox>(secondRow, box => AutomationProperties.GetName(box) == "友邻姓名");
             Check(secondPicker is not null && Equals(secondPicker.SelectedItem, other) &&
                 secondPicker.Items.Contains(previous) && !secondPicker.Items.Contains(name),
                 "the other dropdown releases the old name and excludes the new name");
         }
         ChangeNeighbor(original, next);
+        Check(steps[2].Visibility == Visibility.Collapsed && steps[2].IsChecked == false &&
+            !viewModel.Session.FriendlyDailyNeighbors[0].Special,
+            "a neighbor without a special step has no visible checkbox or saved selection");
+        var otherSpecial = FindVisual<CheckBox>((FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(1),
+            step => Equals(step.Content, "探险"));
+        Check(otherSpecial is { IsVisible: true } && Math.Abs(Left(specialHeader) - Left(otherSpecial)) <= 1,
+            "a blank special cell does not shift the next row's checkbox");
         ChangeNeighbor(next, original);
+        Check(steps[2].Visibility == Visibility.Visible && Equals(steps[2].Content, "好运猜石") &&
+            steps[2].IsChecked == false, "switching back restores the named checkbox without a stale selection");
 
         remove.Command.Execute(null);
         Check(viewModel.Session.FriendlyDailyNeighbors is [{ Chat: false, Gift: false }],
             "removing a row preserves the other neighbor");
+        Check(navigate.IsChecked == true && viewModel.Session.FriendlyDailyNavigate,
+            "editing neighbors does not change the global navigation setting");
+        navigate.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+        Check(!viewModel.Session.FriendlyDailyNavigate, "the global navigation switch can be turned off");
 
         viewModel.Navigate.Execute("Run");
         viewModel.SelectedModule = viewModel.FriendlyDaily;
@@ -113,6 +192,140 @@ internal static partial class Program
                 control => AutomationProperties.GetAutomationId(control) == "FriendlyDailyNeighbors") is null &&
             FindVisual<Button>(window, button => ReferenceEquals(button.Command, viewModel.FriendlyDaily.Toggle)) is not null,
             "the Run page keeps the module toggle without duplicating its configuration list");
+    }
+
+    private static void TestFriendlyDailyOverlay()
+    {
+        var app = new App();
+        app.InitializeComponent();
+        var title = $"Friendly Daily overlay {Guid.NewGuid():N}";
+        using var target = StartWindowTarget(title);
+
+        RunningStatusOverlayView[] Overlays() => app.Windows.OfType<Window>()
+            .Select(window => window.Content).OfType<Grid>()
+            .SelectMany(grid => grid.Children.OfType<RunningStatusOverlayView>()).ToArray();
+        static IEnumerable<TextBlock> OverlayText(DependencyObject root) => root is TextBlock text
+            ? [text]
+            : LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().SelectMany(OverlayText);
+        bool HasText(RunningStatusOverlayView overlay, string text) =>
+            OverlayText(overlay).Any(block => block.Text == text);
+        string[] DetailLines(RunningStatusOverlayView overlay) =>
+            OverlayText(overlay).FirstOrDefault(block =>
+                block.Text.StartsWith("运行状态：", StringComparison.Ordinal))?.Parent is StackPanel details
+            ? details.Children.OfType<TextBlock>().Select(block => block.Text).ToArray()
+            : [];
+        WorkbenchViewModel? viewModel = null;
+
+        try
+        {
+            using var capture = new PrintWindowCapture();
+            var identity = WaitForTarget(capture, target, title);
+            Check(WindowGeometry.TryResolveWindow(identity, out var handle, out var processId),
+                "Friendly Daily: resolve the test game window by identity");
+            var session = new FriendlyDailyOverlaySession(identity,
+                new CapturedFrame(0, 1, 1, new byte[4], handle, processId));
+            viewModel = new WorkbenchViewModel(session);
+            Check(Overlays().Length == 0, "Friendly Daily: the idle overlay starts hidden");
+            session.SetModuleRunning(ModuleId.FriendlyDaily, true);
+            Check(PumpUntil(() => Overlays() is [var visual, var interactive] &&
+                HasText(visual, "友邻日常运行中") && HasText(interactive, "友邻日常运行中"), 1500),
+                $"Friendly Daily: both overlay layers mount even when idle display is disabled (layers={Overlays().Length})");
+            var overlay = Overlays()[0];
+            Check(RunningStatusOverlayView.GetIsDetailsExpanded(overlay) &&
+                DetailLines(overlay).SequenceEqual(
+                    ["运行状态：等待友邻提示（剩余 2 位）", "待完成友邻：热贝尔、云果", "已完成友邻：无"]),
+                $"Friendly Daily: details show only the three requested lines (lines={string.Join(" | ", DetailLines(overlay))})");
+
+            session.SetPhase("云果：查找礼物");
+            Check(PumpUntil(() => HasText(overlay, "运行状态：云果：查找礼物") &&
+                    HasText(overlay, "待完成友邻：热贝尔、云果"), 1000),
+                "Friendly Daily: the current neighbor remains pending during its steps");
+            session.Complete("云果");
+            Check(PumpUntil(() => HasText(overlay, "待完成友邻：热贝尔") &&
+                    HasText(overlay, "已完成友邻：云果"), 1000),
+                "Friendly Daily: a completed neighbor moves between lists");
+            session.Complete("热贝尔");
+            Check(PumpUntil(() => HasText(overlay, "待完成友邻：无") &&
+                    HasText(overlay, "已完成友邻：云果、热贝尔"), 1000),
+                "Friendly Daily: all completed names appear in completion order");
+
+            session.SetModuleRunning(ModuleId.FriendlyDaily, false);
+            Check(Overlays().Length == 0, "Friendly Daily: stopping hides the layer with idle display disabled");
+            session.SetModuleRunning(ModuleId.FriendlyDaily, true);
+            Check(PumpUntil(() => Overlays() is [var restarted, _] &&
+                    HasText(restarted, "待完成友邻：热贝尔、云果") && HasText(restarted, "已完成友邻：无"), 1000),
+                "Friendly Daily: a new run resets both lists");
+            session.SetRunningOverlayAppearance(session.RunningOverlayAppearance with { ShowWhenIdle = true });
+            session.SetModuleRunning(ModuleId.FriendlyDaily, false);
+            Check(PumpUntil(() => Overlays() is [var idle, _] && HasText(idle, "无运行模块"), 1500),
+                "Friendly Daily: stopping restores idle content when idle display is enabled");
+        }
+        finally
+        {
+            viewModel?.DisposeFloatingOverlay();
+            CloseWindowTarget(target);
+            app.Shutdown();
+        }
+    }
+
+    private sealed class FriendlyDailyOverlaySession(WindowIdentity target, CapturedFrame frame) : IWorkbenchSession
+    {
+        private bool running;
+        private string phase = "待启动";
+        private long sequence;
+        public event EventHandler? Changed;
+        public event Action<LogEntry>? LogAdded { add { } remove { } }
+        public event Action? DanceJudgmentCountsChanged { add { } remove { } }
+        public WindowTarget Target { get; } = new("test", "Overlay target");
+        public IReadOnlyList<WindowTarget> Targets => [Target];
+        public bool SafeMode => false;
+        public bool PreviewVisible => false;
+        public bool RunningStatusOverlayEnabled => true;
+        public RunningOverlayOptions RunningOverlayAppearance { get; private set; } =
+            RunningOverlayOptions.Default with { ShowWhenIdle = false, AnimateTransitions = false };
+        public WindowIdentity FloatingOverlayTarget => target;
+        public CapturedFrame? LatestCapturedFrame => running ? frame with { Sequence = ++sequence } : null;
+        public IReadOnlyList<LogEntry> Logs => [];
+        public IReadOnlyList<RecognitionCountGroup> RecognitionGroups => [];
+        public IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors { get; } =
+            [new("热贝尔", Chat: true), new("伊佐奇", Special: true), new("云果", Gift: true)];
+        public IReadOnlyList<string> FriendlyDailyCompletedNeighbors { get; private set; } = [];
+        public ModuleState GetModule(ModuleId module) => module == ModuleId.FriendlyDaily
+            ? new(module, running, phase)
+            : new(module, false, "待启动");
+        public ModuleHotkey? GetModuleHotkey(ModuleId module) => null;
+        public InferenceOptions GetInference(InferenceTask task) => new(Backend.CPU, 50);
+        public string? ApplyRegion(RecognitionRegion kind, WindowRegion region) => null;
+        public void SetModuleHotkey(ModuleId module, ModuleHotkey? hotkey) { }
+        public void SelectTarget(WindowTarget value) { }
+        public void SetInference(InferenceTask task, InferenceOptions options) { }
+        public void SetSafeMode(bool enabled) { }
+        public void SetPreview(bool enabled) { }
+        public void StopAll() => SetModuleRunning(ModuleId.FriendlyDaily, false);
+        public void SetModuleRunning(ModuleId module, bool value)
+        {
+            if (module != ModuleId.FriendlyDaily)
+                return;
+            running = value;
+            if (value)
+                FriendlyDailyCompletedNeighbors = [];
+            SetPhase(value ? "等待友邻提示（剩余 2 位）" : "已停止");
+        }
+        public void Complete(string name)
+        {
+            FriendlyDailyCompletedNeighbors = [..FriendlyDailyCompletedNeighbors, name];
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        public void SetPhase(string value)
+        {
+            phase = value;
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        public void SetRunningOverlayAppearance(RunningOverlayOptions options)
+        {
+            RunningOverlayAppearance = options;
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private static void TestFishingRunSwitches()

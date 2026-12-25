@@ -147,6 +147,29 @@ public sealed class FishingInput
         finally { SendMouse(4); }
     }
 
+    internal static bool ClickAtCursor(CapturedFrame frame, bool safeMode)
+    {
+        const int leftButtonVirtualKey = 0x01;
+        const uint rootAncestor = 2;
+        if (safeMode || !IsForeground(frame) || !GetCursorPos(out var cursor))
+            return false;
+
+        var hovered = WindowFromPoint(cursor);
+        if (hovered != frame.Window && (hovered == 0 || GetAncestor(hovered, rootAncestor) != frame.Window))
+            return false;
+        if (!TryGetClientSize(frame.Window, out var width, out var height) ||
+            !ScreenToClient(frame.Window, ref cursor) ||
+            cursor.X < 0 || cursor.X >= width || cursor.Y < 0 || cursor.Y >= height ||
+            (GetAsyncKeyState(leftButtonVirtualKey) & 0x8000) != 0 || !IsForeground(frame))
+            return false;
+
+        if (!SendMouse(2))
+            return false;
+        if (!SendMouse(4) && !SendMouse(4))
+            throw new InvalidOperationException("无法释放原地单击的鼠标左键。");
+        return true;
+    }
+
     public bool ScrollWheelDownReferencePoint(
         CapturedFrame frame,
         double referenceX,
@@ -170,6 +193,63 @@ public sealed class FishingInput
             return false;
 
         return SendMouseWheel(-MouseWheelDelta * notchCount);
+    }
+
+    internal static async Task<bool> DragReferencePointsAsync(CapturedFrame frame, double fromX, double toX,
+        double y, Func<bool> canContinue, CancellationToken ct)
+    {
+        const int steps = 16;
+        const uint absoluteVirtualMove = 0x8000 | 0x4000 | 0x0001;
+        ct.ThrowIfCancellationRequested();
+        if (!canContinue() ||
+            !TryScreenPoint(fromX, out var start) || !TryScreenPoint(toX, out var end))
+            return false;
+
+        var left = GetSystemMetrics(76);
+        var top = GetSystemMetrics(77);
+        var width = GetSystemMetrics(78);
+        var height = GetSystemMetrics(79);
+        if (width <= 0 || height <= 0 ||
+            !WithinDesktop(start) || !WithinDesktop(end) ||
+            !SetCursorPos(start.X, start.Y) || !canContinue() || !SendMouse(2))
+            return false;
+
+        try
+        {
+            for (var i = 1; i <= steps; i++)
+            {
+                await Task.Delay(16, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                if (!canContinue())
+                    return false;
+                var x = start.X + (end.X - start.X) * i / steps;
+                // Inject intermediate absolute events so the game sees a drag rather than a cursor jump.
+                if (!SendMouse(absoluteVirtualMove, Normalize(x, left, width), Normalize(start.Y, top, height)))
+                    return false;
+            }
+            await Task.Delay(32, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!SendMouse(4) && !SendMouse(4))
+                throw new InvalidOperationException("无法释放拖动鼠标。");
+        }
+        return true;
+
+        bool TryScreenPoint(double x, out NativePoint point)
+        {
+            point = default;
+            if (!CaptureCoordinateMapper.TryMapReferencePointToClient(frame, x, y, out var px, out var py))
+                return false;
+            point = new NativePoint { X = (int)Math.Round(px), Y = (int)Math.Round(py) };
+            return ClientToScreen(frame.Window, ref point);
+        }
+
+        bool WithinDesktop(NativePoint point) =>
+            point.X >= left && point.X - left < width && point.Y >= top && point.Y - top < height;
+
+        static int Normalize(int pixel, int origin, int length) =>
+            (int)(((pixel - origin) * 65536L + 32768) / length);
     }
 
     internal static (int X, int Y) RegionCenterClientPoint(WindowRegion region, int clientWidth, int clientHeight)
@@ -376,7 +456,12 @@ public sealed class FishingInput
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, NativeInput[] input, int size);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref NativePoint point);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref NativePoint point);
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(NativePoint point);
+    [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern bool IsWindow(nint handle);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint handle, out NativeRect rect);

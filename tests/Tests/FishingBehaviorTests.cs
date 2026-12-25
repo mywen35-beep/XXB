@@ -252,7 +252,7 @@ public sealed class FishingBehaviorTests
 
         Assert.That(WorkingSession.ShouldCapture(false, 0, false), Is.False);
         Assert.That(WorkingSession.ShouldCapture(false, 1, false), Is.True);
-        Assert.That(StaminaScanTiming.Default.MonitoringInterval, Is.EqualTo(TimeSpan.FromSeconds(3)));
+        Assert.That(StaminaScanTiming.Default.MonitoringInterval, Is.EqualTo(TimeSpan.FromSeconds(1)));
         Assert.That(StaminaScanTiming.Default.ScanWindow, Is.EqualTo(TimeSpan.FromSeconds(1)));
         Assert.That(StaminaScanTiming.Default.ScanInterval, Is.EqualTo(TimeSpan.FromMilliseconds(100)));
     }

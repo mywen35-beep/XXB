@@ -79,7 +79,7 @@ public sealed record StaminaVisionOptions
 {
     public WindowRegion Region { get; init; } = new(1528, 833, 27, 46);
     /// <summary>周期体力检测间隔（秒）。</summary>
-    public int MonitoringSeconds { get; init; } = 3;
+    public int MonitoringSeconds { get; init; } = 1;
 }
 
 public sealed record ReelVisionOptions(int BiteThreshold = 80, int LineSegments = 12, int LooseSegments = 3, int SegmentPixels = 20)

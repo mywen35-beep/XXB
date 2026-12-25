@@ -107,9 +107,12 @@ internal interface IWorkbenchSession
     ModuleHotkey? HouseFamilyHotkey => SelectedHouseFamilyEntry?.Hotkey;
     bool HouseFamilyAutomationRunning => false;
     IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors => [];
+    IReadOnlyList<string> FriendlyDailyCompletedNeighbors => [];
+    bool FriendlyDailyNavigate => false;
     void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors) { }
+    void SetFriendlyDailyNavigate(bool enabled) { }
     string? FriendlyDailyGiftPath(Guid? templateRef) => null;
-    Task<CapturedFrame> CaptureFriendlyDailyGiftAsync() =>
+    Task<CapturedFrame> CaptureFriendlyDailyGiftAsync(string name) =>
         Task.FromException<CapturedFrame>(new InvalidOperationException("当前会话无法截取礼物。"));
     void SaveFriendlyDailyGift(string name, byte[] png) { }
     bool CanSelectHouseFamily => !HouseFamilyAutomationRunning;

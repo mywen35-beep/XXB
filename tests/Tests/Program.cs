@@ -273,11 +273,11 @@ internal static partial class Program
         var options = JsonSerializer.Deserialize<FishingOptions>(
             """{"CastMotion":{"InitialDownMin":100,"InitialDownMax":200,"LostFishMilliseconds":0,"LostFloatMilliseconds":0},"StaminaVision":{"HueMin":110,"HoleMax":0,"Region":{"X":1,"Y":2,"Width":30,"Height":40}}}""")!;
         Check(options.StaminaVision.Region == new WindowRegion(1, 2, 30, 40) &&
-            options.StaminaVision.MonitoringSeconds == 3 &&
+            options.StaminaVision.MonitoringSeconds == 1 &&
             JsonSerializer.SerializeToElement(options.StaminaVision).EnumerateObject()
                 .Select(property => property.Name)
                 .SequenceEqual(["Region", "MonitoringSeconds"]),
-            "legacy stamina thresholds are ignored while the region and current 3-second interval load");
+            "legacy stamina thresholds are ignored while the region and current 1-second interval load");
         Check(new FishingOptions().Sprint &&
             JsonSerializer.Deserialize<FishingOptions>("""{"Sprint":true}""")!.Sprint &&
             JsonSerializer.Deserialize<FishingOptions>("""{"AutoPatrol":false}""")!.Sprint,

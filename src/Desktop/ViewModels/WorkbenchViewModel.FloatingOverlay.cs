@@ -327,17 +327,20 @@ internal sealed partial class WorkbenchViewModel
         UpdateRunningStatusOverlay();
     }
 
+    private ModuleRow? ActiveRunningStatusModule => Fishing.IsRunning ? Fishing
+        : Wood.IsRunning ? Wood
+        : Cooking.IsRunning ? Cooking
+        : Dance.IsRunning ? Dance
+        : FriendlyDaily.IsRunning ? FriendlyDaily
+        : null;
+
     private void UpdateRunningStatusOverlay()
     {
         if (floatingOverlayDisposed)
             return;
 
         UpdateDanceTimelineOverlay();
-        var activeModule = Fishing.IsRunning ? Fishing
-            : Wood.IsRunning ? Wood
-            : Cooking.IsRunning ? Cooking
-            : Dance.IsRunning ? Dance
-            : null;
+        var activeModule = ActiveRunningStatusModule;
         var familyAutomationRunning = session.HouseFamilyAutomationRunning;
         houseFamilyRunningOverlay?.Refresh(familyAutomationRunning, HouseFamilyAutomationStatus);
         idleRunningStatusOverlay?.Refresh(
@@ -414,7 +417,7 @@ internal sealed partial class WorkbenchViewModel
 
     private void RefreshRunningStatusOverlayFrame()
     {
-        var hasActiveModule = Fishing.IsRunning || Wood.IsRunning || Cooking.IsRunning || Dance.IsRunning;
+        var hasActiveModule = ActiveRunningStatusModule is not null;
         var familyAutomationRunning = session.HouseFamilyAutomationRunning;
         if (!session.RunningStatusOverlayEnabled ||
             !session.RunningOverlayAppearance.ShowWhenIdle &&
@@ -500,6 +503,9 @@ internal sealed partial class WorkbenchViewModel
         public string CookingBatchSummary => string.Empty;
         public string ElapsedSummary => string.Empty;
         public bool ShowDanceOverlayDetails => false;
+        public bool ShowFriendlyDailyOverlayDetails => false;
+        public string FriendlyDailyPendingSummary => string.Empty;
+        public string FriendlyDailyCompletedSummary => string.Empty;
         public int DancePerfectCount => 0;
         public int DanceGreatCount => 0;
         public int DanceWrongCount => 0;
