@@ -1,0 +1,37 @@
+<controls:WorkbenchWindow x:Class="XXB.Desktop.Views.ChildSessionElevationDialog"
+        x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+        Title="需要管理员权限" Width="470" MinWidth="470" SizeToContent="Height"
+        ResizeMode="NoResize" CaptionHeight="38" CaptionTitleFontSize="14"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Style="{StaticResource WorkbenchWindowStyle}">
+    <Grid Margin="20,14,20,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="桌面分身需要管理员权限以启用 Windows 子会话并在分身中启动程序。是否立即以管理员身份重启 XXB？"
+                   TextWrapping="Wrap" Margin="0,0,0,10" />
+        <CheckBox x:Name="RememberChoiceCheckBox" Grid.Row="1"
+                  Content="记住选择，下次启动自动以管理员身份运行"
+                  Checked="OnRememberChanged" Unchecked="OnRememberChanged"
+                  AutomationProperties.AutomationId="RememberAdminElevation" />
+        <TextBlock x:Name="NoteText" Grid.Row="2"
+                   Text="仅本次临时提权，不会修改「设置 → 管理员启动」开关。"
+                   Style="{StaticResource Supporting}" TextWrapping="Wrap"
+                   Margin="0,6,0,0" />
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button x:Name="RestartButton" Content="以管理员重启"
+                    Click="OnRestartClick" Style="{StaticResource PrimaryButton}"
+                    IsDefault="True" Margin="0,0,8,0" MinWidth="112"
+                    AutomationProperties.AutomationId="RestartChildSessionAsAdmin" />
+            <Button Content="取消" Click="OnCancelClick"
+                    IsCancel="True" MinWidth="92"
+                    AutomationProperties.AutomationId="CancelChildSessionElevation" />
+        </StackPanel>
+    </Grid>
+</controls:WorkbenchWindow>

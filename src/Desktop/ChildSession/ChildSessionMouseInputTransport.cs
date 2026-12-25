@@ -21,12 +21,14 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
     private const int MaximumGamePathLength = 32768;
 
     private readonly uint sessionId;
+    private readonly string? ownerSid;
     private readonly CancellationTokenSource cancellation = new();
     private readonly Task serverTask;
 
-    public ChildSessionMouseInputServer(uint sessionId)
+    public ChildSessionMouseInputServer(uint sessionId, string? ownerSid = null)
     {
         this.sessionId = sessionId;
+        this.ownerSid = ownerSid;
         serverTask = Task.Run(() => ServeAsync(cancellation.Token));
     }
 
@@ -36,12 +38,8 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
         {
             try
             {
-                using var pipe = new NamedPipeServerStream(
-                    ChildSessionMouseInputPipe.GetPipeName(sessionId),
-                    PipeDirection.InOut,
-                    1,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                using var pipe = ChildSessionPipeSecurity.CreateServerPipe(
+                    ChildSessionMouseInputPipe.GetPipeName(sessionId), ownerSid);
                 await pipe.WaitForConnectionAsync(cancellationToken);
 
                 var gamePath = await ReadGamePathAsync(pipe, cancellationToken);

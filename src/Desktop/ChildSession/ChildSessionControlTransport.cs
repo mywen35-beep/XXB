@@ -56,6 +56,7 @@ internal sealed class ChildSessionControlServer : IDisposable
     private readonly WorkbenchViewModel viewModel;
     private readonly Dispatcher dispatcher;
     private readonly uint sessionId;
+    private readonly string? ownerSid;
     private readonly CancellationTokenSource cancellation = new();
     private readonly Task serverTask;
 
@@ -63,12 +64,14 @@ internal sealed class ChildSessionControlServer : IDisposable
         WorkingSession session,
         WorkbenchViewModel viewModel,
         uint sessionId,
-        Dispatcher dispatcher)
+        Dispatcher dispatcher,
+        string? ownerSid = null)
     {
         this.session = session;
         this.viewModel = viewModel;
         this.sessionId = sessionId;
         this.dispatcher = dispatcher;
+        this.ownerSid = ownerSid;
         serverTask = Task.Run(() => ServeAsync(cancellation.Token));
     }
 
@@ -78,12 +81,8 @@ internal sealed class ChildSessionControlServer : IDisposable
         {
             try
             {
-                using var pipe = new NamedPipeServerStream(
-                    ChildSessionControlPipe.GetPipeName(sessionId),
-                    PipeDirection.InOut,
-                    1,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                using var pipe = ChildSessionPipeSecurity.CreateServerPipe(
+                    ChildSessionControlPipe.GetPipeName(sessionId), ownerSid);
                 await pipe.WaitForConnectionAsync(cancellationToken);
                 using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 1024, leaveOpen: true);
                 using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, leaveOpen: true)

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -558,7 +559,12 @@ public partial class ChildSessionWindow : WorkbenchWindow
         Hide();
     }
 
-    internal void Connect(int desktopWidth, int desktopHeight)
+    internal void Connect(
+        int desktopWidth,
+        int desktopHeight,
+        bool promptForAccount = false,
+        string? accountName = null,
+        string? password = null)
     {
         if (GetPendingLogoffSessionId() is not null)
         {
@@ -608,7 +614,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
             connectRequested = true;
             ReportActivity("正在连接 Windows 子会话。");
             PublishSessionState("正在连接桌面分身…", canConnect: false, canStop: true);
-            rdpHost.ConnectToChildSession(desktopWidth, desktopHeight);
+            rdpHost.ConnectToChildSession(desktopWidth, desktopHeight, promptForAccount, accountName, password);
             RefreshConnectionStatus();
         }
         catch (Exception error)
@@ -657,6 +663,11 @@ public partial class ChildSessionWindow : WorkbenchWindow
         arguments.Add("--child-session");
         arguments.Add("--data-root");
         arguments.Add(dataRoot);
+        if (WindowsIdentity.GetCurrent().User?.Value is { Length: > 0 } ownerSid)
+        {
+            arguments.Add("--owner-sid");
+            arguments.Add(ownerSid);
+        }
         return (executablePath, arguments.ToArray());
     }
 

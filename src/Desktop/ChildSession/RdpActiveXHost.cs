@@ -102,7 +102,12 @@ internal sealed class RdpActiveXHost : AxHost
         }
     }
 
-    public void ConnectToChildSession(int width, int height)
+    public void ConnectToChildSession(
+        int width,
+        int height,
+        bool promptForAccount = false,
+        string? accountName = null,
+        string? password = null)
     {
         CreateControl();
         var control = GetOcx() ?? throw new InvalidOperationException("RDP 控件尚未初始化。");
@@ -120,6 +125,40 @@ internal sealed class RdpActiveXHost : AxHost
         SetProperty(advancedSettings, "RDPPort", GetConfiguredRdpPort());
         SetProperty(advancedSettings, "EnableCredSspSupport", true);
         SetProperty(advancedSettings, "SmartSizing", true);
+
+        if (promptForAccount)
+        {
+            // 预填用户选择的账号，并禁止静默委托当前账号凭据。
+            if (!string.IsNullOrWhiteSpace(accountName))
+            {
+                var trimmed = accountName.Trim();
+                var separator = trimmed.IndexOf('\\');
+                if (separator > 0 && separator < trimmed.Length - 1)
+                {
+                    SetProperty(control, "Domain", trimmed[..separator]);
+                    SetProperty(control, "UserName", trimmed[(separator + 1)..]);
+                }
+                else
+                {
+                    SetProperty(control, "UserName", trimmed);
+                }
+            }
+
+            if (!string.IsNullOrEmpty(password))
+            {
+                // 提供了目标账号密码（仅驻留内存，不写入磁盘或日志）：
+                // 不要设置 DisableCredentialsDelegation=true，否则 mstscax 会丢弃 ClearTextPassword 并强制弹出登录页。
+                SetProperty(advancedSettings, "ClearTextPassword", password);
+                object disableDelegation = false;
+                extendedSettings.SetProperty("DisableCredentialsDelegation", ref disableDelegation);
+            }
+            else
+            {
+                // 未提供密码：不把当前登录用户的凭据静默委托给子会话，改由 Windows 弹出登录页以便切换账号。
+                object disableDelegation = true;
+                extendedSettings.SetProperty("DisableCredentialsDelegation", ref disableDelegation);
+            }
+        }
 
         object enableChildSession = true;
         extendedSettings.SetProperty("ConnectToChildSession", ref enableChildSession);

@@ -20,8 +20,12 @@
                 <Run Text="连接前可选择分身桌面的分辨率，默认是 1920 × 1080。更改后下次连接生效，已连接时无法切换。" />
             </TextBlock>
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
-                <Run Text="首次登录" FontWeight="Bold" /><LineBreak />
-                <Run Text="首次连接可能会弹出 Windows 凭据窗口，请输入当前 Windows 账户的用户名和密码。平时使用 Windows Hello PIN 登录，也要填写账户密码。使用微软账户时，用户名可填 MicrosoftAccount\你的邮箱。后续是否再次提示取决于 Windows 的登录方式和设置。" />
+                <Run Text="切换账号" FontWeight="Bold" /><LineBreak />
+                <Run Text="默认会沿用当前 Windows 账户登录分身，可能会导致该账户的自启动软件重复运行。勾选「连接时选择其他 Windows 账号」后，可在下拉框选择本机账号或手动输入微软账户（如 MicrosoftAccount\邮箱），连接时会预填用户名并弹出 Windows 凭据窗口（不保存密码）。若使用独立账号，请确保该账号已加入管理员组或具备访问 XXB 数据目录的权限。" />
+            </TextBlock>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
+                <Run Text="保持子账号登录" FontWeight="Bold" /><LineBreak />
+                <Run Text="勾选「退出分身时只关闭游戏窗口，不注销子账号登录」后，停止分身或退出主程序时只会关闭分身内的游戏窗口并断开画面，不会注销子会话，方便下次直接继续使用。" />
             </TextBlock>
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                 <Run Text="操作分身" FontWeight="Bold" /><LineBreak />

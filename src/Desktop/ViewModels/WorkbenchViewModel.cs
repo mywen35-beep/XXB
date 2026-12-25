@@ -31,6 +31,13 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     private readonly ObservableCollection<string> childSessionLogs = [];
     private string childSessionGamePath = "";
     private ChildSessionResolution selectedChildSessionResolution = ChildSessionResolution.Default;
+    private IReadOnlyList<ChildSessionAccountOption> childSessionAccounts;
+    private bool childSessionPromptForAccount;
+    private ChildSessionAccountOption? childSessionSelectedAccountItem;
+    private string? childSessionAcknowledgedNonAdminAccount;
+    private string childSessionCustomAccount = "";
+    private string childSessionAccountPassword = "";
+    private bool childSessionHasSavedPassword;
     private string childSessionStatus = "尚未连接";
     private bool canConnectChildSession;
     private bool canStopChildSession;
@@ -61,7 +68,39 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         this.isChildSession = isChildSession;
         childSessionData = isChildSession ? null : new ChildSessionDataStore(session.DataDirectory);
         childSessionGamePath = childSessionData?.SelectedExecutablePath ?? "";
+        var currentUserName = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+        childSessionAccounts = isChildSession
+            ? []
+            : WindowsAccountEnumerator.GetLocalAccountOptions(currentUserName);
         selectedChildSessionResolution = childSessionData?.SelectedResolution ?? ChildSessionResolution.Default;
+        childSessionPromptForAccount = childSessionData?.PromptForAccount ?? false;
+        var savedAccount = childSessionData?.SelectedAccount?.Trim() ?? "";
+        if (childSessionAccounts.Count == 0)
+        {
+            childSessionSelectedAccountItem = null;
+            childSessionCustomAccount = "";
+        }
+        else if (!childSessionPromptForAccount || savedAccount.Length == 0 ||
+            string.Equals(savedAccount, currentUserName, StringComparison.OrdinalIgnoreCase))
+        {
+            childSessionPromptForAccount = false;
+            childSessionSelectedAccountItem = childSessionAccounts[0];
+            childSessionCustomAccount = "";
+        }
+        else if (childSessionAccounts.FirstOrDefault(
+            item => !item.IsCustom && string.Equals(item.AccountName, savedAccount, StringComparison.OrdinalIgnoreCase))
+            is { } matched)
+        {
+            childSessionSelectedAccountItem = matched;
+            childSessionCustomAccount = "";
+        }
+        else
+        {
+            childSessionSelectedAccountItem = childSessionAccounts[^1];
+            childSessionCustomAccount = savedAccount;
+        }
+        childSessionHasSavedPassword = !isChildSession && childSessionPromptForAccount &&
+            ChildSessionCredentialStore.HasPassword(ChildSessionSelectedAccount);
         canConnectChildSession = File.Exists(childSessionGamePath);
         Logs = new ReadOnlyObservableCollection<LogRow>(logRows);
         Navigate = new UiCommand(value =>
@@ -117,6 +156,12 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
             () => CanShowChildSessionWindow);
         StopChildSession = new UiCommand(_ => ChildSessionStopRequested?.Invoke(this, EventArgs.Empty),
             () => !this.isChildSession && canStopChildSession);
+        ClearChildSessionSavedPassword = new UiCommand(_ =>
+        {
+            ChildSessionCredentialStore.DeletePassword(ChildSessionSelectedAccount);
+            RefreshChildSessionSavedPasswordState();
+            AddChildSessionLog("已清除 Windows 凭据管理器中保存的分身账号密码。");
+        }, () => !this.isChildSession && childSessionHasSavedPassword);
         CheckRuntimeEnvironment = new UiCommand(owner =>
         {
             var dialog = new RuntimeEnvironmentDialog { Owner = owner as Window ?? Application.Current?.MainWindow };
@@ -286,6 +331,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public UiCommand ConnectChildSession { get; }
     public UiCommand ShowChildSessionWindow { get; }
     public UiCommand StopChildSession { get; }
+    public UiCommand ClearChildSessionSavedPassword { get; }
     public UiCommand CheckRuntimeEnvironment { get; }
     public ICommand StopAll => stopAll;
     public ICommand TogglePreview { get; }
@@ -323,6 +369,182 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         }
     }
     public bool CanChangeChildSessionResolution => !isChildSession && !canStopChildSession;
+    public IReadOnlyList<ChildSessionAccountOption> ChildSessionAccounts => childSessionAccounts;
+    public bool ChildSessionPromptForAccount
+    {
+        get => childSessionPromptForAccount;
+        set
+        {
+            if (value == childSessionPromptForAccount || !CanChangeChildSessionAccount)
+                return;
+
+            try
+            {
+                childSessionData!.SavePromptForAccount(value);
+                childSessionPromptForAccount = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionPromptForAccount)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanSelectChildSessionAccount)));
+                AddChildSessionLog(value
+                    ? "已开启连接时选择其他 Windows 账号，下次连接将弹出凭据窗口（不保存密码）。"
+                    : "已关闭连接时选择其他 Windows 账号，下次连接将沿用当前账号。");
+            }
+            catch (Exception error)
+            {
+                AddChildSessionLog($"保存分身账号选项失败：{error.GetBaseException().Message}");
+            }
+        }
+    }
+    public ChildSessionAccountOption? ChildSessionSelectedAccountItem
+    {
+        get => childSessionSelectedAccountItem;
+        set
+        {
+            if (value is null || value == childSessionSelectedAccountItem || !CanChangeChildSessionAccount)
+                return;
+
+            var previous = childSessionSelectedAccountItem;
+            if (!value.IsCurrent && !value.IsCustom && !value.IsAdministrator &&
+                !string.Equals(childSessionAcknowledgedNonAdminAccount, value.AccountName, StringComparison.OrdinalIgnoreCase))
+            {
+                var owner = Application.Current?.MainWindow;
+                if (owner is not null)
+                {
+                    var dialog = new ChildSessionAccountBusyDialog(owner, value.AccountName);
+                    if (dialog.ShowDialog() != true)
+                    {
+                        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionSelectedAccountItem)));
+                        return;
+                    }
+
+                    if (dialog.SelectedAction == ChildSessionAccountBusyAction.GrantAdministrator)
+                    {
+                        if (!StartupElevation.IsAdministrator())
+                        {
+                            MessageBox.Show(owner,
+                                "赋予管理员权限需要先以管理员身份运行 XXB。",
+                                "非管理员账号", MessageBoxButton.OK, MessageBoxImage.Information);
+                            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionSelectedAccountItem)));
+                            return;
+                        }
+
+                        if (!WindowsAccountEnumerator.TryAddToAdministrators(value.AccountName, out var adminError))
+                        {
+                            var message = $"赋予管理员权限失败：{adminError}";
+                            AddChildSessionLog(message);
+                            MessageBox.Show(owner, message, "非管理员账号", MessageBoxButton.OK, MessageBoxImage.Error);
+                            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionSelectedAccountItem)));
+                            return;
+                        }
+
+                        AddChildSessionLog($"已将 {value.AccountName} 加入 Administrators 组。");
+                        var currentUserName = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+                        childSessionAccounts = WindowsAccountEnumerator.GetLocalAccountOptions(currentUserName);
+                        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionAccounts)));
+                        value = childSessionAccounts.FirstOrDefault(
+                            item => string.Equals(item.AccountName, value.AccountName, StringComparison.OrdinalIgnoreCase)) ?? value;
+                    }
+                    else if (dialog.SelectedAction == ChildSessionAccountBusyAction.ContinueInChildSession)
+                    {
+                        childSessionAcknowledgedNonAdminAccount = value.AccountName;
+                    }
+                    else
+                    {
+                        childSessionSelectedAccountItem = previous;
+                        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionSelectedAccountItem)));
+                        return;
+                    }
+                }
+            }
+
+            childSessionSelectedAccountItem = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionSelectedAccountItem)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsChildSessionCustomAccount)));
+            SaveSelectedAccountPreference();
+        }
+    }
+    public bool IsChildSessionCustomAccount => childSessionSelectedAccountItem?.IsCustom == true;
+    public string ChildSessionCustomAccount
+    {
+        get => childSessionCustomAccount;
+        set
+        {
+            var normalized = value?.Trim() ?? "";
+            if (string.Equals(normalized, childSessionCustomAccount, StringComparison.Ordinal) ||
+                !CanChangeChildSessionAccount)
+                return;
+
+            childSessionCustomAccount = normalized;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionCustomAccount)));
+            if (IsChildSessionCustomAccount)
+                SaveSelectedAccountPreference();
+        }
+    }
+    public string ChildSessionSelectedAccount =>
+        IsChildSessionCustomAccount ? childSessionCustomAccount : childSessionSelectedAccountItem?.AccountName ?? "";
+    /// <summary>仅保留在当前进程内存中的目标账号密码，不写入配置文件或日志。</summary>
+    public string ChildSessionAccountPassword
+    {
+        get => childSessionAccountPassword;
+        set
+        {
+            var next = value ?? "";
+            if (string.Equals(next, childSessionAccountPassword, StringComparison.Ordinal))
+                return;
+
+            childSessionAccountPassword = next;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionAccountPassword)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowChildSessionPasswordHint)));
+        }
+    }
+    public bool ChildSessionHasSavedPassword => childSessionHasSavedPassword;
+    public bool ShowChildSessionPasswordHint =>
+        childSessionPromptForAccount && childSessionHasSavedPassword && childSessionAccountPassword.Length == 0;
+
+    internal void RefreshChildSessionSavedPasswordState()
+    {
+        childSessionHasSavedPassword = !isChildSession && childSessionPromptForAccount &&
+            ChildSessionCredentialStore.HasPassword(ChildSessionSelectedAccount);
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionHasSavedPassword)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowChildSessionPasswordHint)));
+        ClearChildSessionSavedPassword?.Requery();
+    }
+
+    private void SaveSelectedAccountPreference()
+    {
+        var useCurrentAccount = childSessionSelectedAccountItem is null || childSessionSelectedAccountItem.IsCurrent;
+        var promptForAccount = !useCurrentAccount;
+        var savedAccount = useCurrentAccount
+            ? null
+            : IsChildSessionCustomAccount
+                ? (childSessionCustomAccount.Length == 0 ? null : childSessionCustomAccount)
+                : childSessionSelectedAccountItem?.AccountName;
+
+        if (useCurrentAccount && childSessionAccountPassword.Length > 0)
+            ChildSessionAccountPassword = "";
+
+        try
+        {
+            childSessionData!.SavePromptForAccount(promptForAccount);
+            childSessionData.SaveSelectedAccount(savedAccount);
+            childSessionPromptForAccount = promptForAccount;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionPromptForAccount)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanSelectChildSessionAccount)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanEditChildSessionPassword)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionSelectedAccount)));
+            RefreshChildSessionSavedPasswordState();
+            if (useCurrentAccount)
+                AddChildSessionLog($"分身登录账号已设为：{childSessionSelectedAccountItem?.DisplayName}（沿用当前系统账号，无需密码）。");
+            else if (savedAccount is not null)
+                AddChildSessionLog($"分身登录账号已设为：{savedAccount}（输入密码后保存到 Windows 凭据管理器并自动登录）。");
+        }
+        catch (Exception error)
+        {
+            AddChildSessionLog($"保存分身目标账号失败：{error.GetBaseException().Message}");
+        }
+    }
+    public bool CanChangeChildSessionAccount => !isChildSession && !canStopChildSession;
+    public bool CanSelectChildSessionAccount => CanChangeChildSessionAccount && childSessionPromptForAccount;
+    public bool CanEditChildSessionPassword => CanChangeChildSessionAccount && childSessionPromptForAccount;
     public bool CanConnectChildSession =>
         !isChildSession && childSessionWindowSessionId is null &&
         File.Exists(childSessionGamePath) && canConnectChildSession;
@@ -352,6 +574,9 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionStatus)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanConnectChildSession)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanChangeChildSessionResolution)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanChangeChildSessionAccount)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanSelectChildSessionAccount)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanEditChildSessionPassword)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanShowChildSessionWindow)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLaunchChildSessionGame)));
         ConnectChildSession.Requery();
@@ -512,6 +737,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool CanSelectTarget => RunningCount == 0 && CanEditFishing && !session.HouseFamilyAutomationRunning;
     public string TargetStatus => CanSelectTarget ? "" : "运行期间锁定";
     public bool SafeMode { get => session.SafeMode; set => session.SetSafeMode(value); }
+    internal void SetRunAsAdministratorPreference(bool enabled) => session.SetRunAsAdministrator(enabled);
     public bool RunAsAdministrator
     {
         get => session.RunAsAdministrator;
