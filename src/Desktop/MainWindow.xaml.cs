@@ -70,10 +70,32 @@ public partial class MainWindow : WorkbenchWindow
         }
     }
 
-    private void OnChildSessionConnectRequested(object? sender, EventArgs e)
+    private async void OnChildSessionConnectRequested(object? sender, EventArgs e)
     {
         if (DataContext is not WorkbenchViewModel viewModel)
             return;
+
+        if (!StartupElevation.IsAdministrator())
+        {
+            var dialog = new ChildSessionElevationDialog(this);
+            if (dialog.ShowDialog() == true)
+            {
+                if (dialog.EnableRunAsAdministrator)
+                    viewModel.SetRunAsAdministratorPreference(true);
+
+                if (StartupElevation.TryRestartAsAdministrator(out var error))
+                {
+                    Application.Current.Shutdown();
+                }
+                else if (error is not null)
+                {
+                    viewModel.AddChildSessionLog($"管理员重启失败：{error}");
+                    MessageBox.Show(this, $"管理员重启失败：{error}", "需要管理员权限",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            }
+            return;
+        }
 
         viewModel.AddChildSessionLog("正在打开桌面分身窗口并连接。");
         var window = childSessionWindow;
@@ -87,9 +109,34 @@ public partial class MainWindow : WorkbenchWindow
         }
 
         ShowChildSessionWindow();
-        window.Connect(
-            viewModel.SelectedChildSessionResolution.Width,
-            viewModel.SelectedChildSessionResolution.Height);
+        var password = viewModel.ChildSessionAccountPassword;
+        if (viewModel.ChildSessionPromptForAccount &&
+            !string.IsNullOrWhiteSpace(viewModel.ChildSessionSelectedAccount))
+        {
+            if (!string.IsNullOrEmpty(password))
+            {
+                ChildSessionCredentialStore.SavePassword(viewModel.ChildSessionSelectedAccount, password);
+                viewModel.RefreshChildSessionSavedPasswordState();
+            }
+            else
+            {
+                password = ChildSessionCredentialStore.ReadPassword(viewModel.ChildSessionSelectedAccount) ?? "";
+            }
+        }
+        try
+        {
+            window.Connect(
+                viewModel.SelectedChildSessionResolution.Width,
+                viewModel.SelectedChildSessionResolution.Height,
+                viewModel.ChildSessionPromptForAccount,
+                viewModel.ChildSessionSelectedAccount,
+                password);
+        }
+        finally
+        {
+            // 连接请求发出后立即清空内存与 PasswordBox 中的密码。
+            viewModel.ChildSessionAccountPassword = "";
+        }
     }
 
     private void OnChildSessionWindowShowRequested(object? sender, EventArgs e)

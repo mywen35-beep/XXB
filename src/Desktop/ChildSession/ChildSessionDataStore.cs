@@ -33,6 +33,10 @@ internal sealed class ChildSessionDataStore
 
     public bool ChildControlCommunicationEnabled => ReadPreferences().ChildControlCommunicationEnabled;
 
+    public bool PromptForAccount => ReadPreferences().PromptForAccount;
+
+    public string? SelectedAccount => ReadPreferences().SelectedAccount;
+
     public ChildSessionResolution SelectedResolution
     {
         get
@@ -62,6 +66,20 @@ internal sealed class ChildSessionDataStore
     {
         var preferences = ReadPreferences();
         preferences.ChildControlCommunicationEnabled = enabled;
+        parentStore.Write(PreferencesFile, preferences);
+    }
+
+    public void SavePromptForAccount(bool promptForAccount)
+    {
+        var preferences = ReadPreferences();
+        preferences.PromptForAccount = promptForAccount;
+        parentStore.Write(PreferencesFile, preferences);
+    }
+
+    public void SaveSelectedAccount(string? account)
+    {
+        var preferences = ReadPreferences();
+        preferences.SelectedAccount = string.IsNullOrWhiteSpace(account) ? null : account.Trim();
         parentStore.Write(PreferencesFile, preferences);
     }
 
@@ -136,6 +154,10 @@ internal sealed class ChildSessionDataStore
         public string? ExecutablePath { get; set; }
 
         public bool ChildControlCommunicationEnabled { get; set; } = true;
+
+        public bool PromptForAccount { get; set; }
+
+        public string? SelectedAccount { get; set; }
 
         public int DesktopWidth { get; set; } = ChildSessionResolution.Default.Width;
 

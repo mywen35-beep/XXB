@@ -7,6 +7,9 @@ namespace XXB.Desktop.ChildSession;
 
 internal static class ChildSessionProcessLauncher
 {
+    private const uint WtsUserName = 5;
+    private const uint WtsDomainName = 7;
+
     private const int TaskCreateOrUpdate = 6;
     private const int TaskLogonInteractiveToken = 3;
     private const int TaskActionExec = 0;
@@ -32,6 +35,8 @@ internal static class ChildSessionProcessLauncher
         Exception? cleanupError = null;
         dynamic? dynamicFolder = null;
         var launchStage = "初始化任务计划程序";
+        // 分身会话实际登录的账号（凭据窗口里可以填别的账号）；查不到时退回当前进程的用户。
+        var taskUser = SessionUser(sessionId) ?? WindowsIdentity.GetCurrent().Name;
 
         try
         {
@@ -52,7 +57,7 @@ internal static class ChildSessionProcessLauncher
             principalObject = task.Principal;
             dynamic principal = principalObject;
             launchStage = "设置任务运行用户";
-            principal.UserId = WindowsIdentity.GetCurrent().Name;
+            principal.UserId = taskUser;
             launchStage = "设置任务登录类型";
             principal.LogonType = TaskLogonInteractiveToken;
             launchStage = "设置任务权限级别";
@@ -85,7 +90,7 @@ internal static class ChildSessionProcessLauncher
 
             launchStage = "注册临时计划任务";
             registeredTask = dynamicFolder.RegisterTaskDefinition(taskName, definition,
-                TaskCreateOrUpdate, WindowsIdentity.GetCurrent().Name, null, TaskLogonInteractiveToken, null);
+                TaskCreateOrUpdate, taskUser, null, TaskLogonInteractiveToken, null);
             dynamic registered = registeredTask;
             launchStage = "运行临时计划任务";
             runningTask = registered.RunEx(null, TaskRunUseSessionId, sessionId, null);
@@ -95,7 +100,7 @@ internal static class ChildSessionProcessLauncher
             var cause = error.GetBaseException();
             var hresult = $"HRESULT=0x{unchecked((uint)cause.HResult):X8}";
             launchError = new InvalidOperationException(
-                $"任务计划程序在“{launchStage}”阶段失败：{cause.GetType().Name}: {cause.Message} ({hresult})",
+                $"任务计划程序在“{launchStage}”阶段失败（UserId={taskUser}）：{cause.GetType().Name}: {cause.Message} ({hresult})",
                 error);
         }
         finally
@@ -160,4 +165,43 @@ internal static class ChildSessionProcessLauncher
         if (value is not null && Marshal.IsComObject(value))
             Marshal.FinalReleaseComObject(value);
     }
+
+    /// <summary>返回 "DOMAIN\user" 形式的会话登录账号；会话不存在或查询失败时返回 null。</summary>
+    internal static string? SessionUser(uint sessionId)
+    {
+        var user = QuerySessionString(sessionId, WtsUserName);
+        if (string.IsNullOrWhiteSpace(user))
+            return null;
+        var domain = QuerySessionString(sessionId, WtsDomainName);
+        return string.IsNullOrWhiteSpace(domain) ||
+               domain.Equals("NT AUTHORITY", StringComparison.OrdinalIgnoreCase) ||
+               domain.Equals("WINDOW MANAGER", StringComparison.OrdinalIgnoreCase)
+            ? user
+            : $@"{domain}\{user}";
+    }
+
+    private static string? QuerySessionString(uint sessionId, uint infoClass)
+    {
+        if (!WTSQuerySessionInformation(nint.Zero, sessionId, infoClass, out var buffer, out var bytesReturned))
+            return null;
+        try
+        {
+            return buffer == 0 || bytesReturned <= 0
+                ? null
+                : Marshal.PtrToStringUni(buffer);
+        }
+        finally
+        {
+            if (buffer != 0)
+                WTSFreeMemory(buffer);
+        }
+    }
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQuerySessionInformation(nint server, uint sessionId, uint infoClass,
+        out nint buffer, out uint bytesReturned);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(nint memory);
 }

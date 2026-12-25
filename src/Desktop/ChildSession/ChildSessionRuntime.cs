@@ -92,6 +92,51 @@ internal static class ChildSessionRuntime
             .WaitAsync(TimeSpan.FromSeconds(30));
     }
 
+    public static uint? FindLoggedOnSessionId(string accountName)
+    {
+        if (string.IsNullOrWhiteSpace(accountName))
+            return null;
+
+        var targetUser = StripDomain(accountName);
+        if (WTSEnumerateSessions(nint.Zero, 0, 1, out var sessionInfoPtr, out var sessionCount) == 0 ||
+            sessionInfoPtr == nint.Zero)
+            return null;
+
+        try
+        {
+            var entrySize = Marshal.SizeOf<WtsSessionInfo>();
+            for (var index = 0; index < sessionCount; index++)
+            {
+                var entryPtr = nint.Add(sessionInfoPtr, index * entrySize);
+                var entry = Marshal.PtrToStructure<WtsSessionInfo>(entryPtr);
+                if (entry.SessionId == 0)
+                    continue;
+
+                var sessionUser = ChildSessionProcessLauncher.SessionUser(entry.SessionId);
+                if (string.IsNullOrWhiteSpace(sessionUser))
+                    continue;
+
+                if (string.Equals(sessionUser, accountName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(StripDomain(sessionUser), targetUser, StringComparison.OrdinalIgnoreCase))
+                    return entry.SessionId;
+            }
+        }
+        finally
+        {
+            WTSFreeMemory(sessionInfoPtr);
+        }
+
+        return null;
+    }
+
+    private static string StripDomain(string accountName)
+    {
+        var separator = accountName.IndexOf('\\');
+        return separator >= 0 && separator < accountName.Length - 1
+            ? accountName[(separator + 1)..]
+            : accountName;
+    }
+
     private static void Logoff(uint sessionId, bool wait)
     {
         if (!WTSLogoffSession(nint.Zero, sessionId, wait))
@@ -163,4 +208,16 @@ internal static class ChildSessionRuntime
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool WTSLogoffSession(nint server, uint sessionId,
         [MarshalAs(UnmanagedType.Bool)] bool wait);
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int WTSEnumerateSessions(nint server, uint reserved, uint version,
+        out nint sessionInfo, out uint count);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WtsSessionInfo
+    {
+        public uint SessionId;
+        public string? WinStationName;
+        public int State;
+    }
 }

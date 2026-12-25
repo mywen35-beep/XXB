@@ -130,9 +130,10 @@ public partial class App : Application
         if (isChildSession && workingSession is { } childWorkingSession)
         {
             var sessionId = checked((uint)Process.GetCurrentProcess().SessionId);
-            childSessionMouseInputServer = new ChildSessionMouseInputServer(sessionId);
+            var ownerSid = ReadOption(e.Args, "--owner-sid");
+            childSessionMouseInputServer = new ChildSessionMouseInputServer(sessionId, ownerSid);
             childSessionControlServer = new ChildSessionControlServer(
-                childWorkingSession, viewModel, sessionId, Dispatcher);
+                childWorkingSession, viewModel, sessionId, Dispatcher, ownerSid);
         }
         MainWindow = new MainWindow { DataContext = viewModel };
         if (workingSession is not null)

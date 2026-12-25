@@ -15,7 +15,7 @@ internal static class StartupElevation
     public static bool TryEnsure(IReadOnlyList<string> args, PortableStore store, out bool relaunchStarted)
     {
         relaunchStarted = false;
-        if (args.Contains("--ui-preview") || IsAdministrator() || !IsEnabled(store))
+        if (args.Contains("--ui-preview") || args.Contains("--child-session") || IsAdministrator() || !IsEnabled(store))
             return true;
 
         try

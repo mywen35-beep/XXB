@@ -1,0 +1,34 @@
+<controls:WorkbenchWindow x:Class="XXB.Desktop.Views.ChildSessionAccountBusyDialog"
+        x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+        Title="非管理员账号" Width="500" MinWidth="470" SizeToContent="Height"
+        ResizeMode="NoResize" CaptionHeight="38" CaptionTitleFontSize="14"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Style="{StaticResource WorkbenchWindowStyle}">
+    <Grid Margin="20,14,20,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock x:Name="MessageText" TextWrapping="Wrap" Margin="0,0,0,6" />
+        <TextBlock Grid.Row="1"
+                   Text="仅对非当前系统账号且不属于 Administrators 组时提示。"
+                   Style="{StaticResource Supporting}" TextWrapping="Wrap" />
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button x:Name="GrantAdminButton" Content="赋予账号管理员权限"
+                    Click="OnGrantAdminClick" Style="{StaticResource PrimaryButton}"
+                    IsDefault="True" Margin="0,0,8,0" MinWidth="140"
+                    AutomationProperties.AutomationId="ChildSessionGrantAdmin" />
+            <Button Content="桌面分身内输入密码"
+                    Click="OnContinueClick"
+                    Margin="0,0,8,0" MinWidth="136"
+                    AutomationProperties.AutomationId="ChildSessionContinueNonAdmin" />
+            <Button Content="取消" Click="OnCancelClick"
+                    IsCancel="True" MinWidth="76"
+                    AutomationProperties.AutomationId="ChildSessionNonAdminCancel" />
+        </StackPanel>
+    </Grid>
+</controls:WorkbenchWindow>
