@@ -19,6 +19,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private static readonly WindowRegion PromptArea = WindowRegion.FromEdges(1327, 640, 1515, 700);
     private static readonly WindowRegion HeartArea = WindowRegion.FromEdges(1200, 400, 1287, 600);
     private static readonly WindowRegion MapNameArea = WindowRegion.FromEdges(1600, 510, 1800, 566);
+    internal static readonly WindowRegion GiftListArea = WindowRegion.FromEdges(1800, 10, 1870, 80);
     internal static readonly WindowRegion GiftArea = WindowRegion.FromEdges(1325, 77, 1780, 970);
     private static readonly HsvOcrOptions WhiteText = new(0, 179, SaturationMaximum: 80, ValueMinimum: 190)
     {
@@ -39,6 +40,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private readonly FishingImageSearch heart;
     private readonly FishingImageSearch fullHeart;
     private readonly FishingImageSearch dialogue;
+    private readonly FishingImageSearch giftListClose;
     private readonly Dictionary<string, FishingImageSearch> gifts = new(StringComparer.Ordinal);
     private (nint Window, uint Process)? target;
 
@@ -55,6 +57,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             fullHeart = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "friendly-daily", "满心瓶.png")), heartOptions));
             dialogue = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "templates", "new_catch_dialogue.png")),
                 ReelDefaults.ImageSearch(FishingImageSlot.NewCatchDialogue)));
+            giftListClose = Own(CreateGiftListCloseSearch(Path.Combine(assets, "friendly-daily")));
             foreach (var (name, image) in giftTemplates)
             {
                 try { gifts.Add(name, Own(CreateGiftSearch(image))); }
@@ -84,6 +87,10 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private static FishingImageSearch CreateGiftSearch(byte[] image) =>
         new(image, new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 95, MaximumScalePercent = 105 },
             useAlpha: false);
+
+    internal static FishingImageSearch CreateGiftListCloseSearch(string directory) =>
+        new(File.ReadAllBytes(Path.Combine(directory, "gift-list-close.png")),
+            new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 70, MaximumScalePercent = 125 });
 
     public CapturedFrame? LatestFrame
     {
@@ -175,6 +182,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             FriendlyDailyImage.Heart => heart.Find(native, HeartArea, frame, ct) ??
                                        fullHeart.Find(native, HeartArea, frame, ct),
             FriendlyDailyImage.Dialogue => dialogue.Find(native, ReelDefaults.NewCatchDialogueRegion, frame, ct),
+            FriendlyDailyImage.GiftListClose => giftListClose.Find(native, GiftListArea, frame, ct),
             FriendlyDailyImage.Gift => gifts[neighbor].Find(native, GiftArea, frame, ct),
             _ => throw new ArgumentOutOfRangeException(nameof(image))
         };
@@ -216,31 +224,56 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             case FriendlyDailyAction.Space:
             case FriendlyDailyAction.Escape:
             case FriendlyDailyAction.Map:
-                var scan = action switch
-                {
-                    FriendlyDailyAction.Interact => ScanF,
-                    FriendlyDailyAction.Space => ScanSpace,
-                    FriendlyDailyAction.Escape => ScanEscape,
-                    _ => ScanM
-                };
-                if (!FishingInput.IsForeground(frame) || safeMode())
-                    return false;
-                ct.ThrowIfCancellationRequested();
-                if (!FishingInput.SendKey(scan, up: false))
-                    throw new InvalidOperationException("无法发送友邻按键。");
-                try { await Task.Delay(35, ct); }
-                finally
-                {
-                    if (!FishingInput.SendKey(scan, up: true))
-                        FishingInput.SendKey(scan, up: true);
-                }
-                return true;
+                return await SendKeyTapsAsync(action,
+                    () => !safeMode() && LatestFrame is { } live &&
+                        live.Window == frame.Window && live.ProcessId == frame.ProcessId &&
+                        CaptureCoordinateMapper.TryGetClientArea(live, out var liveArea) && liveArea == area,
+                    FishingInput.SendKey, ct);
             default:
                 throw new ArgumentOutOfRangeException(nameof(action));
         }
         if (!success && FishingInput.IsForeground(frame) && !safeMode())
             throw new InvalidOperationException("无法发送友邻鼠标操作。");
         return success;
+    }
+
+    internal static async Task<bool> SendKeyTapsAsync(FriendlyDailyAction action, Func<bool> canSend,
+        Func<ushort, bool, bool> sendKey, CancellationToken ct)
+    {
+        var scan = action switch
+        {
+            FriendlyDailyAction.Interact => ScanF,
+            FriendlyDailyAction.Space => ScanSpace,
+            FriendlyDailyAction.Escape => ScanEscape,
+            FriendlyDailyAction.Map => ScanM,
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        if (!await TapAsync())
+            return false;
+        if (action == FriendlyDailyAction.Interact)
+        {
+            await Task.Delay(100, ct);
+            // If the second tap is blocked, the first already counted as an interaction.
+            await TapAsync();
+        }
+        return true;
+
+        async Task<bool> TapAsync()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!canSend())
+                return false;
+            ct.ThrowIfCancellationRequested();
+            if (!sendKey(scan, false))
+                throw new InvalidOperationException("无法发送友邻按键。");
+            try { await Task.Delay(35, ct); }
+            finally
+            {
+                if (!sendKey(scan, true))
+                    sendKey(scan, true);
+            }
+            return true;
+        }
     }
 
     public void Dispose()

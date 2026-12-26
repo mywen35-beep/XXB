@@ -1,10 +1,13 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Text;
 using System.Threading;
+using XXB.Desktop.Session;
 using XXB.Windows.Input;
 
 namespace XXB.Desktop.ChildSession;
@@ -19,27 +22,40 @@ internal static class ChildSessionMouseInputPipe
 internal sealed class ChildSessionMouseInputServer : IDisposable
 {
     private const int MaximumGamePathLength = 32768;
+    private static readonly TimeSpan CreationFailureReportInterval = TimeSpan.FromSeconds(5);
 
     private readonly uint sessionId;
     private readonly string? ownerSid;
+    private readonly Action<LogLevel, string> report;
     private readonly CancellationTokenSource cancellation = new();
     private readonly Task serverTask;
 
-    public ChildSessionMouseInputServer(uint sessionId, string? ownerSid = null)
+    public ChildSessionMouseInputServer(uint sessionId, string? ownerSid, Action<LogLevel, string> report)
     {
         this.sessionId = sessionId;
         this.ownerSid = ownerSid;
+        this.report = report;
         serverTask = Task.Run(() => ServeAsync(cancellation.Token));
     }
 
     private async Task ServeAsync(CancellationToken cancellationToken)
     {
+        var pipeName = ChildSessionMouseInputPipe.GetPipeName(sessionId);
+        var listeningReported = false;
+        var lastCreationFailureAt = 0L;
         while (!cancellationToken.IsCancellationRequested)
         {
+            var creatingPipe = true;
             try
             {
-                using var pipe = ChildSessionPipeSecurity.CreateServerPipe(
-                    ChildSessionMouseInputPipe.GetPipeName(sessionId), ownerSid);
+                using var pipe = ChildSessionPipeSecurity.CreateServerPipe(pipeName, ownerSid);
+                creatingPipe = false;
+                if (!listeningReported || lastCreationFailureAt != 0)
+                {
+                    report(LogLevel.Normal, $"管道 {pipeName} 已创建，等待主端连接。");
+                    listeningReported = true;
+                    lastCreationFailureAt = 0;
+                }
                 await pipe.WaitForConnectionAsync(cancellationToken);
 
                 var gamePath = await ReadGamePathAsync(pipe, cancellationToken);
@@ -85,11 +101,11 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
                 break;
             }
             catch (Exception error) when (
-                error is IOException
-                    or UnauthorizedAccessException
-                    or InvalidDataException
-                    or InvalidOperationException)
+                error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException
+                || (creatingPipe && error is (SecurityException or Win32Exception)))
             {
+                if (creatingPipe)
+                    ReportCreationFailure(error);
                 try
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
@@ -99,6 +115,19 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
                     break;
                 }
             }
+        }
+
+        void ReportCreationFailure(Exception error)
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (lastCreationFailureAt != 0
+                && Stopwatch.GetElapsedTime(lastCreationFailureAt, now) < CreationFailureReportInterval)
+                return;
+
+            lastCreationFailureAt = now;
+            var detail = error.GetBaseException();
+            report(LogLevel.Warning,
+                $"创建管道 {pipeName} 失败，将重试：{detail.GetType().Name} (0x{detail.HResult:X8}) {detail.Message}");
         }
     }
 
@@ -187,7 +216,7 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
                     error is ArgumentException
                         or InvalidOperationException
                         or NotSupportedException
-                        or System.ComponentModel.Win32Exception)
+                        or Win32Exception)
                 {
                     return false;
                 }
@@ -210,6 +239,7 @@ internal sealed class ChildSessionMouseInputServer : IDisposable
 
 internal sealed class ChildSessionMouseInputClient : IDisposable
 {
+    private const int PipeConnectTimeoutMilliseconds = 500;
     private static readonly TimeSpan SampleInterval = TimeSpan.FromMilliseconds(8);
     private static readonly TimeSpan StateInterval = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan PipeOperationTimeout = TimeSpan.FromSeconds(1);
@@ -270,6 +300,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
     {
         while (!cancellationToken.IsCancellationRequested)
         {
+            var stage = "连接管道";
             try
             {
                 using var pipe = new NamedPipeClientStream(
@@ -277,10 +308,15 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
                     ChildSessionMouseInputPipe.GetPipeName(sessionId),
                     PipeDirection.InOut,
                     PipeOptions.Asynchronous);
-                await pipe.ConnectAsync(500, cancellationToken);
+                await pipe.ConnectAsync(PipeConnectTimeoutMilliseconds, cancellationToken);
 
-                if (!await SendHandshakeAsync(pipe, cancellationToken))
-                    throw new InvalidDataException("子会话未确认所选游戏为当前前台程序。");
+                stage = "握手";
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    timeout.CancelAfter(PipeOperationTimeout);
+                    if (!await SendHandshakeAsync(pipe, timeout.Token))
+                        throw new InvalidDataException("子会话未接受所选游戏或游戏不在前台。");
+                }
 
                 using var monitor = new RawInputMouseMonitor(OnMouseMovement);
                 try
@@ -294,26 +330,31 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
                     return;
                 }
 
+                stage = "传输位移";
                 if (!await ForwardMovementAsync(pipe, cancellationToken))
                     return;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                if (cancellationToken.IsCancellationRequested)
-                    break;
+                break;
+            }
+            catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+            {
                 SetHandling(false);
-                ReportDiagnostic("分身鼠标输入通道等待超时，将尝试重连。");
+                ReportDiagnostic($"分身鼠标输入通道{stage}超时（会话 {sessionId}），将尝试重连。");
             }
             catch (Exception error) when (
                 error is IOException
                     or UnauthorizedAccessException
                     or InvalidDataException
                     or InvalidOperationException
-                    or TimeoutException
-                    or System.ComponentModel.Win32Exception)
+                    or Win32Exception)
             {
                 SetHandling(false);
-                ReportDiagnostic($"分身鼠标输入通道异常，将尝试重连：{error.GetBaseException().Message}");
+                var detail = error.GetBaseException();
+                ReportDiagnostic(
+                    $"分身鼠标输入通道{stage}失败（会话 {sessionId}），将尝试重连："
+                    + $"{detail.GetType().Name} (0x{detail.HResult:X8}) {detail.Message}");
             }
 
             try
@@ -434,7 +475,7 @@ internal sealed class ChildSessionMouseInputClient : IDisposable
 
         var detail = errorCode == 0
             ? "Windows 未提供错误码。"
-            : new System.ComponentModel.Win32Exception(errorCode).Message;
+            : new Win32Exception(errorCode).Message;
         FailureReported?.Invoke($"子会话相对鼠标注入失败（Win32={errorCode}）：{detail}");
     }
 

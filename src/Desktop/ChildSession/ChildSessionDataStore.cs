@@ -31,6 +31,10 @@ internal sealed class ChildSessionDataStore
 
     public string? SelectedExecutablePath => ReadPreferences().ExecutablePath;
 
+    public int? PlaybackVolume => ReadPreferences().PlaybackVolume is { } percent
+        ? Math.Clamp(percent, 0, 100)
+        : null;
+
     public bool ChildControlCommunicationEnabled => ReadPreferences().ChildControlCommunicationEnabled;
 
     public bool PromptForAccount => ReadPreferences().PromptForAccount;
@@ -46,10 +50,20 @@ internal sealed class ChildSessionDataStore
         }
     }
 
-    public void SaveSelectedExecutablePath(string executablePath)
+    public string? SaveSelectedExecutablePath(string? executablePath)
     {
         var preferences = ReadPreferences();
-        preferences.ExecutablePath = Path.GetFullPath(executablePath);
+        preferences.ExecutablePath = string.IsNullOrWhiteSpace(executablePath)
+            ? null
+            : Path.GetFullPath(executablePath);
+        parentStore.Write(PreferencesFile, preferences);
+        return preferences.ExecutablePath;
+    }
+
+    public void SavePlaybackVolume(int percent)
+    {
+        var preferences = ReadPreferences();
+        preferences.PlaybackVolume = Math.Clamp(percent, 0, 100);
         parentStore.Write(PreferencesFile, preferences);
     }
 
@@ -152,6 +166,8 @@ internal sealed class ChildSessionDataStore
         }
 
         public string? ExecutablePath { get; set; }
+
+        public int? PlaybackVolume { get; set; }
 
         public bool ChildControlCommunicationEnabled { get; set; } = true;
 

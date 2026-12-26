@@ -131,7 +131,8 @@ public partial class App : Application
         {
             var sessionId = checked((uint)Process.GetCurrentProcess().SessionId);
             var ownerSid = ReadOption(e.Args, "--owner-sid");
-            childSessionMouseInputServer = new ChildSessionMouseInputServer(sessionId, ownerSid);
+            childSessionMouseInputServer = new ChildSessionMouseInputServer(
+                sessionId, ownerSid, childWorkingSession.LogChildMouseInput);
             childSessionControlServer = new ChildSessionControlServer(
                 childWorkingSession, viewModel, sessionId, Dispatcher, ownerSid);
         }

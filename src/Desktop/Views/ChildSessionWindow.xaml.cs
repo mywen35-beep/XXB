@@ -4,10 +4,12 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using XXB.Desktop.Controls;
 using XXB.Desktop.ChildSession;
+using XXB.Windows.Audio;
 
 namespace XXB.Desktop.Views;
 
@@ -29,6 +31,9 @@ public partial class ChildSessionWindow : WorkbenchWindow
     private readonly RdpActiveXHost? rdpHost;
     private readonly ChildSessionDataStore sessionData;
     private readonly MouseHookCallback mouseHookCallback;
+    private int? playbackVolume;
+    private int? savedPlaybackVolume;
+    private Task? volumeUpdate;
     private ChildSessionMouseInputClient? mouseInputClient;
     private nint windowHandle;
     private nint mouseHookHandle;
@@ -72,6 +77,16 @@ public partial class ChildSessionWindow : WorkbenchWindow
         InitializeComponent();
         mouseHookCallback = OnLowLevelMouseInput;
         sessionData = new ChildSessionDataStore(parentDataDirectory);
+        playbackVolume = savedPlaybackVolume = sessionData.PlaybackVolume;
+        VolumeSlider.Value = playbackVolume ?? 100;
+        UpdateVolumeButton();
+        VolumeSlider.ValueChanged += (_, _) =>
+        {
+            playbackVolume = (int)VolumeSlider.Value;
+            UpdateVolumeButton();
+            ApplyPlaybackVolume();
+        };
+        VolumePopup.Opened += (_, _) => VolumeSlider.Focus();
         try
         {
             rdpHost = new RdpActiveXHost();
@@ -83,7 +98,12 @@ public partial class ChildSessionWindow : WorkbenchWindow
             connectionFailure = $"桌面分身不可用：{error.GetBaseException().Message}";
         }
 
-        statusTimer.Tick += (_, _) => RefreshConnectionStatus();
+        statusTimer.Tick += (_, _) =>
+        {
+            RefreshConnectionStatus();
+            SavePlaybackVolume();
+            ApplyPlaybackVolume();
+        };
         mouseCaptureStateTimer.Tick += (_, _) => RefreshMouseCursorCapture();
         Loaded += (_, _) =>
         {
@@ -98,6 +118,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
         Closed += (_, _) =>
         {
             statusTimer.Stop();
+            SavePlaybackVolume();
             StopMouseCapture();
             StopMouseInput();
             mouseCursorCapture.Dispose();
@@ -136,6 +157,46 @@ public partial class ChildSessionWindow : WorkbenchWindow
         Topmost = !Topmost;
         if (sender is FrameworkElement button)
             button.ToolTip = Topmost ? "取消置顶分身窗口" : "置顶分身窗口";
+    }
+
+    private void OnVolumeButtonClick(object sender, RoutedEventArgs e) => VolumePopup.IsOpen = true;
+
+    private void OnVolumePopupKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape)
+            return;
+
+        VolumePopup.IsOpen = false;
+        VolumeButton.Focus();
+        e.Handled = true;
+    }
+
+    private void UpdateVolumeButton()
+    {
+        VolumeButton.Content = playbackVolume == 0 ? "\uE74F" : "\uE767";
+        VolumeButton.ToolTip = $"分身音量：{playbackVolume ?? 100}%";
+    }
+
+    private void SavePlaybackVolume()
+    {
+        if (playbackVolume is not { } percent || savedPlaybackVolume == percent)
+            return;
+
+        savedPlaybackVolume = percent;
+        try
+        {
+            sessionData.SavePlaybackVolume(percent);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ReportActivity($"保存分身音量失败：{error.GetBaseException().Message}");
+        }
+    }
+
+    private void ApplyPlaybackVolume()
+    {
+        if (rdpConnected && playbackVolume is { } percent && volumeUpdate is not { IsCompleted: false })
+            volumeUpdate = Task.Run(() => ProcessPlaybackVolume.TrySetCurrentProcessVolume(percent));
     }
 
     private void UpdateMouseInteraction()
@@ -696,7 +757,7 @@ public partial class ChildSessionWindow : WorkbenchWindow
 
             xxbLaunchRequestedSessionId = sessionId;
             statusOverride = null;
-            ReportActivity("已向分身发送 XXB 启动请求；分身中的 XXB 就绪后将接续启动游戏。");
+            ReportActivity("已向分身发送 XXB 启动请求。");
         }
         catch (Exception error)
         {

@@ -13,7 +13,7 @@
         <StackPanel Margin="18,12,18,18">
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                 <Run Text="连接分身" FontWeight="Bold" /><LineBreak />
-                <Run Text="点击「选择游戏」，选中游戏的 .exe 文件，再点击「连接分身」。连接成功后，XXB 会在分身里依次启动自身和游戏。若游戏未能启动，可点击游戏路径旁的「启动游戏」单独重试。" />
+                <Run Text="直接点击「连接分身」即可启动分身里的 XXB。选填游戏路径后，XXB 就绪时会自动启动游戏；留空则跳过。若游戏未能启动，可点击「启动游戏」单独重试。" />
             </TextBlock>
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                 <Run Text="选择分辨率" FontWeight="Bold" /><LineBreak />
@@ -30,6 +30,7 @@
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                 <Run Text="操作分身" FontWeight="Bold" /><LineBreak />
                 <Run Text="在分身窗口内操作游戏，也可在主窗口通过「分身控制」启停分身内的钓鱼模块，并切换到「分身获取统计」「分身日志」查看数据与记录。" />
+                <LineBreak /><Run Text="分身窗口标题栏的扬声器可调节分身播放音量，0% 为静音。" />
             </TextBlock>
             <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
                 <Run Text="隐藏与停止" FontWeight="Bold" /><LineBreak />

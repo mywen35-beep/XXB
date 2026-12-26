@@ -1446,6 +1446,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
     }
 
+    internal void LogChildMouseInput(LogLevel level, string message) => Log(level, "分身鼠标", message);
+
     private void Log(LogLevel level, string source, string message)
     {
         List<LogEntry> added = [];

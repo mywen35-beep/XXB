@@ -157,8 +157,9 @@ public sealed class FishingBehaviorTests
         Assert.That(search.ObserveWhiteLine(null, null, now), Is.Zero);
         search.ObserveFish(false, null, now);
         search.MarkViewPrepared();
-        Assert.That(search.ObserveWhiteLine(false, null, now), Is.Negative);
+        Assert.That(search.ObserveWhiteLine(false, null, now), Is.Zero);
         Assert.That(search.WhiteLineRadius, Is.EqualTo(options.WhiteLine.OuterRadius + options.WhiteLine.RadiusGrowth));
+        now += TimeSpan.FromMilliseconds(400);
         Assert.That(search.ObserveWhiteLine(false, new(155, true), now), Is.Negative,
             "use the configured window rather than the default");
         Assert.That(search.SettleReel(true, FishingTransitionReason.ToolVisible, now), Is.True);
@@ -170,10 +171,106 @@ public sealed class FishingBehaviorTests
         Assert.That(search.WhiteLineAligned, Is.True);
         Assert.That(search.Decide(false, false, true, next), Is.EqualTo(PostBiteDestination.Wait));
         search.ObserveFish(false, null, next);
+        Assert.That(search.HoldingWhiteLine, Is.True, "a no-fish result should not clear the camera hold");
         Assert.That(search.Decide(false, true, true, next), Is.EqualTo(PostBiteDestination.Wait),
             "a frame that has not scanned the line cannot reuse earlier alignment");
         Assert.That(search.ObserveWhiteLine(false, new(140, true), next), Is.Zero);
         Assert.That(search.Decide(false, true, true, next), Is.EqualTo(PostBiteDestination.Search));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void PostBiteSearchUsesPatrolTimingDirectionAndDecay(bool innerRing)
+    {
+        var lineOptions = new WhiteLineOptions(InnerRing: innerRing, TurnDecayPercent: 60);
+        var options = new FishingOptions { WhiteLine = lineOptions, LineTurn = 500 };
+        var search = new PostBiteSearch((0, 0), options, TimeSpan.Zero);
+        var patrol = new WhiteLinePatrol(lineOptions);
+        search.MarkViewPrepared();
+
+        var samples = new (int Milliseconds, WhiteLineSample? Line)[]
+        {
+            (0, null), (399, null), (400, null), (433, new(166, true)),
+            (466, null), (499, new(150, true)), (532, null), (931, null), (932, null)
+        };
+        foreach (var (milliseconds, line) in samples)
+        {
+            var now = TimeSpan.FromMilliseconds(milliseconds);
+            var decision = patrol.Update(line, now, false, options.LineTurn);
+            var expectedTurn = !decision.Turn ? 0 : decision.TurnLeft ? -decision.TurnAmount : decision.TurnAmount;
+            Assert.That(search.ObserveWhiteLine(false, line, now), Is.EqualTo(expectedTurn),
+                $"camera turn at {milliseconds} ms");
+            Assert.That(search.WhiteLineRadius, Is.EqualTo(patrol.Radius), $"search radius at {milliseconds} ms");
+        }
+    }
+
+    [Test]
+    public void PostBiteSearchKeepsCameraStillThroughBriefWhiteLineMissesWithoutEnteringPatrol()
+    {
+        var options = new FishingOptions();
+        var search = new PostBiteSearch((0, 0), options, TimeSpan.Zero);
+        search.MarkViewPrepared();
+        search.SettleReel(true, FishingTransitionReason.ToolVisible, TimeSpan.Zero);
+        Assert.That(Scan(0, new(165, true)), Is.Zero);
+
+        Assert.That(Scan(33, null), Is.Zero);
+        Assert.That(Scan(66, new(166, true)), Is.Zero);
+        Assert.That(search.HoldingWhiteLine, Is.True);
+        Assert.That(search.WhiteLineAligned, Is.False);
+        Assert.That(search.WhiteLineRadius, Is.EqualTo(options.WhiteLine.OuterRadius + options.WhiteLine.RadiusGrowth));
+        Assert.That(search.Decide(false, true, true, At(66)), Is.EqualTo(PostBiteDestination.Wait));
+
+        Assert.That(Scan(99, null, scanned: false), Is.Zero);
+        Assert.That(Scan(500, null), Is.Zero, "a skipped scan interrupts the observed loss");
+        Assert.That(Scan(533, new(133, true)), Is.Zero);
+        Assert.That(search.Decide(false, false, true, At(533)), Is.EqualTo(PostBiteDestination.Wait));
+        Assert.That(Scan(930, null), Is.Zero, "a valid sample resets the loss timer");
+        Assert.That(Scan(963, new(150, true)), Is.Zero);
+        Assert.That(search.Decide(false, true, true, At(963)), Is.EqualTo(PostBiteDestination.Search));
+
+        int Scan(int milliseconds, WhiteLineSample? line, bool scanned = true) =>
+            search.ObserveWhiteLine(false, line, At(milliseconds), scanned);
+        static TimeSpan At(int milliseconds) => TimeSpan.FromMilliseconds(milliseconds);
+    }
+
+    [Test]
+    public void PostBiteSearchResumesTurningAfter400MillisecondsWithoutAnAlignedWhiteLine()
+    {
+        var search = new PostBiteSearch((0, 0), new(), TimeSpan.Zero);
+        search.MarkViewPrepared();
+        search.SettleReel(true, FishingTransitionReason.ToolVisible, TimeSpan.Zero);
+        Assert.That(search.ObserveWhiteLine(false, new(150, true), TimeSpan.Zero), Is.Zero);
+        Assert.That(search.ObserveWhiteLine(false, null, TimeSpan.FromMilliseconds(100)), Is.Zero);
+        Assert.That(search.ObserveWhiteLine(false, new(132, true), TimeSpan.FromMilliseconds(499)), Is.Zero);
+        Assert.That(search.HoldingWhiteLine, Is.True);
+
+        var resumeAt = TimeSpan.FromMilliseconds(500);
+        Assert.That(search.ObserveWhiteLine(false, new(132, true), resumeAt), Is.Negative);
+        Assert.That(search.HoldingWhiteLine, Is.False);
+        Assert.That(search.Decide(false, true, true, resumeAt), Is.EqualTo(PostBiteDestination.Wait));
+
+        var alignedAgainAt = TimeSpan.FromMilliseconds(533);
+        Assert.That(search.ObserveWhiteLine(false, new(150, true), alignedAgainAt), Is.Zero);
+        Assert.That(search.HoldingWhiteLine, Is.True);
+        Assert.That(search.Decide(false, true, true, alignedAgainAt), Is.EqualTo(PostBiteDestination.Search));
+    }
+
+    [Test]
+    public void PostBiteSearchGivesFishPriorityWhileHoldingWhiteLineForTab()
+    {
+        var options = new FishingOptions { RangeDwell = 0 };
+        var search = new PostBiteSearch((0, 0), options, TimeSpan.Zero);
+        search.MarkViewPrepared();
+        search.SettleReel(true, FishingTransitionReason.ToolVisible, TimeSpan.Zero);
+        Assert.That(search.ObserveWhiteLine(false, new(150, true), TimeSpan.Zero), Is.Zero);
+        Assert.That(search.HoldingWhiteLine, Is.True);
+
+        var next = TimeSpan.FromMilliseconds(33);
+        search.ObserveFish(true, new(65 * 19.2, 450, 0), next);
+        Assert.That(search.HoldingWhiteLine, Is.False);
+        Assert.That(search.ShouldScanWhiteLine, Is.False);
+        Assert.That(search.Decide(true, false, true, next), Is.EqualTo(PostBiteDestination.Wait));
+        Assert.That(search.Decide(true, true, true, next), Is.EqualTo(PostBiteDestination.Advance));
     }
 
     [Test]
@@ -183,6 +280,8 @@ public sealed class FishingBehaviorTests
         var search = new PostBiteSearch((0, 0), options, TimeSpan.Zero);
         var now = TimeSpan.FromSeconds(1);
         search.MarkViewPrepared();
+        Assert.That(search.ObserveWhiteLine(false, new(120, true), now), Is.Zero);
+        now += TimeSpan.FromMilliseconds(400);
         Assert.That(search.ObserveWhiteLine(false, new(120, true), now), Is.Positive);
         search.ObserveFish(true, new(65 * 19.2, 450, 0), now);
         Assert.That(search.ShouldScanWhiteLine, Is.False);

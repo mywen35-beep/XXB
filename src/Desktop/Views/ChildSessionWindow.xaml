@@ -11,10 +11,32 @@
         KeepWindowOnScreenWhileMoving="True"
         Style="{StaticResource RdpWorkbenchWindowStyle}">
     <controls:WorkbenchWindow.CaptionActions>
-        <Button Content="&#xE718;" Style="{StaticResource CaptionButton}"
-                Width="34" Height="34" FontSize="14" Padding="0"
-                ToolTip="置顶分身窗口" AutomationProperties.Name="置顶分身窗口"
-                Click="OnPinButtonClick" />
+        <StackPanel Orientation="Horizontal">
+            <Button x:Name="VolumeButton" Content="&#xE767;" Style="{StaticResource CaptionButton}"
+                    Width="34" Height="34" FontSize="14" Padding="0"
+                    ToolTip="分身音量" AutomationProperties.Name="分身音量"
+                    AutomationProperties.AutomationId="ChildSessionVolumeButton" Click="OnVolumeButtonClick" />
+            <Popup x:Name="VolumePopup" PlacementTarget="{Binding ElementName=VolumeButton}"
+                   Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                <Border Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}"
+                        BorderThickness="1" CornerRadius="4" Padding="10,6" PreviewKeyDown="OnVolumePopupKeyDown">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Width="42" Margin="8,0,0,0"
+                                   VerticalAlignment="Center" TextAlignment="Right"
+                                   Text="{Binding Value, ElementName=VolumeSlider, StringFormat={}{0:0}%}" />
+                        <Slider x:Name="VolumeSlider" Width="108" VerticalAlignment="Center"
+                                Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                                SmallChange="1" LargeChange="10" IsMoveToPointEnabled="True"
+                                AutomationProperties.Name="分身音量"
+                                AutomationProperties.AutomationId="ChildSessionVolume" />
+                    </DockPanel>
+                </Border>
+            </Popup>
+            <Button Content="&#xE718;" Style="{StaticResource CaptionButton}"
+                    Width="34" Height="34" FontSize="14" Padding="0"
+                    ToolTip="置顶分身窗口" AutomationProperties.Name="置顶分身窗口"
+                    Click="OnPinButtonClick" />
+        </StackPanel>
     </controls:WorkbenchWindow.CaptionActions>
     <Grid x:Name="RemoteDesktopViewport" Background="#101114"
           SizeChanged="OnRemoteDesktopViewportSizeChanged">

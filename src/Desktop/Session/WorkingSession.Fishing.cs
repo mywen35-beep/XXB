@@ -23,7 +23,7 @@ internal sealed partial class WorkingSession
     private static readonly TimeSpan FishSearchMute = TimeSpan.FromSeconds(3);
     /// <summary>调整视角里短按 W 松开后的停顿，让视角落稳再继续微调。</summary>
     private const int ForwardSettleMilliseconds = 100;
-    private const int PostBiteForwardMilliseconds = 200;
+    private const int PostBiteAdvanceMilliseconds = 200;
     /// <summary>进入寻路阶段后先等画面稳定，再开始右下角 Tab 采样，避免起步瞬间误判缺失。</summary>
     private static readonly TimeSpan NavigationTabWarmup = TimeSpan.FromSeconds(1);
     /// <summary>检测到体力耗尽后，等待右下角 Tab 恢复确认的最长时长。</summary>
@@ -200,23 +200,24 @@ internal sealed partial class WorkingSession
                 ? current : null;
         async Task<bool> AdvanceAfterBiteAsync(PostBiteSearch search)
         {
+            const MovementKeys keys = MovementKeys.Forward | MovementKeys.Left;
             cancellationToken.ThrowIfCancellationRequested();
-            if (!fishingInputGate.TryRun(() =>
-                {
-                    if (ActivePostBiteFrame(search) is not { } target)
-                        return false;
-                    input.SetForward(target, true, SafeMode);
-                    return input.IsForwardHeld;
-                }, out var pressed) || !pressed)
-                return false;
-
-            var until = clock.Elapsed + TimeSpan.FromMilliseconds(PostBiteForwardMilliseconds);
             try
             {
+                if (!fishingInputGate.TryRun(() =>
+                    {
+                        if (ActivePostBiteFrame(search) is not { } target)
+                            return false;
+                        input.SetMovement(target, keys, SafeMode);
+                        return input.HeldMovement == keys;
+                    }, out var pressed) || !pressed)
+                    return false;
+
+                var until = clock.Elapsed + TimeSpan.FromMilliseconds(PostBiteAdvanceMilliseconds);
                 while (true)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (ActivePostBiteFrame(search) is null || !input.IsForwardHeld)
+                    if (ActivePostBiteFrame(search) is null || input.HeldMovement != keys)
                         return false;
                     var remaining = until - clock.Elapsed;
                     if (remaining <= TimeSpan.Zero)
@@ -229,7 +230,7 @@ internal sealed partial class WorkingSession
             {
                 input.ReleaseForward();
             }
-            return !input.IsForwardHeld;
+            return input.HeldMovement == MovementKeys.None;
         }
         void EnterPostBitePatrol(PostBiteSearch search)
         {
@@ -240,7 +241,7 @@ internal sealed partial class WorkingSession
         }
         string PostBiteWaitingPhase(PostBiteSearch search, FishingDetectionSnapshot snapshot, TimeSpan now) =>
             snapshot.PostBiteFishScanDeferred ? "等待咬钩后找鱼" :
-            search.IsAligned(now) || search.WhiteLineAligned ? "等待 Tab 恢复" :
+            search.IsAligned(now) || search.HoldingWhiteLine ? "等待 Tab 恢复" :
             search.ShouldScanWhiteLine ? "咬钩后寻找白线" : "咬钩后调整视角";
         FishCandidate AttachFishHead(CapturedFrame currentFrame, FishCandidate candidate)
         {
@@ -1026,9 +1027,10 @@ internal sealed partial class WorkingSession
                             followup.MarkViewPrepared();
                             Log(LogLevel.Normal, "钓鱼", "咬钩后暂未发现可对准的鱼，已提前压低寻路视角，继续找鱼");
                         }
-                        else if (canTurn && snapshot.PostBiteWhiteLineScanned)
+                        else
                         {
-                            var lineTurn = followup.ObserveWhiteLine(snapshot.PostBiteFishFound, direction, now);
+                            var lineTurn = followup.ObserveWhiteLine(snapshot.PostBiteFishFound, direction, now,
+                                scanned: canTurn && snapshot.PostBiteWhiteLineScanned);
                             if (lineTurn == 0)
                                 StopPostBiteTurn();
                             else
@@ -1064,7 +1066,7 @@ internal sealed partial class WorkingSession
                     if (destination != PostBiteDestination.Advance)
                         continue;
 
-                    SetPhase(ModuleId.Fishing, "抛竿前向前走");
+                    SetPhase(ModuleId.Fishing, "抛竿前向左前方移动");
                     if (!await AdvanceAfterBiteAsync(settled))
                         continue;
 
@@ -1165,7 +1167,7 @@ internal sealed partial class WorkingSession
                     FishingStage.Drag => "拖动水漂",
                     FishingStage.Bite => "等待咬钩",
                     _ => observed.LowStamina ? "等待体力恢复" :
-                        postBiteSearch?.ShouldScanWhiteLine == true && !observed.NewCatch && !postBiteSearch.WhiteLineAligned
+                        postBiteSearch?.ShouldScanWhiteLine == true && !observed.NewCatch && !postBiteSearch.HoldingWhiteLine
                             ? "收线并寻找白线" : "收线"
                 };
                 SetPhase(ModuleId.Fishing, phase);
@@ -1402,7 +1404,7 @@ internal sealed partial class WorkingSession
             FishingTransitionReason.BiteDetected => $"检测到咬钩，进入{phase}",
             FishingTransitionReason.BiteTimeout => $"未检测到咬钩，返回{phase}",
             FishingTransitionReason.TabRecast => "等待 1 秒结束，重新进入抛竿阶段",
-            FishingTransitionReason.PostBiteRecast => $"咬钩后已对准鱼，Tab 恢复后已按 W {PostBiteForwardMilliseconds}ms，跳过寻路抛竿",
+            FishingTransitionReason.PostBiteRecast => $"咬钩后已对准鱼，Tab 恢复后已按 W+A {PostBiteAdvanceMilliseconds}ms，跳过寻路抛竿",
             FishingTransitionReason.NewCatch => $"识别到新收获｜对话模板：{transition.Evidence ?? "未知"}｜返回{phase}",
             FishingTransitionReason.ToolVisible => "收线阶段结束",
             FishingTransitionReason.ReelTimeout => $"收线超时，返回{phase}｜未确认收获",

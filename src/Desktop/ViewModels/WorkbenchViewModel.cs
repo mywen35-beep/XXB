@@ -39,7 +39,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     private string childSessionAccountPassword = "";
     private bool childSessionHasSavedPassword;
     private string childSessionStatus = "尚未连接";
-    private bool canConnectChildSession;
+    private bool canConnectChildSession = true;
     private bool canStopChildSession;
     private uint? childSessionWindowSessionId;
     private int desktopTwinTab;
@@ -101,7 +101,6 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         }
         childSessionHasSavedPassword = !isChildSession && childSessionPromptForAccount &&
             ChildSessionCredentialStore.HasPassword(ChildSessionSelectedAccount);
-        canConnectChildSession = File.Exists(childSessionGamePath);
         Logs = new ReadOnlyObservableCollection<LogRow>(logRows);
         Navigate = new UiCommand(value =>
         {
@@ -150,6 +149,8 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         OpenTransferPointHelp = new UiCommand(_ => ShowTransferPointHelp());
         OpenGitHubRepository = new UiCommand(_ => OpenGitHubRepositoryPage());
         SelectChildSessionGame = new UiCommand(SelectChildSessionGamePath, () => !this.isChildSession);
+        ClearChildSessionGame = new UiCommand(_ => SetChildSessionGamePath(null),
+            () => !this.isChildSession && !string.IsNullOrWhiteSpace(childSessionGamePath));
         ConnectChildSession = new UiCommand(_ => ChildSessionConnectRequested?.Invoke(this, EventArgs.Empty),
             () => CanConnectChildSession);
         ShowChildSessionWindow = new UiCommand(
@@ -330,6 +331,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public UiCommand OpenTransferPointHelp { get; }
     public UiCommand OpenGitHubRepository { get; }
     public UiCommand SelectChildSessionGame { get; }
+    public UiCommand ClearChildSessionGame { get; }
     public UiCommand ConnectChildSession { get; }
     public UiCommand ShowChildSessionWindow { get; }
     public UiCommand StopChildSession { get; }
@@ -548,8 +550,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool CanSelectChildSessionAccount => CanChangeChildSessionAccount && childSessionPromptForAccount;
     public bool CanEditChildSessionPassword => CanChangeChildSessionAccount && childSessionPromptForAccount;
     public bool CanConnectChildSession =>
-        !isChildSession && childSessionWindowSessionId is null &&
-        File.Exists(childSessionGamePath) && canConnectChildSession;
+        !isChildSession && childSessionWindowSessionId is null && canConnectChildSession;
     public bool CanShowChildSessionWindow => !isChildSession && childSessionWindowSessionId is not null;
 
     internal void AddChildSessionLog(string message)
@@ -642,17 +643,21 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         if (dialog.ShowDialog(parameter as Window ?? Application.Current?.MainWindow) != true)
             return;
 
+        SetChildSessionGamePath(dialog.FileName);
+    }
+
+    private void SetChildSessionGamePath(string? path)
+    {
         try
         {
-            childSessionData!.SaveSelectedExecutablePath(dialog.FileName);
-            childSessionGamePath = Path.GetFullPath(dialog.FileName);
-            canConnectChildSession = true;
+            childSessionGamePath = childSessionData!.SaveSelectedExecutablePath(path) ?? "";
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildSessionGamePath)));
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanConnectChildSession)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLaunchChildSessionGame)));
-            ConnectChildSession.Requery();
+            ClearChildSessionGame.Requery();
             LaunchChildSessionGame.Requery();
-            AddChildSessionLog($"游戏路径已设置：{childSessionGamePath}");
+            AddChildSessionLog(childSessionGamePath.Length == 0
+                ? "已清除游戏路径。"
+                : $"游戏路径已设置：{childSessionGamePath}");
         }
         catch (Exception error)
         {

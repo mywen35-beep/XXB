@@ -25,52 +25,52 @@ public readonly record struct WhiteLineSample(double Angle, bool WithinInitialRa
 
 public sealed class WhiteLinePatrol(WhiteLineOptions options)
 {
+    private static readonly TimeSpan LossGrace = TimeSpan.FromMilliseconds(400);
     private TimeSpan? lostSince;
     private int growth;
     private bool searching;
     private int totalTurn;
     public int Radius => options.OuterRadius + growth;
 
-    public PatrolDecision Update(WhiteLineSample? sample, TimeSpan now, bool safeMode, int turnAmount) =>
-        Update(sample, now, safeMode, turnAmount, preparingView: false);
+    public void InterruptLossObservation() => lostSince = null;
 
-    public (bool Aligned, int Turn) PrepareView(WhiteLineSample? sample, TimeSpan now, int turnAmount)
-    {
-        var decision = Update(sample, now, false, turnAmount, preparingView: true);
-        return (decision.Keys != MovementKeys.None,
-            decision.Turn ? (decision.TurnLeft ? -decision.TurnAmount : decision.TurnAmount) : 0);
-    }
-
-    private PatrolDecision Update(WhiteLineSample? sample, TimeSpan now, bool safeMode, int turnAmount,
-        bool preparingView)
+    public PatrolDecision Update(WhiteLineSample? sample, TimeSpan now, bool safeMode, int turnAmount,
+        bool requireResumeWindow = false)
     {
         if (sample is { } line)
         {
             // 恢复窗口与采样扇区有交集时按窗口筛：角度没落进窗口就继续转。
             // 两者完全不交集时窗口会让所有采样角度都判成"没对准"、只能转到累计上限，
             // 那种配置下自动跳过窗口，采到线即恢复行走。
-            if ((searching || preparingView) && ResumeWindowApplies &&
-                (line.Angle < options.ResumeFrom || line.Angle > options.ResumeTo))
+            var inResumeWindow = !ResumeWindowApplies ||
+                !(line.Angle < options.ResumeFrom || line.Angle > options.ResumeTo);
+            if (searching && !inResumeWindow)
             {
                 if (totalTurn < TotalTurnLimit)
                     return Turn(turnAmount);
-                if (preparingView)
-                    return new(MovementKeys.None);
             }
-            lostSince = null;
-            searching = false;
-            totalTurn = 0;
-            if (line.WithinInitialRadius)
-                growth = 0;
-            return new(((int)Math.Round(line.Angle / 45) % 8) switch
+
+            if (!requireResumeWindow || inResumeWindow)
             {
-                3 => MovementKeys.Left | MovementKeys.Back,
-                4 => MovementKeys.Left,
-                5 => MovementKeys.Left | MovementKeys.Forward,
-                6 => MovementKeys.Forward,
-                7 => MovementKeys.Right | MovementKeys.Forward,
-                _ => MovementKeys.Back
-            });
+                lostSince = null;
+                searching = false;
+                totalTurn = 0;
+                if (line.WithinInitialRadius)
+                    growth = 0;
+                return new(((int)Math.Round(line.Angle / 45) % 8) switch
+                {
+                    3 => MovementKeys.Left | MovementKeys.Back,
+                    4 => MovementKeys.Left,
+                    5 => MovementKeys.Left | MovementKeys.Forward,
+                    6 => MovementKeys.Forward,
+                    7 => MovementKeys.Right | MovementKeys.Forward,
+                    _ => MovementKeys.Back
+                });
+            }
+
+            // A view-only caller cannot accept patrol's movement fallback outside the window.
+            if (totalTurn >= TotalTurnLimit)
+                return new(MovementKeys.None);
         }
 
         var lostFor = now - (lostSince ??= now);
@@ -78,9 +78,7 @@ public sealed class WhiteLinePatrol(WhiteLineOptions options)
             return new(MovementKeys.None, Stop: true);
         // 丢线不再按时间逐步扩半径：直接拉到最大搜索范围，省掉那段"慢慢扫"的等待。
         growth = options.RadiusGrowth;
-        if (preparingView && totalTurn >= TotalTurnLimit)
-            return new(MovementKeys.None);
-        if (preparingView || lostFor >= TimeSpan.FromMilliseconds(400))
+        if (lostFor >= LossGrace)
         {
             searching = true;
             return Turn(turnAmount);

@@ -13,6 +13,7 @@ publish/
 .planning/
 /Run-Development.cmd
 /artifacts/
+/nvidia/
 /.build/
 /src/**/artifacts/
 /tests/**/artifacts/
@@ -31,6 +32,7 @@ publish/
 !/assets/local/friendly-daily/满心瓶.png
 !/assets/local/friendly-daily/map-esc.png
 !/assets/local/friendly-daily/map-check.png
+!/assets/local/friendly-daily/gift-list-close.png
 !/assets/local/house-family/
 !/assets/local/baixian/
 /assets/local/baixian/*

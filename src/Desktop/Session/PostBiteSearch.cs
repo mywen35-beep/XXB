@@ -25,6 +25,7 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
     public bool UsesWhiteLine => options.PatrolMethod == PatrolMethod.WhiteLine;
     public bool ShouldScanWhiteLine => UsesWhiteLine && hasPreparedView && !trackingFish;
     public bool WhiteLineAligned { get; private set; }
+    public bool HoldingWhiteLine { get; private set; }
     public int? WhiteLineRadius => whiteLine?.Radius;
 
     public static bool IsEnabled(FishingOptions options) =>
@@ -62,6 +63,7 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
         {
             trackingFish = true;
             whiteLine = null;
+            HoldingWhiteLine = false;
             lostSince = null;
             if (FishingCycle.IsInCastRange(options, located.X))
             {
@@ -84,17 +86,28 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
         return 0;
     }
 
-    public int ObserveWhiteLine(bool? fishFound, WhiteLineSample? line, TimeSpan now)
+    public int ObserveWhiteLine(bool? fishFound, WhiteLineSample? line, TimeSpan now, bool scanned = true)
     {
-        if (fishFound != false || !ShouldScanWhiteLine)
+        WhiteLineAligned = false;
+        if (!scanned || fishFound != false || !ShouldScanWhiteLine)
+        {
+            whiteLine?.InterruptLossObservation();
             return 0;
+        }
 
         whiteLine ??= new(options.WhiteLine ?? new());
-        var (aligned, turn) = whiteLine.PrepareView(line, now, options.LineTurn);
-        WhiteLineAligned = aligned;
-        if (aligned)
-            ViewPrepared = true;
-        return turn;
+        var decision = whiteLine.Update(line, now, safeMode: false, turnAmount: options.LineTurn,
+            requireResumeWindow: true);
+        WhiteLineAligned = decision.Keys != MovementKeys.None;
+        if (WhiteLineAligned)
+        {
+            HoldingWhiteLine = ViewPrepared = true;
+        }
+        else if (decision.Turn || decision.Stop)
+        {
+            HoldingWhiteLine = false;
+        }
+        return !decision.Turn ? 0 : decision.TurnLeft ? -decision.TurnAmount : decision.TurnAmount;
     }
 
     public bool SettleReel(bool tabVisible, FishingTransitionReason? reason, TimeSpan now)

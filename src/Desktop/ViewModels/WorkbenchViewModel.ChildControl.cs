@@ -504,6 +504,9 @@ internal sealed partial class WorkbenchViewModel
             return;
 
         automaticChildGameLaunchAttemptedSessionId = sessionId;
+        if (string.IsNullOrWhiteSpace(childSessionGamePath))
+            return;
+
         if (!File.Exists(childSessionGamePath))
         {
             const string message = "分身中的 XXB 已就绪，但游戏路径无效，未能自动启动游戏。";

@@ -20,7 +20,7 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
 }
 
 internal enum FriendlyDailyGiftPage { Consumables = 1, PlantingMaterials = 2, Creatures = 3 }
-internal enum FriendlyDailyImage { Heart, Dialogue, Gift }
+internal enum FriendlyDailyImage { Heart, Dialogue, Gift, GiftListClose }
 internal enum FriendlyDailyAction { Interact, Space, Click, Scroll, Escape, Map, DragLeft, DragRight, ClickAtCursor }
 internal readonly record struct FriendlyDailyPoint(double X, double Y);
 internal readonly record struct FriendlyDailyText(string Text, int Y, FriendlyDailyPoint Center);
@@ -41,12 +41,12 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan PreludeHeartDelay { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan GiftSearch { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan OpenDialogue { get; init; } = TimeSpan.FromSeconds(8);
+    public TimeSpan OpenGiftList { get; init; } = TimeSpan.FromSeconds(8);
     public TimeSpan FinishDialogue { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan InputWait { get; init; } = TimeSpan.FromSeconds(8);
     public TimeSpan Settle { get; init; } = TimeSpan.FromMilliseconds(180);
     public TimeSpan PromptRepeat { get; init; } = TimeSpan.FromMilliseconds(450);
     public TimeSpan AdvanceSpaceInterval { get; init; } = TimeSpan.FromMilliseconds(200);
-    public TimeSpan SpaceInterval { get; init; } = TimeSpan.FromMilliseconds(200);
     public TimeSpan GiftPageClickInterval { get; init; } = TimeSpan.FromMilliseconds(200);
     public TimeSpan GiftPageSettle { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan GiftConfirmation { get; init; } = TimeSpan.FromMilliseconds(500);
@@ -158,13 +158,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     FriendlyDailyGiftPage.Creatures => new FriendlyDailyPoint(1838, 500),
                     _ => throw new InvalidOperationException($"{name}：请先选择礼物页数")
                 };
-                phase($"{name}：打开礼物列表");
-                for (var index = 0; index < 5; index++)
-                {
-                    if (index > 0)
-                        await Task.Delay(timing.SpaceInterval, ct);
-                    await PerformNextAsync(name, FriendlyDailyAction.Space, default, ct);
-                }
+                await WaitForGiftListAsync(name, ct);
+                phase($"{name}：选择礼物分类");
                 await PerformNextAsync(name, FriendlyDailyAction.Click, pagePoint, ct);
                 await PerformNextAsync(name, FriendlyDailyAction.Click, pagePoint, ct,
                     earliestContentTime: After(timing.GiftPageClickInterval));
@@ -338,6 +333,23 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             }
         }, ct);
     }
+
+    private Task WaitForGiftListAsync(string name, CancellationToken ct) =>
+        WithinAsync(timing.OpenGiftList, $"{name}：礼物列表未打开", async token =>
+        {
+            phase($"{name}：打开礼物列表");
+            var cursor = new FrameCursor();
+            var nextSpaceAt = 0L;
+            while (true)
+            {
+                var frame = await NextFrameAsync(cursor, token);
+                if (game.Find(frame, FriendlyDailyImage.GiftListClose, name, token).HasValue)
+                    return true;
+                if (Stopwatch.GetTimestamp() >= nextSpaceAt &&
+                    await TryActAsync(frame, FriendlyDailyAction.Space, default, token))
+                    nextSpaceAt = After(timing.AdvanceSpaceInterval);
+            }
+        }, ct);
 
     private Task SelectGiftAsync(string name, long pageReadyAt, CancellationToken ct) =>
         WithinAsync(timing.GiftSearch, $"{name}：未找到礼物（含确认超时）", async token =>

@@ -51,24 +51,30 @@
                                         <ColumnDefinition Width="{StaticResource FormLabelColumn}" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="游戏路径" Style="{StaticResource SectionTitle}"
+                                    <TextBlock Text="游戏路径 (选填)" Style="{StaticResource SectionTitle}"
                                                VerticalAlignment="Top" Margin="0,1,12,0" />
                                     <Grid Grid.Column="1">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBox Text="{Binding ChildSessionGamePath, Mode=OneWay}" IsReadOnly="True"
                                                  VerticalContentAlignment="Center" ToolTip="{Binding ChildSessionGamePath}"
                                                  AutomationProperties.AutomationId="ChildSessionGamePath" />
-                                        <Button Grid.Column="1" Content="启动游戏" Margin="8,0,0,0"
+                                        <Button Grid.Column="1" Content="&#xE894;" Margin="4,0,0,0"
+                                                Style="{StaticResource IconButton}" FontFamily="Segoe MDL2 Assets"
+                                                Command="{Binding ClearChildSessionGame}"
+                                                ToolTip="清除游戏路径" AutomationProperties.Name="清除游戏路径"
+                                                AutomationProperties.AutomationId="ClearChildSessionGame" />
+                                        <Button Grid.Column="2" Content="启动游戏" Margin="8,0,0,0"
                                                 Style="{StaticResource PrimaryButton}"
                                                 Command="{Binding LaunchChildSessionGame}"
                                                 IsEnabled="{Binding CanLaunchChildSessionGame}"
                                                 ToolTip="自动启动失败时，可在此单独重试游戏"
                                                 AutomationProperties.AutomationId="LaunchChildSessionGame" />
-                                        <Button Grid.Column="2" Content="选择游戏" Margin="8,0,0,0"
+                                        <Button Grid.Column="3" Content="选择游戏" Margin="8,0,0,0"
                                                 Command="{Binding SelectChildSessionGame}"
                                                 CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}"
                                                 AutomationProperties.AutomationId="SelectChildSessionGame" />
