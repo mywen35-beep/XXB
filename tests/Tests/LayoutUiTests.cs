@@ -413,10 +413,23 @@ internal static partial class Program
             minute.SetCurrentValue(IntegerBox.ValueProperty, 58);
             Check(session.FishingOptions.FootprintClaimTime == new TimeOnly(5, 58),
                 "the Footprint Claim tab still configures the daily claim time");
+
+            tabs.SetCurrentValue(Selector.SelectedItemProperty,
+                tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "寻路")));
+            window.UpdateLayout();
+            var earlyFish = FindVisual<ToggleSwitch>(tabs,
+                control => AutomationProperties.GetAutomationId(control) == "FishingEarlyFishAfterBiteSwitch")
+                ?? throw new InvalidOperationException("The early fish switch was not rendered.");
+            Check(earlyFish is { IsVisible: true, IsEnabled: true, IsChecked: false },
+                "the early fish switch is visible and off on the patrol tab by default");
+            earlyFish.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            Check(session.FishingOptions.EarlyFishAfterBite, "the early fish switch writes through to settings");
+
             using var restored = new WorkingSession(store);
             Check(restored.FishingOptions.FootprintClaimEnabled &&
                 restored.FishingOptions.FootprintClaimTime == new TimeOnly(5, 58),
                 "the relocated footprint switch and time persist across sessions");
+            Check(restored.FishingOptions.EarlyFishAfterBite, "the early fish switch persists across sessions");
         }
         finally
         {

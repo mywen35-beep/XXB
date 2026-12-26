@@ -5,7 +5,7 @@ public enum FishingTransitionReason
 {
     FishLocated, FishLost, CastDisabled, CastAligned, FloatLocated, FloatTimeout, FloatLost,
     DragUnverified, DragAligned, DragLimit, DragFishLost, DragFishLostTimeout,
-    BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout, ApproachNeeded, TabRecast
+    BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout, ApproachNeeded, TabRecast, PostBiteRecast
 }
 
 public readonly record struct FishingTransition(FishingTransitionReason Reason, TimeSpan StageElapsed, string? Evidence = null);
@@ -18,6 +18,7 @@ public readonly record struct FishingFrame(FishingPoint? Fish, FishingPoint? Flo
     bool ShimmerSearchComplete = true, bool ShimmerDetected = false)
 {
     public FishCandidate? FishTarget { get; init; }
+    public FishingPoint? BiteTemplateCenter { get; init; }
 }
 
 public sealed class FishingCycle(FishingOptions? settings = null)
@@ -222,12 +223,10 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     }
                     return [new(ActionKind.Forward)];
                 }
-                var position = fish.X / 19.2;
-                if (!(position >= options.LeftStart && position <= options.LeftEnd ||
-                      position >= options.RightStart && position <= options.RightEnd))
+                if (!IsInCastRange(options, fish.X))
                 {
                     readySince = null;
-                    return [Move((fish.X - (options.LeftStart + options.LeftEnd) * 9.6) * 0.7, 0, options.Find.TurnSpeed)];
+                    return [Move(CastRangeOffset(options, fish.X), 0, options.Find.TurnSpeed)];
                 }
                 if (!options.Cast)
                 {
@@ -399,11 +398,21 @@ public sealed class FishingCycle(FishingOptions? settings = null)
         }
     }
 
+    public static bool IsInCastRange(FishingOptions options, double x)
+    {
+        var position = x / 19.2;
+        return position >= options.LeftStart && position <= options.LeftEnd ||
+            position >= options.RightStart && position <= options.RightEnd;
+    }
+
+    public static double CastRangeOffset(FishingOptions options, double x) =>
+        (x - (options.LeftStart + options.LeftEnd) * 9.6) * 0.7;
+
     public void Reset(TimeSpan now) => Enter(FishingStage.Search, now);
 
-    public FishingAction[] RestartCast(TimeSpan now)
+    public FishingAction[] RestartCast(TimeSpan now, bool afterBite = false)
     {
-        Enter(FishingStage.Cast, now, FishingTransitionReason.TabRecast);
+        Enter(FishingStage.Cast, now, afterBite ? FishingTransitionReason.PostBiteRecast : FishingTransitionReason.TabRecast);
         return [new(ActionKind.PressLeft)];
     }
 

@@ -40,13 +40,13 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan GiftPreludeTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan PreludeHeartDelay { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan GiftSearch { get; init; } = TimeSpan.FromSeconds(10);
-    public TimeSpan OpenDialogue { get; init; } = TimeSpan.FromSeconds(5);
+    public TimeSpan OpenDialogue { get; init; } = TimeSpan.FromSeconds(8);
     public TimeSpan FinishDialogue { get; init; } = TimeSpan.FromSeconds(30);
-    public TimeSpan InputWait { get; init; } = TimeSpan.FromSeconds(5);
+    public TimeSpan InputWait { get; init; } = TimeSpan.FromSeconds(8);
     public TimeSpan Settle { get; init; } = TimeSpan.FromMilliseconds(180);
     public TimeSpan PromptRepeat { get; init; } = TimeSpan.FromMilliseconds(450);
-    public TimeSpan AdvanceSpaceInterval { get; init; } = TimeSpan.FromMilliseconds(300);
-    public TimeSpan SpaceInterval { get; init; } = TimeSpan.FromMilliseconds(300);
+    public TimeSpan AdvanceSpaceInterval { get; init; } = TimeSpan.FromMilliseconds(200);
+    public TimeSpan SpaceInterval { get; init; } = TimeSpan.FromMilliseconds(200);
     public TimeSpan GiftPageClickInterval { get; init; } = TimeSpan.FromMilliseconds(200);
     public TimeSpan GiftPageSettle { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan GiftConfirmation { get; init; } = TimeSpan.FromMilliseconds(500);

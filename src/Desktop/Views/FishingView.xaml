@@ -542,6 +542,10 @@
                                     <controls:ToggleSwitch Content="奔跑" Style="{StaticResource FishingSwitch}"
                                                            IsChecked="{Binding Sprint, Mode=TwoWay}"
                                                            AutomationProperties.AutomationId="FishingSprintSwitch" />
+                                    <controls:ToggleSwitch Content="咬钩后提前找鱼" Style="{StaticResource FishingSwitch}"
+                                                           IsEnabled="{Binding CanEditPatrolMethod}"
+                                                           IsChecked="{Binding EarlyFishAfterBite, Mode=TwoWay}"
+                                                           AutomationProperties.AutomationId="FishingEarlyFishAfterBiteSwitch" />
                                     <DockPanel>
                                         <ComboBox x:Name="PatrolDevice" DockPanel.Dock="Right" Style="{StaticResource FishingChoice}" ItemsSource="{Binding Backends}"
                                                   IsEnabled="{Binding CanEditInferenceDevice}"

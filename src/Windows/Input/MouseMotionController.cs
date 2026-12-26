@@ -30,8 +30,11 @@ public sealed class MouseMotionController : IDisposable
     private readonly object gate = new();
     private readonly InputActionGate? inputGate;
     private double targetSpeed;
+    private TimeSpan targetExpiresAt = TimeSpan.MaxValue;
+    private Func<int, bool>? trySendStep;
     private double currentSpeed;
     private double remainder;
+    private long motionVersion;
     private bool disposed;
 
     public MouseMotionController(int tickMilliseconds = 8)
@@ -50,24 +53,57 @@ public sealed class MouseMotionController : IDisposable
     }
 
     /// <summary>目标速度（鼠标计数/秒，正数向右）。决策层每帧更新即可。</summary>
-    public void SetTargetSpeed(double countsPerSecond)
+    public void SetTargetSpeed(double countsPerSecond) =>
+        SetTargetSpeed(countsPerSecond, TimeSpan.MaxValue, null);
+
+    internal void SetGuardedTargetSpeed(double countsPerSecond, TimeSpan lifetime, Func<int, bool> trySendStep) =>
+        SetTargetSpeed(countsPerSecond, clock.Elapsed + lifetime, trySendStep);
+
+    private void SetTargetSpeed(double countsPerSecond, TimeSpan expiresAt, Func<int, bool>? trySendStep)
     {
         lock (gate)
         {
+            if ((this.trySendStep is null) != (trySendStep is null))
+                ResetMotion();
             targetSpeed = double.IsFinite(countsPerSecond)
                 ? Math.Clamp(countsPerSecond, -MaxSpeed, MaxSpeed)
                 : 0;
+            targetExpiresAt = expiresAt;
+            this.trySendStep = trySendStep;
         }
     }
 
     /// <summary>立即停止并丢弃余量（安全模式、失焦、结束巡线）。</summary>
     public void StopImmediate()
     {
+        lock (gate) ResetMotion();
+    }
+
+    private void ResetMotion()
+    {
+        targetSpeed = 0;
+        currentSpeed = 0;
+        remainder = 0;
+        targetExpiresAt = TimeSpan.MaxValue;
+        trySendStep = null;
+        motionVersion++;
+    }
+
+    private void SendStep(int whole, long version)
+    {
         lock (gate)
         {
-            targetSpeed = 0;
-            currentSpeed = 0;
-            remainder = 0;
+            if (disposed || version != motionVersion)
+                return;
+            if (clock.Elapsed >= targetExpiresAt)
+                ResetMotion();
+            else if (trySendStep is { } guardedSend)
+            {
+                if (!guardedSend(whole))
+                    ResetMotion();
+            }
+            else
+                FishingInput.MoveRelativeMouse(whole, 0);
         }
     }
 
@@ -79,36 +115,40 @@ public sealed class MouseMotionController : IDisposable
             lock (gate) { if (disposed) return; }
             Thread.Sleep(1);
 
-            var now = clock.Elapsed.TotalSeconds;
+            var elapsed = clock.Elapsed;
+            var now = elapsed.TotalSeconds;
             var dt = now - last;
             if (dt < tickSeconds) continue;
             last = now;
 
-            double speed;
+            int whole;
+            long version;
             lock (gate)
             {
+                if (elapsed >= targetExpiresAt)
+                    ResetMotion();
                 var maxDelta = AccelerationLimit * dt;
                 var delta = Math.Clamp(targetSpeed - currentSpeed, -maxDelta, maxDelta);
                 currentSpeed += delta;
                 if (targetSpeed == 0 && Math.Abs(currentSpeed) < 0.5) currentSpeed = 0;
-                speed = currentSpeed;
+                if (currentSpeed == 0)
+                {
+                    remainder = 0;
+                    continue;
+                }
+                var step = currentSpeed * dt + remainder;
+                whole = (int)step;
+                remainder = step - whole;
+                version = motionVersion;
             }
 
-            if (speed == 0)
-            {
-                remainder = 0;
-                continue;
-            }
-
-            var step = speed * dt + remainder;
-            var whole = (int)step;
-            remainder = step - whole;
             if (whole != 0)
             {
+                // The input gate may pause and clear motion before a previously computed step can send.
                 if (inputGate is null)
-                    FishingInput.MoveRelativeMouse(whole, 0);
+                    SendStep(whole, version);
                 else
-                    inputGate.TryRun(() => FishingInput.MoveRelativeMouse(whole, 0));
+                    inputGate.TryRun(() => SendStep(whole, version));
             }
         }
     }

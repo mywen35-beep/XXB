@@ -622,6 +622,16 @@ internal static partial class Program
             Check(WaitUntil(() => detector.Latest!.FrameSequence > first.FrameSequence, 2000),
                 "a later capture frame produces a newer snapshot");
 
+            detector.Submit(new FishingDetectionRequest
+            {
+                Stage = FishingStage.Search,
+                PostBiteSearchActive = true,
+            });
+            Check(WaitUntil(() => detector.Latest?.IsPostBiteSearch == true, 2000),
+                "the finishing post-bite request is recognized without a bite exclusion region");
+            Check(detector.Latest is { PostBiteFishScanDeferred: true, PostBiteFishFound: null },
+                "a deferred post-bite request does not publish a fish miss");
+
             // 停止采集后不应再有新快照，等待应超时返回而不是空转。
             capture.Stop();
             var idleWatch = Stopwatch.StartNew();

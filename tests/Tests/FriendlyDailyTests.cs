@@ -29,6 +29,23 @@ public sealed class FriendlyDailyTests
     };
 
     [Test]
+    public void DefaultTimingUsesEightSecondTimeoutsAndTwoHundredMillisecondSpaceIntervals()
+    {
+        var flow = new FriendlyDailyTiming();
+        Assert.Multiple(() =>
+        {
+            Assert.That(flow.OpenDialogue, Is.EqualTo(TimeSpan.FromSeconds(8)));
+            Assert.That(flow.InputWait, Is.EqualTo(TimeSpan.FromSeconds(8)));
+            Assert.That(new FriendlyDailyReviewTiming().CaptureTimeout, Is.EqualTo(TimeSpan.FromSeconds(8)));
+            Assert.That(flow.AdvanceSpaceInterval, Is.EqualTo(TimeSpan.FromMilliseconds(200)));
+            Assert.That(flow.SpaceInterval, Is.EqualTo(TimeSpan.FromMilliseconds(200)));
+            Assert.That(flow.PromptRepeat, Is.EqualTo(TimeSpan.FromMilliseconds(450)));
+            Assert.That(flow.GiftPageSettle, Is.EqualTo(TimeSpan.FromMilliseconds(300)));
+            Assert.That(flow.GiftFallbackConfirmation, Is.EqualTo(TimeSpan.FromMilliseconds(300)));
+        });
+    }
+
+    [Test]
     public async Task ProcessesListInOrderAndRerunsPreludeForGiftFallback()
     {
         var game = new Game(["热贝尔", "热贝尔", "云果"])
@@ -191,7 +208,7 @@ public sealed class FriendlyDailyTests
             (Scene.Prompt, FriendlyDailyAction.Interact)
         }));
         Assert.That(Stopwatch.GetElapsedTime(inputs[1].Time, inputs[2].Time),
-            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+            Is.GreaterThanOrEqualTo(Fast.AdvanceSpaceInterval));
     }
 
     [Test]
@@ -239,7 +256,6 @@ public sealed class FriendlyDailyTests
     public async Task ChatSearchTapsSpaceUntilTheMenuOptionAppears()
     {
         var interval = new FriendlyDailyTiming().AdvanceSpaceInterval;
-        Assert.That(interval, Is.EqualTo(TimeSpan.FromMilliseconds(300)));
         var game = new Game(["热贝尔"]) { MenuSpacesRequired = 2 };
         using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast);
 
@@ -257,7 +273,6 @@ public sealed class FriendlyDailyTests
     [Test]
     public void ChatMenuStillTimesOutIfChatOptionNeverAppears()
     {
-        Assert.That(new FriendlyDailyTiming().OpenDialogue, Is.EqualTo(TimeSpan.FromSeconds(5)));
         var game = new Game(["热贝尔"]) { MenuSpacesRequired = int.MaxValue };
         using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { },
             Fast with { OpenDialogue = TimeSpan.FromMilliseconds(150) });
@@ -284,7 +299,7 @@ public sealed class FriendlyDailyTests
             FriendlyDailyAction.Space, FriendlyDailyAction.Space, FriendlyDailyAction.Click
         }));
         Assert.That(Stopwatch.GetElapsedTime(menu[0].Time, menu[1].Time),
-            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+            Is.GreaterThanOrEqualTo(Fast.AdvanceSpaceInterval));
         Assert.That(menu[^1].Point, Is.EqualTo(new FriendlyDailyPoint(1420, giftMenu ? 240 : 200)));
     }
 
@@ -417,7 +432,7 @@ public sealed class FriendlyDailyTests
             FriendlyDailyAction.Space, FriendlyDailyAction.Space, FriendlyDailyAction.Click
         }));
         Assert.That(Stopwatch.GetElapsedTime(dialogue[0].Time, dialogue[1].Time),
-            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+            Is.GreaterThanOrEqualTo(Fast.AdvanceSpaceInterval));
         Assert.That(dialogue[^1].Point, Is.EqualTo(new FriendlyDailyPoint(1450, 210)));
         Assert.That(game.Inputs.Last(), Is.EqualTo(dialogue[^1]));
     }
@@ -437,7 +452,7 @@ public sealed class FriendlyDailyTests
             FriendlyDailyAction.Space, FriendlyDailyAction.Space, FriendlyDailyAction.Click
         }));
         Assert.That(Stopwatch.GetElapsedTime(dialogue[0].Time, dialogue[1].Time),
-            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+            Is.GreaterThanOrEqualTo(Fast.AdvanceSpaceInterval));
         Assert.That(dialogue[^1].Point, Is.EqualTo(new FriendlyDailyPoint(1450, 210)));
         Assert.That(game.Inputs.Last(), Is.EqualTo(dialogue[^1]));
     }

@@ -140,6 +140,7 @@ internal sealed partial class WorkbenchViewModel
             Compare("寻路", "寻路 · 推理设备", now.Line.Backend, saved.Line.Backend);
             Compare("寻路", "海岸环行 · YOLO 模型", now.Options.Coastline.Model, saved.Options.Coastline.Model);
             Compare("模板", "寻路功能开关", now.Options.AutoPatrol, saved.Options.AutoPatrol);
+            Compare("寻路", "咬钩后提前找鱼", now.Options.EarlyFishAfterBite, saved.Options.EarlyFishAfterBite);
             Compare("模板", "奔跑功能开关", now.Options.Sprint, saved.Options.Sprint);
             Compare("模板", "找鱼功能开关", now.Options.AutoFind, saved.Options.AutoFind);
             Compare("模板", "抛竿功能开关", now.Options.Cast, saved.Options.Cast);
@@ -171,6 +172,12 @@ internal sealed partial class WorkbenchViewModel
     }
 
     public string[] CoastlineModels => Models(YoloModelKind.Coastline);
+    public bool EarlyFishAfterBite
+    {
+        get => session.FishingOptions.EarlyFishAfterBite;
+        set => session.SetFishingOptions(session.FishingOptions with { EarlyFishAfterBite = value });
+    }
+
     public bool FootprintClaimEnabled
     {
         get => session.FishingOptions.FootprintClaimEnabled;

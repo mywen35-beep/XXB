@@ -23,9 +23,13 @@ public sealed class FishingInput
     private MovementKeys movement;
     public bool IsLeftHeld => mouseDown;
     public bool IsSprintHeld => sprintDown;
+    internal bool IsForwardHeld => (movement & MovementKeys.Forward) != 0;
 
     public static bool IsForeground(CapturedFrame frame) =>
         IsTarget(frame.Window, frame.ProcessId) && GetForegroundWindow() == frame.Window;
+
+    internal static bool TryMove(CapturedFrame frame, int x, int y, bool safeMode) =>
+        !safeMode && IsForeground(frame) && SendMouse(1, x, y);
 
     public void Apply(CapturedFrame frame, FishingAction action, bool safeMode, bool backgroundReel)
     {

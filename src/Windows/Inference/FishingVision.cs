@@ -121,7 +121,7 @@ public sealed class FishingVision : IDisposable
     }
 
     public FishingFrame Observe(CapturedFrame frame, FishingStage stage, FishingPoint? fish, FishingPoint? bobber,
-        bool listenForBite = false, CancellationToken cancellationToken = default)
+        bool listenForBite = false, CancellationToken cancellationToken = default, bool includeBitePosition = false)
     {
         if (stage != FishingStage.Reel)
         {
@@ -140,6 +140,17 @@ public sealed class FishingVision : IDisposable
         using var native = NativeImage(frame);
         if (!reeling)
         {
+            if (checkingBite && includeBitePosition && searches.TryGetValue(FishingImageSlot.Bite, out var search))
+            {
+                var hit = search.Find(native, SearchRegion(FishingImageSlot.Bite, options), frame, cancellationToken);
+                return new(fish, bobber, hit.HasValue, false, false)
+                {
+                    BiteTemplateCenter = hit is { } match && CaptureCoordinateMapper.TryMapFramePointToReference(
+                        frame, match.X + match.Width / 2d, match.Y + match.Height / 2d, out var x, out var y)
+                        ? new FishingPoint(x, y, 0)
+                        : null
+                };
+            }
             return new(fish, bobber, checkingBite && Match(FishingImageSlot.Bite, native, frame),
                 false, false);
         }

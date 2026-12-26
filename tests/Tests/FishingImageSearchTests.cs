@@ -72,6 +72,18 @@ internal static partial class Program
                 }
             };
             using var vision = new FishingVision(builtIn, runtimeOptions, dataDirectory: data);
+            var biteCapture = CreateCapture(template, 1600, 1000, 312, 264, 1, 1, 1) with
+            {
+                ClientAreaInFrame = new FrameBounds(20, 40, 1536, 864)
+            };
+            var bite = vision.Observe(biteCapture, FishingStage.Bite, null, null, includeBitePosition: true);
+            Check(bite.Bite && bite.BiteTemplateCenter is { } center &&
+                Math.Abs(center.X - (328 - 20) * 1920d / 1536) <= 2 &&
+                Math.Abs(center.Y - (272 - 40) * 1080d / 864) <= 2,
+                $"the bite template center maps from the inset client frame to reference coordinates: {bite.BiteTemplateCenter}");
+            var legacyBite = vision.Observe(biteCapture, FishingStage.Bite, null, null);
+            Check(legacyBite.Bite && legacyBite.BiteTemplateCenter is null,
+                "bite matching still works without requesting its position");
 
             TestFishingToolTabImage(vision);
             using (var monthCardOnlyVision = new FishingVision(

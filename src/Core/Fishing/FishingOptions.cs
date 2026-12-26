@@ -41,6 +41,7 @@ public sealed record FishingOptions
     public CoastlineOptions Coastline { get; init; } = new();
     public ReelVisionOptions ReelVision { get; init; } = new();
     public bool AutoPatrol { get; init; } = true;
+    public bool EarlyFishAfterBite { get; init; }
     /// <summary>寻路移动时按住左 Shift 奔跑；仅在 AutoPatrol 生效且方向键真的在按时按下。</summary>
     public bool Sprint { get; init; } = true;
     public bool AutoFind { get; init; } = true;

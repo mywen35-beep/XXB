@@ -17,6 +17,7 @@ internal sealed record FishingDetectionRequest
     public bool DetectLine { get; init; }
     public bool DetectCoast { get; init; }
     public bool ListenForBite { get; init; }
+    public bool PostBiteSearchActive { get; init; }
     public bool DetectNavigationTab { get; init; }
     public bool DetectFriendshipPrompt { get; init; }
     public bool ShowPreview { get; init; }
@@ -55,7 +56,12 @@ internal sealed record FishingDetectionSnapshot(
     TimeSpan FriendshipPromptCheckedAt,
     string? ModelError)
 {
+    public FishingStage Stage { get; init; }
     public FishingStage? NavigationTabStage { get; init; }
+    public bool IsPostBiteSearch { get; init; }
+    public bool PostBiteFishScanDeferred { get; init; }
+    public bool? PostBiteFishFound { get; init; }
+    public bool PostBiteWhiteLineScanned { get; init; }
 }
 
 /// <summary>
@@ -223,6 +229,9 @@ internal sealed class FishingDetectionLoop : IDisposable
             nextBiteScan = clock.Elapsed + TimeSpan.FromMilliseconds(150);
         TimeSpan? biteElapsed = null;
         var observation = Observe(frame, current, detections, listen, out biteElapsed);
+        var postBiteSearch = current.Stage == FishingStage.Search && current.PostBiteSearchActive;
+        if (postBiteSearch)
+            observation = observation with { Tool = vision?.DetectTool(frame) == true };
         if (!current.DetectNavigationTab)
         {
             nextNavigationTabScan = TimeSpan.Zero;
@@ -257,7 +266,16 @@ internal sealed class FishingDetectionLoop : IDisposable
             line?.Model is not null, biteElapsed, navigationTabVisible, navigationTabCheckedAt,
             friendshipPromptVisible, friendshipPromptCheckedAt, modelError)
         {
-            NavigationTabStage = navigationTabStage
+            Stage = current.Stage,
+            NavigationTabStage = navigationTabStage,
+            IsPostBiteSearch = postBiteSearch,
+            PostBiteFishScanDeferred = current.PostBiteSearchActive && !current.DetectFish,
+            PostBiteWhiteLineScanned = current.PostBiteSearchActive && current.DetectLine &&
+                line?.Model is not null,
+            PostBiteFishFound = current.PostBiteSearchActive && current.DetectFish &&
+                fish?.Model is not null && CaptureCoordinateMapper.TryGetClientArea(frame, out _)
+                ? detections.Fish.HasValue
+                : null
         };
     }
 
@@ -335,8 +353,7 @@ internal sealed class FishingDetectionLoop : IDisposable
             return vision.Observe(frame, current.Stage, detections.Fish, detections.Float, listen);
 
         var startedAt = Stopwatch.GetTimestamp();
-        var result = vision.Observe(frame, current.Stage, detections.Fish, detections.Float, listen,
-            cancellationToken);
+        var result = vision.Observe(frame, current.Stage, detections.Fish, detections.Float, listen, cancellationToken);
         elapsed = Stopwatch.GetElapsedTime(startedAt);
         return result;
     }

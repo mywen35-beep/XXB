@@ -26,7 +26,7 @@ internal sealed record FriendlyDailyReviewTiming
     public TimeSpan NameRetry { get; init; } = TimeSpan.FromMilliseconds(150);
     public TimeSpan NameConfirmWindow { get; init; } = TimeSpan.FromSeconds(1);
     public TimeSpan DragSettle { get; init; } = TimeSpan.FromMilliseconds(300);
-    public TimeSpan CaptureTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    public TimeSpan CaptureTimeout { get; init; } = TimeSpan.FromSeconds(8);
 }
 
 internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, Action<string> phase,
