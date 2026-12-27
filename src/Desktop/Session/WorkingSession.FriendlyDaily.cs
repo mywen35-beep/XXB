@@ -1,12 +1,16 @@
 using System.Diagnostics;
 using System.IO;
+using System.Windows;
 using XXB.Core.Abstractions;
+using XXB.Desktop.Views;
 
 namespace XXB.Desktop.Session;
 
-internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors, bool Navigate = false)
+internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors, bool Navigate = false,
+    FriendlyDailyNavigationOptions? Navigation = null)
 {
-    internal static FriendlyDailyOptions Normalize(IEnumerable<FriendlyDailyNeighbor>? neighbors, bool navigate = false) =>
+    internal static FriendlyDailyOptions Normalize(IEnumerable<FriendlyDailyNeighbor>? neighbors, bool navigate = false,
+        FriendlyDailyNavigationOptions? navigation = null) =>
         new((neighbors ?? [])
             .Where(row => row is not null && HouseFamilyAutomationCatalog.FamilyNames.Contains(row.Name))
             .DistinctBy(row => row.Name, StringComparer.Ordinal)
@@ -16,7 +20,7 @@ internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors, b
                 GiftTemplateRef = row.GiftTemplateRef == Guid.Empty ? null : row.GiftTemplateRef,
                 GiftPage = row.GiftPage is { } page && Enum.IsDefined(page) ? page : null
             })
-            .ToArray(), navigate);
+            .ToArray(), navigate, (navigation ?? new()).Normalize());
 }
 
 internal sealed partial class WorkingSession
@@ -27,6 +31,7 @@ internal sealed partial class WorkingSession
     public IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors => settings.FriendlyDaily?.Neighbors ?? [];
     public IReadOnlyList<string> FriendlyDailyCompletedNeighbors { get; private set; } = [];
     public bool FriendlyDailyNavigate => settings.FriendlyDaily?.Navigate ?? false;
+    public FriendlyDailyNavigationOptions FriendlyDailyNavigation => settings.FriendlyDaily?.Navigation ?? new();
 
     public string? FriendlyDailyGiftPath(Guid? templateRef) => templateRef is { } id && id != Guid.Empty
         ? Path.Combine(store.DataDirectory, "friendly-daily", $"{id:N}.png") : null;
@@ -44,6 +49,14 @@ internal sealed partial class WorkingSession
         EnsureFriendlyDailyEditable();
         if (FriendlyDailyNavigate != enabled)
             CommitFriendlyDailyNeighbors(FriendlyDailyNeighbors, enabled);
+    }
+
+    public void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions navigation)
+    {
+        EnsureFriendlyDailyEditable();
+        navigation = navigation.Normalize();
+        if (FriendlyDailyNavigation != navigation)
+            CommitFriendlyDailyNeighbors(FriendlyDailyNeighbors, navigation: navigation);
     }
 
     public void SaveFriendlyDailyGift(string name, byte[] png)
@@ -114,9 +127,11 @@ internal sealed partial class WorkingSession
             throw new InvalidOperationException($"{name}：请先选择礼物页数。");
     }
 
-    private void CommitFriendlyDailyNeighbors(IEnumerable<FriendlyDailyNeighbor> neighbors, bool? navigate = null)
+    private void CommitFriendlyDailyNeighbors(IEnumerable<FriendlyDailyNeighbor> neighbors, bool? navigate = null,
+        FriendlyDailyNavigationOptions? navigation = null)
     {
-        var options = FriendlyDailyOptions.Normalize(neighbors, navigate ?? FriendlyDailyNavigate);
+        var options = FriendlyDailyOptions.Normalize(neighbors, navigate ?? FriendlyDailyNavigate,
+            navigation ?? FriendlyDailyNavigation);
         var previous = FriendlyDailyNeighbors;
         var candidate = settings with { FriendlyDaily = options };
         store.Write(SettingsFile, candidate);
@@ -158,10 +173,11 @@ internal sealed partial class WorkingSession
         return missing is null ? null : $"{missing.Name}：请先设置礼物截图";
     }
 
-    private Task<string> RunFriendlyDailyAsync(CancellationToken ct)
+    private Task<string> RunFriendlyDailyAsync(FriendlyDailyRunReport runReport, CancellationToken ct)
     {
-        var snapshot = FriendlyDailyNeighbors.ToArray();
+        var snapshot = runReport.Neighbors;
         var navigate = FriendlyDailyNavigate;
+        var navigation = FriendlyDailyNavigation;
         var gifts = snapshot.Where(row => row.Gift).ToDictionary(row => row.Name,
             row => FriendlyDailyGiftPath(row.GiftTemplateRef)!);
         var phase = new Progress<string>(value =>
@@ -193,17 +209,48 @@ internal sealed partial class WorkingSession
             {
                 var result = capture.Latest;
                 return result.IsFallback ? null : result.Frame;
-            }, () => SafeMode, bytes, ct);
+            }, () => SafeMode, bytes, navigate, ct);
             var publishPhase = ((IProgress<string>)phase).Report;
             var writeLog = ((IProgress<string>)report).Report;
             var reviewNames = snapshot.Select(row => row.Name).ToArray();
-            IReadOnlyDictionary<string, FriendlyDailyChecks> checks;
-            using (var reviewGame = new FriendlyDailyReviewGame(game, reviewNames, ct))
-                checks = await new FriendlyDailyReviewWorker(reviewGame, publishPhase, writeLog).RunAsync(reviewNames, ct);
+            using var reviewGame = new FriendlyDailyReviewGame(game, reviewNames, ct);
+            var review = new FriendlyDailyReviewWorker(reviewGame, publishPhase, writeLog,
+                resetLocation: navigate ? ResetLocationAsync : null);
+            var checks = await review.RunAsync(reviewNames, ct, runReport.RecordReview);
 
             using var worker = new FriendlyDailyWorker(game, publishPhase, writeLog,
-                neighborCompleted: ((IProgress<string>)progress).Report);
-            return await worker.RunAsync(snapshot, ct, navigate, checks);
+                neighborCompleted: ((IProgress<string>)progress).Report,
+                waypoint: navigate
+                    ? new FriendlyDailyWaypointAlignment(() => SafeMode ? null : game.LatestFrame,
+                        game.TryMoveCamera, game.TrySetWaypointKey)
+                    : null,
+                selectWaypoint: navigate ? review.SetWaypointAsync : null,
+                runReport: runReport);
+            return await worker.RunAsync(snapshot, ct, navigate, checks, navigation);
+
+            async Task ResetLocationAsync(long afterSequence, CancellationToken token)
+            {
+                using var reset = new HouseFamilyAutomationWorker(() => game.LatestTargetFrame, () => SafeMode,
+                    status =>
+                    {
+                        var message = $"家装传送重置位置：{status}";
+                        publishPhase(message);
+                        writeLog(message);
+                    });
+                await reset.RunLocationResetAsync(afterSequence, token);
+            }
         }, ct);
+    }
+
+    private void ShowFriendlyDailyReport(string title, string detail, IReadOnlyList<FriendlyDailyResultRow> rows)
+    {
+        if (uiDispatcher.HasShutdownStarted)
+            return;
+        _ = uiDispatcher.InvokeAsync(() =>
+        {
+            if (disposed || running.ContainsKey(ModuleId.FriendlyDaily) || Application.Current is not { } app)
+                return;
+            ForegroundDialogPresenter.ShowModal(new FriendlyDailyResultsDialog(title, detail, rows), app.MainWindow);
+        });
     }
 }

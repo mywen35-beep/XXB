@@ -410,6 +410,8 @@ public sealed class FishingCycle(FishingOptions? settings = null)
 
     public void Reset(TimeSpan now) => Enter(FishingStage.Search, now);
 
+    public void AlignAfterBite(TimeSpan now) => Enter(FishingStage.Align, now, FishingTransitionReason.FishLocated);
+
     public FishingAction[] RestartCast(TimeSpan now, bool afterBite = false)
     {
         Enter(FishingStage.Cast, now, afterBite ? FishingTransitionReason.PostBiteRecast : FishingTransitionReason.TabRecast);

@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using XXB.Core.Abstractions;
 using XXB.Desktop;
 using XXB.Desktop.Controls;
 using XXB.Desktop.Session;
@@ -81,6 +83,73 @@ internal static partial class Program
                 Directory.Delete(root, recursive: true);
         }
         Console.WriteLine("PASS fishing backend lock and stopped-only switching");
+    }
+
+    private static void TestFishingTensorRtReuse(string? seedCache)
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, $"tensorrt-reuse-{Guid.NewGuid():N}");
+        try
+        {
+            var store = new PortableStore(root);
+            if (seedCache is not null)
+            {
+                foreach (var engine in Directory.EnumerateFiles(seedCache, "*.engine", SearchOption.AllDirectories))
+                {
+                    var destination = Path.Combine(store.DataDirectory, "cache", "tensorrt", Path.GetRelativePath(seedCache, engine));
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(engine, destination);
+                }
+            }
+
+            using var session = new WorkingSession(store);
+            var fishOptions = session.GetInference(InferenceTask.Detection) with { Backend = Backend.TensorRT };
+            var lineOptions = session.GetInference(InferenceTask.LineSegmentation) with { Backend = Backend.TensorRT };
+            session.SetInference(InferenceTask.Detection, fishOptions);
+            session.SetInference(InferenceTask.LineSegmentation, lineOptions);
+            var frame = new CapturedFrame(1, 320, 180, new byte[320 * 180 * 4]);
+            var coldAt = Stopwatch.GetTimestamp();
+            var first = RunModels();
+            var cold = Stopwatch.GetElapsedTime(coldAt);
+            var warmAt = Stopwatch.GetTimestamp();
+            var second = RunModels(first);
+            var warm = Stopwatch.GetElapsedTime(warmAt);
+
+            session.SetInference(InferenceTask.Detection, fishOptions with { Backend = Backend.CPU });
+            Check(!second.Fish.HasLiveWorker && second.Line.HasLiveWorker,
+                "switching the fish backend retires only the idle fish worker");
+            session.Dispose();
+            Check(!second.Line.HasLiveWorker, "workbench shutdown closes the remaining idle worker");
+            Console.WriteLine($"PASS TensorRT workers reused with inference: cold {cold.TotalMilliseconds:F0} ms, warm {warm.TotalMilliseconds:F0} ms");
+
+            (YoloModel Fish, YoloModel Line) RunModels((YoloModel Fish, YoloModel Line)? expected = null)
+            {
+                using var run = new CancellationTokenSource();
+                using var fish = new WorkingSession.YoloRoute(session, YoloModelKind.Fish, run.Token);
+                using var line = new WorkingSession.YoloRoute(session, YoloModelKind.WhiteLine, run.Token);
+                var loadTimeout = expected.HasValue ? 5000 : 300000;
+                Check(PumpUntil(() =>
+                {
+                    var fishError = fish.Poll(fishOptions);
+                    var lineError = line.Poll(lineOptions);
+                    if ((fishError ?? lineError) is { } error)
+                        throw error;
+                    return fish.Model is not null && line.Model is not null;
+                }, loadTimeout), "both TensorRT routes are ready");
+                var actual = (Fish: fish.Model!, Line: line.Model!);
+                if (expected is { } previous)
+                    Check(actual == previous, "restart rents the exact same initialized model objects");
+                Check(actual.Fish.HasLiveWorker && actual.Line.HasLiveWorker, "both NVIDIA workers are alive");
+                _ = actual.Fish.Detect(frame, .5f);
+                _ = actual.Line.FindWhiteLine(frame, .5f, new(), 120);
+                run.Cancel();
+                return actual;
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
     }
 
     private static void TestInferenceMatrix(string assets, string cache)

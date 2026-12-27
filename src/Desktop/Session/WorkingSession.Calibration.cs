@@ -78,8 +78,9 @@ internal sealed partial class WorkingSession
         long previousSequence = 0;
         try
         {
-            using var model = await Task.Run(() =>
+            using var lease = await Task.Run(() =>
                 OpenYoloModel(YoloModelKind.Fish, route.Model, route.Backend, token), token);
+            var model = lease.Model;
             CalibrationStatus = "找鱼模型已加载，请切回已绑定的游戏窗口";
             Notify();
             var wait = Stopwatch.StartNew();

@@ -20,7 +20,7 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
 }
 
 internal enum FriendlyDailyGiftPage { Consumables = 1, PlantingMaterials = 2, Creatures = 3 }
-internal enum FriendlyDailyImage { Heart, Dialogue, Gift, GiftListClose }
+internal enum FriendlyDailyImage { Heart, Dialogue, Gift, GiftListClose, NavigationSpace }
 internal enum FriendlyDailyAction { Interact, Space, Click, Scroll, Escape, Map, DragLeft, DragRight, ClickAtCursor }
 internal readonly record struct FriendlyDailyPoint(double X, double Y);
 internal readonly record struct FriendlyDailyText(string Text, int Y, FriendlyDailyPoint Center);
@@ -55,12 +55,16 @@ internal sealed record FriendlyDailyTiming
 }
 
 internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string> phase, Action<string> log,
-    FriendlyDailyTiming? timing = null, Action<string>? neighborCompleted = null) : IDisposable
+    FriendlyDailyTiming? timing = null, Action<string>? neighborCompleted = null,
+    FriendlyDailyWaypointAlignment? waypoint = null,
+    Func<string, CancellationToken, Task<long>>? selectWaypoint = null,
+    FriendlyDailyRunReport? runReport = null) : IDisposable
 {
     private readonly FriendlyDailyTiming timing = timing ?? new();
     private readonly SemaphoreSlim inputGate = new(1);
     private long notBefore;
     private int preludeClickPending;
+    private long waypointNotBefore = long.MaxValue;
 
     private sealed class FrameCursor
     {
@@ -69,7 +73,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     }
 
     public async Task<string> RunAsync(IReadOnlyList<FriendlyDailyNeighbor> neighbors, CancellationToken ct,
-        bool navigate = false, IReadOnlyDictionary<string, FriendlyDailyChecks>? review = null)
+        bool navigate = false, IReadOnlyDictionary<string, FriendlyDailyChecks>? review = null,
+        FriendlyDailyNavigationOptions? navigation = null)
     {
         ct.ThrowIfCancellationRequested();
         foreach (var neighbor in neighbors.Where(row => row.Special))
@@ -91,45 +96,140 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             else
                 neighborCompleted?.Invoke(neighbor.Name);
         }
-        if (navigate && remaining.Count > 0)
+        var runWaypoint = navigate && waypoint is not null && selectWaypoint is not null;
+        if (runWaypoint && remaining.Count > 0)
         {
-            log("寻路尚未实现，本轮跳过寻路，按列表顺序等待友邻");
-            foreach (var neighbor in remaining)
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var tracking = Task.Run(() => waypoint!.RunAsync(navigation ?? new(), stop.Token,
+                () => Volatile.Read(ref waypointNotBefore),
+                inputGate, log), stop.Token);
+            var spacePrompts = Task.Run(() => WatchNavigationSpaceAsync(stop.Token), stop.Token);
+            var interactions = RunQueueAsync(stop.Token);
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                await RunNeighborAsync(neighbor, fromPrompt: false,
-                    chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, ct);
+                await await Task.WhenAny(tracking, spacePrompts, interactions);
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                try { await Task.WhenAll(tracking, spacePrompts, interactions); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             }
         }
         else
-        {
-            var pending = remaining.ToDictionary(row => row.Name, StringComparer.Ordinal);
-            var cursor = new FrameCursor();
-            while (pending.Count > 0)
-            {
-                phase($"等待友邻提示（剩余 {pending.Count} 位）");
-                var neighbor = await InteractWithPendingAsync(pending, cursor, ct);
-                await RunNeighborAsync(neighbor, fromPrompt: true,
-                    chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, ct);
-                pending.Remove(neighbor.Name);
-            }
-        }
+            await RunQueueAsync(ct);
+        ct.ThrowIfCancellationRequested();
+
         var skipped = neighbors.Count - enabled.Length;
         var summary = $"已处理 {enabled.Length} 位友邻";
         if (enabled.Length > remaining.Count)
             summary += $"（核查已完成 {enabled.Length - remaining.Count} 位）";
         return skipped > 0 ? $"{summary}，跳过 {skipped} 位" : summary;
+
+        async Task RunQueueAsync(CancellationToken token)
+        {
+            if (navigate)
+            {
+                foreach (var neighbor in remaining)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (runWaypoint)
+                    {
+                        await PauseWaypointAsync(token);
+                        var readyAt = await selectWaypoint!(neighbor.Name, token);
+                        Volatile.Write(ref notBefore, readyAt);
+                        Volatile.Write(ref waypointNotBefore, readyAt);
+                        phase($"{neighbor.Name}：寻路 · 等待友邻提示");
+                        await WaitForInteractionAsync(name => name == neighbor.Name, new(), token);
+                    }
+                    await RunNeighborAsync(neighbor, fromPrompt: runWaypoint,
+                        chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, token);
+                }
+            }
+            else
+            {
+                var pending = remaining.ToDictionary(row => row.Name, StringComparer.Ordinal);
+                var cursor = new FrameCursor();
+                while (pending.Count > 0)
+                {
+                    phase($"等待友邻提示（剩余 {pending.Count} 位）");
+                    var neighbor = pending[await WaitForInteractionAsync(pending.ContainsKey, cursor, token)];
+                    await RunNeighborAsync(neighbor, fromPrompt: true,
+                        chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, token);
+                    pending.Remove(neighbor.Name);
+                }
+            }
+        }
     }
 
-    private async Task<FriendlyDailyNeighbor> InteractWithPendingAsync(
-        IReadOnlyDictionary<string, FriendlyDailyNeighbor> pending, FrameCursor cursor, CancellationToken ct)
+    private async Task WatchNavigationSpaceAsync(CancellationToken ct)
+    {
+        var cursor = new FrameCursor();
+        var activeSince = long.MaxValue;
+        var pressed = false;
+        var misses = 0;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var readyAt = Volatile.Read(ref waypointNotBefore);
+            if (readyAt != long.MaxValue && game.LatestFrame is { } frame &&
+                frame.Sequence > cursor.Sequence && frame.CapturedContentTimestamp > cursor.ContentTime &&
+                IsCurrent(frame, readyAt))
+            {
+                cursor.Sequence = frame.Sequence;
+                cursor.ContentTime = frame.CapturedContentTimestamp;
+                if (activeSince != readyAt)
+                {
+                    activeSince = readyAt;
+                    pressed = false;
+                    misses = 0;
+                }
+
+                var visible = game.Find(frame, FriendlyDailyImage.NavigationSpace, string.Empty, ct) is not null;
+                if (IsCurrent(frame, readyAt))
+                {
+                    if (visible)
+                    {
+                        misses = 0;
+                        if (!pressed && await TryPressAsync(frame, readyAt))
+                        {
+                            pressed = true;
+                            log("寻路：识别到空格提示，已按空格");
+                        }
+                    }
+                    else if (pressed && ++misses >= 2)
+                        pressed = false;
+                }
+            }
+            await Task.Delay(timing.FramePoll, ct);
+        }
+
+        bool IsCurrent(CapturedFrame frame, long readyAt) =>
+            frame.CapturedContentTimestamp >= readyAt &&
+            Stopwatch.GetElapsedTime(frame.CapturedContentTimestamp) < FriendlyDailyWaypointAlignment.FrameLifetime &&
+            Volatile.Read(ref waypointNotBefore) == readyAt;
+
+        async Task<bool> TryPressAsync(CapturedFrame frame, long readyAt)
+        {
+            await inputGate.WaitAsync(ct);
+            try
+            {
+                return IsCurrent(frame, readyAt) &&
+                       await game.ActAsync(frame, FriendlyDailyAction.Space, default, ct);
+            }
+            finally { inputGate.Release(); }
+        }
+    }
+
+    private async Task<string> WaitForInteractionAsync(Func<string, bool> acceptsName, FrameCursor cursor,
+        CancellationToken ct)
     {
         while (true)
         {
             var frame = await NextFrameAsync(cursor, ct);
-            var prompt = First(game.ReadText(frame, prompt: true, ct).Where(text => pending.ContainsKey(text.Text)));
+            var prompt = First(game.ReadText(frame, prompt: true, ct).Where(text => acceptsName(text.Text)));
             if (prompt is { } found && await TryActAsync(frame, FriendlyDailyAction.Interact, default, ct))
-                return pending[found.Text];
+                return found.Text;
         }
     }
 
@@ -143,6 +243,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 alreadyInteracted: fromPrompt, ct);
             await ChooseMenuAsync(name, gift: false, ct);
             await DialogueAsync(name, "闲聊", ct);
+            runReport?.RecordChat(name);
             log($"{name}：闲聊完成");
         }
         if (neighbor.Gift)
@@ -169,14 +270,20 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 await PerformNextAsync(name, FriendlyDailyAction.Click, new(1140, 700), ct);
                 await PerformNextAsync(name, FriendlyDailyAction.Space, default, ct);
                 await DialogueAsync(name, "送礼", ct);
+                runReport?.RecordGift(name, completed: true);
                 log($"{name}：送礼完成");
             }
-            else if (chatVerified)
-                log($"{name}：已送过礼，核查已确认闲聊完成，不重复闲聊");
             else
             {
-                await DialogueAsync(name, "闲聊兜底", ct);
-                log($"{name}：已送过礼，改为闲聊");
+                runReport?.RecordGift(name, completed: false);
+                if (chatVerified)
+                    log($"{name}：已送过礼，核查已确认闲聊完成，不重复闲聊");
+                else
+                {
+                    await DialogueAsync(name, "闲聊兜底", ct);
+                    runReport?.RecordChat(name, fallback: true);
+                    log($"{name}：已送过礼，改为闲聊");
+                }
             }
         }
         ct.ThrowIfCancellationRequested();
@@ -415,10 +522,31 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             ct.ThrowIfCancellationRequested();
             if ((secondary && Volatile.Read(ref preludeClickPending) != 0) ||
                 frame.CapturedContentTimestamp < Volatile.Read(ref notBefore) ||
-                !await game.ActAsync(frame, action, point, ct))
+                (action == FriendlyDailyAction.Interact && waypoint?.StopForward() == false))
                 return false;
+            // Pause the two navigation loops before F starts opening the dialogue.
+            var resumeAt = action == FriendlyDailyAction.Interact
+                ? Interlocked.Exchange(ref waypointNotBefore, long.MaxValue) : long.MaxValue;
+            if (!await game.ActAsync(frame, action, point, ct))
+            {
+                if (resumeAt != long.MaxValue)
+                    Volatile.Write(ref waypointNotBefore, resumeAt);
+                return false;
+            }
             Volatile.Write(ref notBefore, After(timing.Settle));
             return true;
+        }
+        finally { inputGate.Release(); }
+    }
+
+    private async Task PauseWaypointAsync(CancellationToken ct)
+    {
+        await inputGate.WaitAsync(ct);
+        try
+        {
+            Volatile.Write(ref waypointNotBefore, long.MaxValue);
+            if (waypoint?.StopForward() == false)
+                throw new InvalidOperationException("友邻寻路：无法松开 W 或 Shift，已停止切换追踪点。");
         }
         finally { inputGate.Release(); }
     }

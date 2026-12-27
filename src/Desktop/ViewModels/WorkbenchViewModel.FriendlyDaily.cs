@@ -33,6 +33,15 @@ internal sealed partial class WorkbenchViewModel
             FriendlyDaily.Refresh();
     }
 
+    internal void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions value)
+    {
+        if (!FriendlyDaily.CanEditFriendlyDaily || session.FriendlyDailyNavigation == value)
+            return;
+        EditFriendlyDaily(() => session.SetFriendlyDailyNavigation(value));
+        if (session.FriendlyDailyNavigation != value)
+            FriendlyDaily.Refresh();
+    }
+
     private void RefreshFriendlyDailyRows()
     {
         var entries = session.FriendlyDailyNeighbors;

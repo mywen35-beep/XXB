@@ -19,8 +19,10 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private static readonly WindowRegion PromptArea = WindowRegion.FromEdges(1327, 640, 1515, 700);
     private static readonly WindowRegion HeartArea = WindowRegion.FromEdges(1200, 400, 1287, 600);
     private static readonly WindowRegion MapNameArea = WindowRegion.FromEdges(1600, 510, 1800, 566);
+    private static readonly WindowRegion MapUnavailableArea = WindowRegion.FromEdges(777, 248, 1137, 300);
     internal static readonly WindowRegion GiftListArea = WindowRegion.FromEdges(1800, 10, 1870, 80);
     internal static readonly WindowRegion GiftArea = WindowRegion.FromEdges(1325, 77, 1780, 970);
+    internal static readonly WindowRegion NavigationSpaceArea = WindowRegion.FromEdges(1800, 737, 1880, 777);
     private static readonly HsvOcrOptions WhiteText = new(0, 179, SaturationMaximum: 80, ValueMinimum: 190)
     {
         MinimumComponentWidth = 7,
@@ -41,15 +43,17 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private readonly FishingImageSearch fullHeart;
     private readonly FishingImageSearch dialogue;
     private readonly FishingImageSearch giftListClose;
+    private readonly FishingImageSearch? navigationSpace;
     private readonly Dictionary<string, FishingImageSearch> gifts = new(StringComparer.Ordinal);
     private (nint Window, uint Process)? target;
 
     public FriendlyDailyGame(Func<CapturedFrame?> latest, Func<bool> safeMode,
-        IReadOnlyDictionary<string, byte[]> giftTemplates, CancellationToken ct)
+        IReadOnlyDictionary<string, byte[]> giftTemplates, bool navigate, CancellationToken ct)
     {
         this.latest = latest;
         this.safeMode = safeMode;
         var assets = Path.Combine(AppContext.BaseDirectory, "assets");
+        var friendlyAssets = Path.Combine(assets, "friendly-daily");
         var heartOptions = new ImageSearchOptions(Similarity: 75);
         try
         {
@@ -57,7 +61,9 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             fullHeart = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "friendly-daily", "满心瓶.png")), heartOptions));
             dialogue = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "templates", "new_catch_dialogue.png")),
                 ReelDefaults.ImageSearch(FishingImageSlot.NewCatchDialogue)));
-            giftListClose = Own(CreateGiftListCloseSearch(Path.Combine(assets, "friendly-daily")));
+            giftListClose = Own(CreateGiftListCloseSearch(friendlyAssets));
+            if (navigate)
+                navigationSpace = Own(CreateNavigationSpaceSearch(friendlyAssets));
             foreach (var (name, image) in giftTemplates)
             {
                 try { gifts.Add(name, Own(CreateGiftSearch(image))); }
@@ -92,7 +98,14 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         new(File.ReadAllBytes(Path.Combine(directory, "gift-list-close.png")),
             new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 70, MaximumScalePercent = 125 });
 
-    public CapturedFrame? LatestFrame
+    internal static FishingImageSearch CreateNavigationSpaceSearch(string directory) =>
+        new(File.ReadAllBytes(Path.Combine(directory, "navigation-space.png")),
+            new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 50, MaximumScalePercent = 125 });
+
+    public CapturedFrame? LatestFrame =>
+        LatestTargetFrame is { } frame && FishingInput.IsForeground(frame) ? frame : null;
+
+    internal CapturedFrame? LatestTargetFrame
     {
         get
         {
@@ -106,7 +119,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
                 if (target != identity)
                     throw new InvalidOperationException("游戏窗口已变化，已停止友邻日常。");
             }
-            return FishingInput.IsForeground(frame) ? frame : null;
+            return frame;
         }
     }
 
@@ -140,6 +153,14 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             .OrderByDescending(result => result.Bounds.Width * result.Bounds.Height)
             .Select(result => result.Text)
             .FirstOrDefault();
+
+    internal string? ReadMapUnavailableHint(CapturedFrame frame, CancellationToken ct) =>
+        dialogueOcr.Recognize(frame, MapUnavailableArea, WhiteText, ct)
+            .Select(result => result.Text)
+            .FirstOrDefault(MatchesMapUnavailableHint);
+
+    internal static bool MatchesMapUnavailableHint(string text) =>
+        text.AsSpan().ContainsAny("该服务在当前区域不可用".AsSpan());
 
     internal static string CleanDialogueText(string text)
     {
@@ -183,12 +204,41 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
                                        fullHeart.Find(native, HeartArea, frame, ct),
             FriendlyDailyImage.Dialogue => dialogue.Find(native, ReelDefaults.NewCatchDialogueRegion, frame, ct),
             FriendlyDailyImage.GiftListClose => giftListClose.Find(native, GiftListArea, frame, ct),
+            FriendlyDailyImage.NavigationSpace => navigationSpace?.Find(native, NavigationSpaceArea, frame, ct),
             FriendlyDailyImage.Gift => gifts[neighbor].Find(native, GiftArea, frame, ct),
             _ => throw new ArgumentOutOfRangeException(nameof(image))
         };
         return hit is { } match && CaptureCoordinateMapper.TryMapFramePointToReference(frame,
             match.X + match.Width / 2d, match.Y + match.Height / 2d, out var x, out var y)
             ? new(x, y) : null;
+    }
+
+    internal bool TryMoveCamera(CapturedFrame frame, int x, int y, CancellationToken ct)
+        => CurrentWaypointInputFrame(frame, ct) is { } live && FishingInput.TryMove(live, x, y, safeMode());
+
+    internal bool TrySetWaypointKey(FriendlyDailyWaypointKey key, CapturedFrame? frame)
+    {
+        var scan = key switch
+        {
+            FriendlyDailyWaypointKey.Shift => (ushort)0x2A,
+            FriendlyDailyWaypointKey.Forward => (ushort)0x11,
+            _ => throw new ArgumentOutOfRangeException(nameof(key))
+        };
+        if (frame is null)
+            return FishingInput.SendKey(scan, up: true);
+        return CurrentWaypointInputFrame(frame, CancellationToken.None) is { } live &&
+               FishingInput.IsForeground(live) && !safeMode() && FishingInput.SendKey(scan, up: false);
+    }
+
+    private CapturedFrame? CurrentWaypointInputFrame(CapturedFrame frame, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || safeMode() || latest() is not { } live ||
+            live.Window != frame.Window || live.ProcessId != frame.ProcessId || live.CapturedContentTimestamp == 0 ||
+            Stopwatch.GetElapsedTime(live.CapturedContentTimestamp) >= FriendlyDailyWaypointAlignment.FrameLifetime ||
+            !CaptureCoordinateMapper.TryGetClientArea(frame, out var original) ||
+            !CaptureCoordinateMapper.TryGetClientArea(live, out var current) || original != current)
+            return null;
+        return ct.IsCancellationRequested ? null : live;
     }
 
     public async Task<bool> ActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point,

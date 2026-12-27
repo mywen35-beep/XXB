@@ -1339,6 +1339,16 @@ internal sealed class ModuleRow : INotifyPropertyChanged
         get => session.FriendlyDailyNavigate;
         set => owner.SetFriendlyDailyNavigate(value);
     }
+    public int FriendlyDailyMouseSpeed
+    {
+        get => session.FriendlyDailyNavigation.MouseSpeed;
+        set => owner.SetFriendlyDailyNavigation(session.FriendlyDailyNavigation with { MouseSpeed = value });
+    }
+    public int FriendlyDailyInitialDown
+    {
+        get => session.FriendlyDailyNavigation.InitialDown;
+        set => owner.SetFriendlyDailyNavigation(session.FriendlyDailyNavigation with { InitialDown = value });
+    }
     public ObservableCollection<FriendlyDailyRow> FriendlyDailyRows => owner.FriendlyDailyRows;
     public UiCommand AddFriendlyDailyNeighbor => owner.AddFriendlyDailyNeighbor;
     public bool ShowDanceOverlayDetails => IsDance;

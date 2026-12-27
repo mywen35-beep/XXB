@@ -3,37 +3,30 @@ using XXB.Core.Fishing;
 
 namespace XXB.Desktop.Session;
 
-internal enum PostBiteDestination { Original, Wait, Search, Advance }
+internal enum PostBiteDestination { Original, Search, Align, Advance }
 
-internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, FishingOptions options,
-    TimeSpan biteDetectedAt)
+internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, FishingOptions options)
 {
-    private static readonly TimeSpan FishLossGrace = TimeSpan.FromSeconds(1);
-    private readonly TimeSpan fishScanStartsAt = biteDetectedAt + TimeSpan.FromMilliseconds(750);
+    private static readonly TimeSpan FishLossGrace = TimeSpan.FromMilliseconds(300);
     private readonly TimeSpan dwell = TimeSpan.FromSeconds(options.RangeDwell);
-    private readonly TimeSpan settleLimit = TimeSpan.FromSeconds(options.RangeDwell + 5);
-    private TimeSpan? lastObservationAt;
     private TimeSpan? alignedSince;
     private TimeSpan? lostSince;
-    private TimeSpan? settledAt;
+    private TimeSpan? lastFishSeen;
     private bool trackingFish;
     private bool hasPreparedView;
     private WhiteLinePatrol? whiteLine;
 
     public bool ViewPrepared { get; private set; }
-    public bool ReelSettled => settledAt.HasValue;
-    public bool UsesWhiteLine => options.PatrolMethod == PatrolMethod.WhiteLine;
-    public bool ShouldScanWhiteLine => UsesWhiteLine && hasPreparedView && !trackingFish;
+    public bool ShouldScanWhiteLine =>
+        options.PatrolMethod == PatrolMethod.WhiteLine && hasPreparedView && !trackingFish;
     public bool WhiteLineAligned { get; private set; }
-    public bool HoldingWhiteLine { get; private set; }
+    public bool HoldingWhiteLine => whiteLine?.HasLineLock == true;
     public int? WhiteLineRadius => whiteLine?.Radius;
 
     public static bool IsEnabled(FishingOptions options) =>
         options.EarlyFishAfterBite && options.AutoPatrol && options.AutoFind && options.Cast && options.Reel;
 
     public bool IsFor(CapturedFrame frame) => target == (frame.Window, frame.ProcessId);
-
-    public bool ShouldDeferFishScan(TimeSpan now) => now < fishScanStartsAt;
 
     public bool ShouldPrepareView(bool? fishFound, bool canMove) =>
         fishFound == false && canMove && !trackingFish && !hasPreparedView;
@@ -44,8 +37,6 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
 
     public bool IsAligned(TimeSpan now) => alignedSince is { } since && now - since >= dwell;
 
-    public bool HasExpired(TimeSpan now) => settledAt is { } settled && now - settled >= settleLimit;
-
     public int ObserveFish(bool? fishFound, FishingPoint? fish, TimeSpan now)
     {
         WhiteLineAligned = false;
@@ -55,16 +46,12 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
             return 0;
         }
 
-        var moveSeconds = lastObservationAt is { } last
-            ? Math.Clamp((now - last).TotalSeconds, .01, .2)
-            : .033;
-        lastObservationAt = now;
         if (fishFound == true && fish is { } located)
         {
             trackingFish = true;
             whiteLine = null;
-            HoldingWhiteLine = false;
             lostSince = null;
+            lastFishSeen = now;
             if (FishingCycle.IsInCastRange(options, located.X))
             {
                 alignedSince ??= now;
@@ -72,8 +59,7 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
             }
 
             alignedSince = null;
-            var turnLimit = Math.Max(0, options.Find.TurnSpeed) * moveSeconds;
-            return (int)Math.Clamp(FishingCycle.CastRangeOffset(options, located.X), -turnLimit, turnLimit);
+            return (int)FishingCycle.CastRangeOffset(options, located.X);
         }
 
         alignedSince = null;
@@ -98,39 +84,27 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
         whiteLine ??= new(options.WhiteLine ?? new());
         var decision = whiteLine.Update(line, now, safeMode: false, turnAmount: options.LineTurn,
             requireResumeWindow: true);
-        WhiteLineAligned = decision.Keys != MovementKeys.None;
+        WhiteLineAligned = decision.Keys != MovementKeys.None && CanEnterOnWhiteLine(line);
         if (WhiteLineAligned)
-        {
-            HoldingWhiteLine = ViewPrepared = true;
-        }
-        else if (decision.Turn || decision.Stop)
-        {
-            HoldingWhiteLine = false;
-        }
+            ViewPrepared = true;
         return !decision.Turn ? 0 : decision.TurnLeft ? -decision.TurnAmount : decision.TurnAmount;
     }
 
-    public bool SettleReel(bool tabVisible, FishingTransitionReason? reason, TimeSpan now)
+    public bool CanEnterOnWhiteLine(WhiteLineSample? line) =>
+        ShouldScanWhiteLine && whiteLine is not null && line is { } sample && whiteLine.IsInResumeWindow(sample);
+
+    public WhiteLinePatrol? TakeWhiteLinePatrol()
     {
-        if (tabVisible && reason is FishingTransitionReason.ToolVisible or FishingTransitionReason.NewCatch)
-            settledAt = now;
-        return ReelSettled;
+        if (whiteLine is not { HasLineLock: true } patrol)
+            return null;
+
+        whiteLine = null;
+        // The patrol loop uses a different elapsed clock.
+        patrol.InterruptLossObservation();
+        return patrol;
     }
 
-    public PostBiteDestination Decide(bool? fishFound, bool tabVisible, bool canAdvance, TimeSpan now,
-        bool fishScanDeferred = false)
-    {
-        if (!ReelSettled)
-            return PostBiteDestination.Wait;
-        if (HasExpired(now))
-            return PostBiteDestination.Original;
-        if (fishScanDeferred)
-            return PostBiteDestination.Wait;
-        if (tabVisible && !trackingFish && fishFound == false)
-            return !UsesWhiteLine || WhiteLineAligned ? PostBiteDestination.Search : PostBiteDestination.Wait;
-        if (tabVisible && fishFound == true && canAdvance && IsAligned(now))
-            return PostBiteDestination.Advance;
-        return trackingFish || fishFound.HasValue || ShouldScanWhiteLine
-            ? PostBiteDestination.Wait : PostBiteDestination.Original;
-    }
+    public PostBiteDestination DestinationAtTab(TimeSpan now) =>
+        lastFishSeen is not { } seen || now - seen >= FishLossGrace ? PostBiteDestination.Search :
+        IsAligned(now) ? PostBiteDestination.Advance : PostBiteDestination.Align;
 }

@@ -54,6 +54,7 @@ internal sealed class PreviewSession : IWorkbenchSession
     public event EventHandler? Changed;
     public IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors { get; private set; } = [];
     public bool FriendlyDailyNavigate { get; private set; }
+    public FriendlyDailyNavigationOptions FriendlyDailyNavigation { get; private set; } = new();
     public void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors)
     {
         FriendlyDailyNeighbors = FriendlyDailyOptions.Normalize(neighbors).Neighbors;
@@ -62,6 +63,12 @@ internal sealed class PreviewSession : IWorkbenchSession
     public void SetFriendlyDailyNavigate(bool enabled)
     {
         FriendlyDailyNavigate = enabled;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions navigation)
+    {
+        FriendlyDailyNavigation = navigation.Normalize();
         Changed?.Invoke(this, EventArgs.Empty);
     }
     public event Action<LogEntry>? LogAdded;

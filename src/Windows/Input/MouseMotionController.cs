@@ -31,6 +31,8 @@ public sealed class MouseMotionController : IDisposable
     private readonly InputActionGate? inputGate;
     private double targetSpeed;
     private TimeSpan targetExpiresAt = TimeSpan.MaxValue;
+    private TimeSpan brakeAt = TimeSpan.MaxValue;
+    private int? remainingTravel;
     private Func<int, bool>? trySendStep;
     private double currentSpeed;
     private double remainder;
@@ -54,21 +56,37 @@ public sealed class MouseMotionController : IDisposable
 
     /// <summary>目标速度（鼠标计数/秒，正数向右）。决策层每帧更新即可。</summary>
     public void SetTargetSpeed(double countsPerSecond) =>
-        SetTargetSpeed(countsPerSecond, TimeSpan.MaxValue, null);
+        SetTargetSpeed(countsPerSecond, TimeSpan.MaxValue, null, TimeSpan.MaxValue, null);
 
-    internal void SetGuardedTargetSpeed(double countsPerSecond, TimeSpan lifetime, Func<int, bool> trySendStep) =>
-        SetTargetSpeed(countsPerSecond, clock.Elapsed + lifetime, trySendStep);
+    internal void SetGuardedTargetSpeed(double countsPerSecond, TimeSpan lifetime, Func<int, bool> trySendStep,
+        TimeSpan? brakeAfter = null, int? travelLimit = null)
+    {
+        var now = clock.Elapsed;
+        SetTargetSpeed(countsPerSecond, now + lifetime, trySendStep,
+            brakeAfter is { } delay ? now + delay : TimeSpan.MaxValue, travelLimit);
+    }
 
-    private void SetTargetSpeed(double countsPerSecond, TimeSpan expiresAt, Func<int, bool>? trySendStep)
+    internal bool IsStopped
+    {
+        get { lock (gate) return targetSpeed == 0 && currentSpeed == 0; }
+    }
+
+    private void SetTargetSpeed(double countsPerSecond, TimeSpan expiresAt, Func<int, bool>? trySendStep,
+        TimeSpan brakeAt, int? travelLimit)
     {
         lock (gate)
         {
             if ((this.trySendStep is null) != (trySendStep is null))
                 ResetMotion();
+            // A pending step must not spend the new target's displacement budget.
+            if (remainingTravel.HasValue || travelLimit.HasValue)
+                motionVersion++;
             targetSpeed = double.IsFinite(countsPerSecond)
                 ? Math.Clamp(countsPerSecond, -MaxSpeed, MaxSpeed)
                 : 0;
             targetExpiresAt = expiresAt;
+            this.brakeAt = brakeAt;
+            remainingTravel = travelLimit;
             this.trySendStep = trySendStep;
         }
     }
@@ -85,6 +103,8 @@ public sealed class MouseMotionController : IDisposable
         currentSpeed = 0;
         remainder = 0;
         targetExpiresAt = TimeSpan.MaxValue;
+        brakeAt = TimeSpan.MaxValue;
+        remainingTravel = null;
         trySendStep = null;
         motionVersion++;
     }
@@ -99,8 +119,16 @@ public sealed class MouseMotionController : IDisposable
                 ResetMotion();
             else if (trySendStep is { } guardedSend)
             {
-                if (!guardedSend(whole))
+                if (remainingTravel is { } budget)
+                    whole = Math.Clamp(whole, -budget, budget);
+                if (whole == 0 || !guardedSend(whole))
                     ResetMotion();
+                else if (remainingTravel is { } available)
+                {
+                    remainingTravel = available - Math.Abs(whole);
+                    if (remainingTravel == 0)
+                        ResetMotion();
+                }
             }
             else
                 FishingInput.MoveRelativeMouse(whole, 0);
@@ -127,8 +155,13 @@ public sealed class MouseMotionController : IDisposable
             {
                 if (elapsed >= targetExpiresAt)
                     ResetMotion();
+                var speed = targetSpeed;
+                if (elapsed >= brakeAt && brakeAt < targetExpiresAt)
+                    speed *= (targetExpiresAt - elapsed) / (targetExpiresAt - brakeAt);
+                if (remainingTravel is { } budget)
+                    speed = Math.CopySign(Math.Min(Math.Abs(speed), Math.Sqrt(2 * AccelerationLimit * budget)), speed);
                 var maxDelta = AccelerationLimit * dt;
-                var delta = Math.Clamp(targetSpeed - currentSpeed, -maxDelta, maxDelta);
+                var delta = Math.Clamp(speed - currentSpeed, -maxDelta, maxDelta);
                 currentSpeed += delta;
                 if (targetSpeed == 0 && Math.Abs(currentSpeed) < 0.5) currentSpeed = 0;
                 if (currentSpeed == 0)

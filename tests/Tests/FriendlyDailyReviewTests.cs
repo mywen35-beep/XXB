@@ -13,6 +13,8 @@ public sealed class FriendlyDailyReviewTests
     {
         EscapeRetry = TimeSpan.FromMilliseconds(5),
         MapOpen = TimeSpan.FromMilliseconds(10),
+        MapHintPoll = TimeSpan.FromMilliseconds(5),
+        LocationResetSettle = TimeSpan.Zero,
         PortraitConfirmDelay = TimeSpan.FromMilliseconds(10),
         PortraitOpen = TimeSpan.FromMilliseconds(10),
         NameRetry = TimeSpan.FromMilliseconds(10),
@@ -20,6 +22,187 @@ public sealed class FriendlyDailyReviewTests
         DragSettle = TimeSpan.FromMilliseconds(5),
         CaptureTimeout = TimeSpan.FromSeconds(1)
     };
+
+    [Test]
+    public async Task SetsEachWaypointWithTwoButtonClicksAndStartsFromAFreshFrameWithoutAnotherMapPress()
+    {
+        var game = new ReviewGame { PortraitOnSearch = (_, _) => new(new(620, 940), .97) };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+
+        var readyFrames = new List<CapturedFrame>();
+        foreach (var name in ConfiguredNames.Take(2))
+        {
+            var readyAt = await worker.SetWaypointAsync(name, ct.Token);
+            Assert.That(readyAt, Is.EqualTo(game.LastFrame.CapturedContentTimestamp));
+            readyFrames.Add(game.LastFrame);
+        }
+
+        Assert.That(game.Searches, Is.EqualTo(new[] { ConfiguredNames[0], ConfiguredNames[0],
+            ConfiguredNames[1], ConfiguredNames[1] }));
+        var actions = new[] { FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor, FriendlyDailyAction.Click,
+            FriendlyDailyAction.Click, FriendlyDailyAction.Click };
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(actions.Concat(actions)));
+        for (var neighbor = 0; neighbor < 2; neighbor++)
+        {
+            var i = neighbor * actions.Length;
+            var atCursor = game.Inputs[i + 1];
+            var portrait = game.Inputs[i + 2];
+            var first = game.Inputs[i + 3];
+            var second = game.Inputs[i + 4];
+            Assert.That(Stopwatch.GetElapsedTime(game.Inputs[i].Time, atCursor.Time),
+                Is.GreaterThanOrEqualTo(Fast.MapOpen));
+            Assert.That(game.PortraitFrames[2 * neighbor].CapturedContentTimestamp, Is.GreaterThanOrEqualTo(atCursor.Time));
+            Assert.That(portrait.Point, Is.EqualTo(new FriendlyDailyPoint(620, 940)));
+            Assert.That(first.Point, Is.EqualTo(new FriendlyDailyPoint(1700, 800)));
+            Assert.That(second.Point, Is.EqualTo(first.Point));
+            Assert.That(Stopwatch.GetElapsedTime(first.Time, second.Frame.CapturedContentTimestamp),
+                Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(800)));
+            Assert.That(Stopwatch.GetElapsedTime(portrait.Time, first.Time),
+                Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(200)));
+            Assert.That(readyFrames[neighbor].Sequence, Is.GreaterThan(second.Frame.Sequence));
+            Assert.That(Stopwatch.GetElapsedTime(second.Time, readyFrames[neighbor].CapturedContentTimestamp),
+                Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(200)));
+        }
+        Assert.That(game.MapOpen, Is.False);
+        Assert.That(game.NameFrames, Is.Empty);
+        Assert.That(game.MapHintFrames, Is.Not.Empty);
+    }
+
+    [Test]
+    public void MapUnavailableHintMatchesEveryIndividualCharacter()
+    {
+        foreach (var character in "该服务在当前区域不可用")
+            Assert.That(FriendlyDailyGame.MatchesMapUnavailableHint($"!{character}1"), Is.True,
+                $"应命中单字 {character}");
+        Assert.That(FriendlyDailyGame.MatchesMapUnavailableHint("设置追踪点"), Is.False);
+        Assert.That(FriendlyDailyGame.MatchesMapUnavailableHint(""), Is.False);
+    }
+
+    [Test]
+    public async Task TransientMapHintResetsBeforeAnyClickAndRetriesTheSameNeighbor()
+    {
+        var name = ConfiguredNames[0];
+        var resets = 0;
+        var readinessChecks = 0;
+        var timing = Fast with { MapOpen = TimeSpan.FromMilliseconds(300) };
+        var game = new ReviewGame
+        {
+            OnMap = attempt => attempt == 2,
+            MapHintOnRead = read => read == 2 ? "域" : null,
+            EscapeHintOnRead = () => ++readinessChecks == 2,
+            PortraitOnSearch = (_, _) => new(new(620, 940), .97)
+        };
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, timing, (sequence, token) =>
+        {
+            resets++;
+            Assert.That(token, Is.EqualTo(ct.Token));
+            Assert.That(sequence, Is.EqualTo(game.MapHintFrames[1].Sequence));
+            Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] { FriendlyDailyAction.Map }));
+            Assert.That(game.MapOpen, Is.False);
+            return Task.CompletedTask;
+        });
+
+        await worker.SetWaypointAsync(name, ct.Token);
+
+        Assert.That(resets, Is.EqualTo(1));
+        Assert.That(Stopwatch.GetElapsedTime(game.Inputs[0].Time, game.MapHintFrames[1].CapturedContentTimestamp),
+            Is.LessThan(timing.MapOpen));
+        Assert.That(game.Searches, Is.EqualTo(new[] { name, name }));
+        Assert.That(game.EscapeFrames, Has.Count.EqualTo(2));
+        Assert.That(game.Inputs[1].Frame.Sequence, Is.GreaterThan(game.EscapeFrames[^1].Sequence));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] {
+            FriendlyDailyAction.Map, FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor,
+            FriendlyDailyAction.Click, FriendlyDailyAction.Click, FriendlyDailyAction.Click
+        }));
+        Assert.That(game.MapOpen, Is.False);
+    }
+
+    [Test]
+    public void RepeatedMapHintDoesNotTeleportAgainOrClick()
+    {
+        var resets = 0;
+        var game = new ReviewGame { EscapeAfter = 0, OnMap = _ => false, MapHintOnRead = _ => "服" };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast, (_, _) =>
+        {
+            resets++;
+            return Task.CompletedTask;
+        });
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.SetWaypointAsync(ConfiguredNames[0], CancellationToken.None))!.Message,
+            Does.Contain("位置重置后仍提示"));
+        Assert.That(resets, Is.EqualTo(1));
+        Assert.That(game.Searches, Is.Empty);
+        Assert.That(game.Inputs.Select(input => input.Action),
+            Is.EqualTo(new[] { FriendlyDailyAction.Map, FriendlyDailyAction.Map }));
+    }
+
+    [Test]
+    public void CancellingDuringLocationResetDoesNotRetryMap()
+    {
+        using var ct = new CancellationTokenSource();
+        var game = new ReviewGame { OnMap = _ => false, MapHintOnRead = _ => "区" };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast, (_, token) =>
+        {
+            ct.Cancel();
+            return Task.FromCanceled(token);
+        });
+
+        Assert.CatchAsync<OperationCanceledException>(() => worker.SetWaypointAsync(ConfiguredNames[0], ct.Token));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] { FriendlyDailyAction.Map }));
+    }
+
+    [Test]
+    public void DoesNotRetryMapUntilTheGameIsReady()
+    {
+        var game = new ReviewGame { OnMap = _ => false, MapHintOnRead = _ => "用", EscapeHintOnRead = () => false };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { },
+            Fast with { CaptureTimeout = TimeSpan.FromMilliseconds(100) }, (_, _) => Task.CompletedTask);
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.SetWaypointAsync(ConfiguredNames[0], CancellationToken.None))!.Message,
+            Does.Contain("未检测到游戏画面恢复"));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] { FriendlyDailyAction.Map }));
+    }
+
+    [Test]
+    public void MissingWaypointPortraitClosesMapWithoutClickingTheWaypointButton()
+    {
+        var game = new ReviewGame { PortraitOnSearch = (_, _) => null };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.SetWaypointAsync(ConfiguredNames[0], CancellationToken.None))!.Message,
+            Does.Contain("未设置追踪点"));
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] {
+            FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor, FriendlyDailyAction.DragLeft,
+            FriendlyDailyAction.DragRight, FriendlyDailyAction.Map
+        }));
+        Assert.That(game.MapOpen, Is.False);
+    }
+
+    [Test]
+    public void CancellingAfterTheFirstWaypointButtonClickDoesNotSendTheSecond()
+    {
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var clicks = 0;
+        var game = new ReviewGame
+        {
+            PortraitOnSearch = (_, _) => new(new(620, 940), .97),
+            OnInput = action =>
+            {
+                if (action == FriendlyDailyAction.Click && ++clicks == 2)
+                    ct.Cancel();
+            }
+        };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+
+        Assert.CatchAsync<OperationCanceledException>(() => worker.SetWaypointAsync(ConfiguredNames[0], ct.Token));
+        Assert.That(game.Inputs.Count(input => input.Point == new FriendlyDailyPoint(1700, 800)), Is.EqualTo(1));
+        Assert.That(game.Inputs.Count(input => input.Action == FriendlyDailyAction.Map), Is.EqualTo(1));
+    }
 
     [Test]
     public async Task ChecksOnlyConfiguredNeighborsInTheirListOrderAndClosesTheMap()
@@ -44,6 +227,7 @@ public sealed class FriendlyDailyReviewTests
         }));
         Assert.That(game.MapOpen, Is.False);
         Assert.That(game.LastFrame.Sequence, Is.GreaterThan(game.Inputs[^1].Frame.Sequence));
+        Assert.That(game.MapHintFrames, Is.Empty);
         Assert.That(result.Keys, Is.EquivalentTo(names.Take(2)));
         Assert.That(result[names[0]], Is.EqualTo(new FriendlyDailyChecks(true, false)));
         Assert.That(result[names[1]], Is.EqualTo(new FriendlyDailyChecks(false, true)));
@@ -65,6 +249,29 @@ public sealed class FriendlyDailyReviewTests
         Assert.That(game.CheckFrames.Zip(clicks).All(pair =>
             pair.First.Sequence > pair.Second.Frame.Sequence &&
             Stopwatch.GetElapsedTime(pair.Second.Time, pair.First.CapturedContentTimestamp) >= Fast.PortraitOpen), Is.True);
+    }
+
+    [Test]
+    public void ReportsConfirmedChecksBeforeReviewCanBeCancelled()
+    {
+        var names = ConfiguredNames.Take(2).ToArray();
+        var game = new ReviewGame { EscapeAfter = 0, PortraitOnSearch = (_, _) => new(new(620, 940), .97) };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+        var report = new FriendlyDailyRunReport(names.Select(name =>
+            new FriendlyDailyNeighbor(name, Chat: true, Gift: true)).ToArray());
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        Assert.CatchAsync<OperationCanceledException>(() => worker.RunAsync(names, ct.Token, (name, checks) =>
+        {
+            report.RecordReview(name, checks);
+            ct.Cancel();
+        }));
+
+        Assert.That(report.GetRows().Select(row => (row.Chat, row.Gift)), Is.EqualTo(new[]
+        {
+            ("开启 · 核查已完成", "开启 · 未完成"),
+            ("开启 · 未完成", "开启 · 未完成")
+        }));
     }
 
     [Test]
@@ -272,15 +479,21 @@ public sealed class FriendlyDailyReviewTests
         private string selected = "";
         private int nameReads;
         private int escapePresses;
+        private int mapPresses;
+        private int waypointClicks;
         public int EscapeAfter { get; init; } = 2;
         public Action<FriendlyDailyAction>? OnInput { get; init; }
         public Func<string, int, FriendlyDailyPortraitHit?>? PortraitOnSearch { get; init; }
         public Func<string, int, string?>? NameOnRead { get; init; }
+        public Func<int, bool>? OnMap { get; init; }
+        public Func<int, string?>? MapHintOnRead { get; init; }
+        public Func<bool>? EscapeHintOnRead { get; init; }
         public bool CursorOverGame { get; init; } = true;
         public bool Freeze { get; init; }
         public bool MapOpen { get; private set; }
         public List<string> Searches { get; } = [];
         public List<CapturedFrame> EscapeFrames { get; } = [];
+        public List<CapturedFrame> MapHintFrames { get; } = [];
         public List<CapturedFrame> PortraitFrames { get; } = [];
         public List<(string Selected, CapturedFrame Frame)> NameFrames { get; } = [];
         public List<CapturedFrame> CheckFrames { get; } = [];
@@ -295,7 +508,13 @@ public sealed class FriendlyDailyReviewTests
         public bool HasEscapeHint(CapturedFrame frame, CancellationToken ct)
         {
             EscapeFrames.Add(frame);
-            return escapePresses >= EscapeAfter;
+            return EscapeHintOnRead?.Invoke() ?? escapePresses >= EscapeAfter;
+        }
+
+        public string? ReadMapUnavailableHint(CapturedFrame frame, CancellationToken ct)
+        {
+            MapHintFrames.Add(frame);
+            return MapHintOnRead?.Invoke(MapHintFrames.Count);
         }
 
         public FriendlyDailyPortraitHit? FindPortrait(CapturedFrame frame, string name, CancellationToken ct)
@@ -328,11 +547,16 @@ public sealed class FriendlyDailyReviewTests
             if (action == FriendlyDailyAction.Escape)
                 escapePresses++;
             if (action == FriendlyDailyAction.Map)
-                MapOpen = !MapOpen;
+            {
+                MapOpen = OnMap?.Invoke(++mapPresses) ?? !MapOpen;
+                waypointClicks = 0;
+            }
             if (action == FriendlyDailyAction.Click)
             {
                 selected = candidate;
                 nameReads = 0;
+                if (point == new FriendlyDailyPoint(1700, 800) && ++waypointClicks == 2)
+                    MapOpen = false;
             }
             OnInput?.Invoke(action);
             return Task.FromResult(action != FriendlyDailyAction.ClickAtCursor || CursorOverGame);

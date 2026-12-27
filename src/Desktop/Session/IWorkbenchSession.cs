@@ -111,8 +111,10 @@ internal interface IWorkbenchSession
     IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors => [];
     IReadOnlyList<string> FriendlyDailyCompletedNeighbors => [];
     bool FriendlyDailyNavigate => false;
+    FriendlyDailyNavigationOptions FriendlyDailyNavigation => new();
     void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors) { }
     void SetFriendlyDailyNavigate(bool enabled) { }
+    void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions navigation) { }
     string? FriendlyDailyGiftPath(Guid? templateRef) => null;
     Task<CapturedFrame> CaptureFriendlyDailyGiftAsync(string name) =>
         Task.FromException<CapturedFrame>(new InvalidOperationException("当前会话无法截取礼物。"));

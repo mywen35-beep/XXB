@@ -26,11 +26,13 @@ public readonly record struct WhiteLineSample(double Angle, bool WithinInitialRa
 public sealed class WhiteLinePatrol(WhiteLineOptions options)
 {
     private static readonly TimeSpan LossGrace = TimeSpan.FromMilliseconds(400);
+    private const double ResumeHoldMargin = 3;
     private TimeSpan? lostSince;
     private int growth;
     private bool searching;
     private int totalTurn;
     public int Radius => options.OuterRadius + growth;
+    public bool HasLineLock { get; private set; }
 
     public void InterruptLossObservation() => lostSince = null;
 
@@ -42,16 +44,18 @@ public sealed class WhiteLinePatrol(WhiteLineOptions options)
             // 恢复窗口与采样扇区有交集时按窗口筛：角度没落进窗口就继续转。
             // 两者完全不交集时窗口会让所有采样角度都判成"没对准"、只能转到累计上限，
             // 那种配置下自动跳过窗口，采到线即恢复行走。
-            var inResumeWindow = !ResumeWindowApplies ||
-                !(line.Angle < options.ResumeFrom || line.Angle > options.ResumeTo);
+            var inResumeWindow = IsInResumeWindow(line);
             if (searching && !inResumeWindow)
             {
                 if (totalTurn < TotalTurnLimit)
                     return Turn(turnAmount);
             }
 
-            if (!requireResumeWindow || inResumeWindow)
+            var inHoldWindow = HasLineLock &&
+                line.Angle >= options.ResumeFrom - ResumeHoldMargin && line.Angle <= options.ResumeTo + ResumeHoldMargin;
+            if (!requireResumeWindow || inResumeWindow || inHoldWindow)
             {
+                HasLineLock = true;
                 lostSince = null;
                 searching = false;
                 totalTurn = 0;
@@ -75,16 +79,23 @@ public sealed class WhiteLinePatrol(WhiteLineOptions options)
 
         var lostFor = now - (lostSince ??= now);
         if (!safeMode && lostFor >= TimeSpan.FromSeconds(7))
+        {
+            HasLineLock = false;
             return new(MovementKeys.None, Stop: true);
+        }
         // 丢线不再按时间逐步扩半径：直接拉到最大搜索范围，省掉那段"慢慢扫"的等待。
         growth = options.RadiusGrowth;
         if (lostFor >= LossGrace)
         {
+            HasLineLock = false;
             searching = true;
             return Turn(turnAmount);
         }
         return new(MovementKeys.None);
     }
+
+    public bool IsInResumeWindow(WhiteLineSample line) =>
+        !ResumeWindowApplies || !(line.Angle < options.ResumeFrom || line.Angle > options.ResumeTo);
 
     /// <summary>恢复窗口与采样扇区是否相交：不相交时窗口永远无法满足，直接跳过。</summary>
     private bool ResumeWindowApplies

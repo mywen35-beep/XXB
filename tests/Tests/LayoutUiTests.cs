@@ -42,6 +42,12 @@ internal static partial class Program
         window.UpdateLayout();
         Check(viewModel.Page == "FriendlyDaily" && Selector.GetIsSelected(navigation),
             "the sidebar entry opens and selects the Friendly Daily page");
+        var tabs = FindVisual<SlidingTabControl>(window,
+            control => AutomationProperties.GetAutomationId(control) == "FriendlyDailyTabs")
+            ?? throw new InvalidOperationException("The Friendly Daily tabs were not rendered.");
+        Check(tabs.SelectedIndex == 0 &&
+            tabs.Items.OfType<TabItem>().Select(tab => tab.Header).SequenceEqual(new[] { "友邻列表", "寻路设置" }),
+            "the Friendly Daily list opens before its navigation settings");
         var list = FindVisual<ItemsControl>(window,
             control => AutomationProperties.GetAutomationId(control) == "FriendlyDailyNeighbors")
             ?? throw new InvalidOperationException("The Friendly Daily list was not rendered.");
@@ -184,6 +190,19 @@ internal static partial class Program
             "editing neighbors does not change the global navigation setting");
         navigate.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
         Check(!viewModel.Session.FriendlyDailyNavigate, "the global navigation switch can be turned off");
+
+        tabs.SetCurrentValue(Selector.SelectedIndexProperty, 1);
+        window.UpdateLayout();
+        var speed = FindVisual<IntegerBox>(tabs,
+            box => AutomationProperties.GetAutomationId(box) == "FriendlyDailyMouseSpeed");
+        var down = FindVisual<IntegerBox>(tabs,
+            box => AutomationProperties.GetAutomationId(box) == "FriendlyDailyInitialDown");
+        Check(speed is { IsEnabled: true } && down is { IsEnabled: true } && add.Visibility == Visibility.Collapsed,
+            "the settings tab has both inputs without exposing the list-only add button");
+        speed!.SetCurrentValue(IntegerBox.ValueProperty, 1150);
+        down!.SetCurrentValue(IntegerBox.ValueProperty, 310);
+        Check(viewModel.Session.FriendlyDailyNavigation == new FriendlyDailyNavigationOptions(1150, 310),
+            "both navigation inputs update their respective setting");
 
         viewModel.Navigate.Execute("Run");
         viewModel.SelectedModule = viewModel.FriendlyDaily;

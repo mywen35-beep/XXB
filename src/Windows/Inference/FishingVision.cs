@@ -212,6 +212,14 @@ public sealed class FishingVision : IDisposable
         return Match(FishingImageSlot.Tool, native, frame);
     }
 
+    internal bool DetectNewCatchDialogue(CapturedFrame frame, CancellationToken cancellationToken)
+    {
+        if (!CaptureCoordinateMapper.TryGetClientArea(frame, out _))
+            return false;
+        using var native = NativeImage(frame);
+        return Match(FishingImageSlot.NewCatchDialogue, native, frame, cancellationToken);
+    }
+
     public bool DetectFriendshipPrompt(CapturedFrame frame)
     {
         if (!CaptureCoordinateMapper.TryGetClientArea(frame, out _))

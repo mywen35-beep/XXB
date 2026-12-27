@@ -6,13 +6,22 @@ using XXB.Windows.Capture;
 
 namespace XXB.Windows.Inference;
 
-public sealed partial class YoloModel(string path, OnnxBackend backend, string? cacheDirectory = null,
-    CancellationToken cancellationToken = default) : IDisposable
+public sealed partial class YoloModel : IDisposable
 {
-    private readonly OnnxModel model = new(path, backend, cacheDirectory, cancellationToken);
+    private readonly OnnxModel model;
+
+    public YoloModel(string path, OnnxBackend backend, string? cacheDirectory = null,
+        CancellationToken cancellationToken = default)
+        : this(path, backend, cacheDirectory, cancellationToken, inferenceCancellationToken: null) { }
+
+    internal YoloModel(string path, OnnxBackend backend, string? cacheDirectory,
+        CancellationToken cancellationToken, CancellationToken? inferenceCancellationToken)
+        => model = new(path, backend, cacheDirectory, inWorker: false, cancellationToken, inferenceCancellationToken);
 
     public YoloModel(string path, bool directMl)
         : this(path, directMl ? OnnxBackend.DirectML : OnnxBackend.CPU) { }
+
+    internal bool HasLiveWorker => model.HasLiveWorker;
 
     public (FishingPoint? Fish, FishingPoint? Float) Detect(CapturedFrame frame, float threshold,
         float? floatThreshold = null, float? alternateThreshold = null)

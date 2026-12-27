@@ -25,10 +25,13 @@ internal sealed partial class WorkingSession
     private const int ForwardSettleMilliseconds = 100;
     private const int PostBiteAdvanceMilliseconds = 200;
     /// <summary>进入寻路阶段后先等画面稳定，再开始右下角 Tab 采样，避免起步瞬间误判缺失。</summary>
-    private static readonly TimeSpan NavigationTabWarmup = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan NavigationTabWarmup = TimeSpan.FromMilliseconds(300);
     /// <summary>检测到体力耗尽后，等待右下角 Tab 恢复确认的最长时长。</summary>
     private static readonly TimeSpan StaminaTabConfirmationWindow = TimeSpan.FromSeconds(2);
     private readonly FishingInput input = new();
+    private readonly FishingModelCache<YoloModel> fishingFishModels = new(model => model.HasLiveWorker);
+    private readonly FishingModelCache<YoloModel> fishingNavigationModels = new(model => model.HasLiveWorker);
+    private readonly CancellationTokenSource fishingModelShutdown = new();
     private MouseMotionController? mouseMotion;
     private KeyboardPulseController? keyboard;
     private TimeSpan lastCoastTurnAt;
@@ -74,7 +77,14 @@ internal sealed partial class WorkingSession
         var nextFootprintClaimAt = options.FootprintClaimEnabled
             ? FootprintClaimSchedule.NextOccurrence(DateTime.Now, options.FootprintClaimTime)
             : DateTime.MaxValue;
-        using var fish = options.AutoFind ? new YoloRoute(this, YoloModelKind.Fish, cancellationToken) : null;
+        using var fish = options.AutoFind
+            ? new FishingFishWorker(capture, new YoloRoute(this, YoloModelKind.Fish, cancellationToken),
+                cancellationToken, timing =>
+                    Log(LogLevel.Normal, "钓鱼", $"咬钩后首帧找鱼｜帧 {timing.FrameSequence}｜" +
+                        $"咬钩后 {timing.Started.TotalMilliseconds:F0}ms 开始，" +
+                        $"{timing.Finished.TotalMilliseconds:F0}ms 完成" +
+                        (timing.Scanned ? "" : "（无有效推理结果）")))
+            : null;
         using var vision = options.Reel || options.Stamina || options.AutoFind || options.AutoPatrol ||
             options.MonthlyCard || options.FootprintClaimEnabled
             ? new FishingVision(Path.Combine(AppContext.BaseDirectory, "assets", "templates"),
@@ -95,11 +105,9 @@ internal sealed partial class WorkingSession
             : null;
         var useCoast = options.PatrolMethod == PatrolMethod.Coastline;
         var coastOptions = options.Coastline ?? new();
-        using var line = new YoloRoute(this, useCoast ? YoloModelKind.Coastline : YoloModelKind.WhiteLine, cancellationToken);
         var cycle = new FishingCycle(options);
         var earlyFishAfterBite = PostBiteSearch.IsEnabled(options);
-        PostBiteSearch? postBiteSearch = null;
-        long? postBiteCastAfterSequence = null;
+        (FishingStage Stage, long Sequence)? postBiteNextFrame = null;
         var castTarget = new FishingTargetTracker();
         FishCandidate? fishHeadAnalysisSource = null;
         double? fishHeadOffsetX = null;
@@ -107,12 +115,10 @@ internal sealed partial class WorkingSession
         (nint Window, uint ProcessId) castWindow = default;
         var lineOptions = options.WhiteLine ?? new();
         var findOptions = options.Find ?? new();
-        using var detector = new FishingDetectionLoop(capture, fish, line, vision,
+        using var detector = new FishingDetectionLoop(capture, fish,
+            new YoloRoute(this, useCoast ? YoloModelKind.Coastline : YoloModelKind.WhiteLine, cancellationToken), vision,
             lineOptions, coastOptions, useCoast, cancellationToken);
         using var mouseMotion = new MouseMotionController(coastOptions.MouseStepMilliseconds, fishingInputGate);
-        var postBiteTurnLifetime = TimeSpan.FromMilliseconds(
-            Math.Max(200, 2 * Math.Clamp(coastOptions.MouseStepMilliseconds, 2, 200)));
-        TimeSpan? lastPostBiteTurnAt = null;
         using var keyboard = new KeyboardPulseController(fishingInputGate);
         this.mouseMotion = mouseMotion;
         this.keyboard = keyboard;
@@ -148,6 +154,15 @@ internal sealed partial class WorkingSession
         var lastFishSeenAt = TimeSpan.MinValue;
         var lastNavigationTabCheckedAt = TimeSpan.MinValue;
         long confirmedStaminaTabAt = 0;
+        using var postBiteView = earlyFishAfterBite && fish is not null
+            ? new PostBiteViewWorker(options, fish, mouseMotion, fishingInputGate, () => capture.Latest.Frame,
+                CanActAfterBite, () => !IsStaminaTabConfirmationPending(Volatile.Read(ref staminaEmptyAt),
+                    Volatile.Read(ref confirmedStaminaTabAt), Stopwatch.GetTimestamp()),
+                (target, x, y) => FishingInput.TryMove(target, x, y, SafeMode),
+                coastOptions.MouseStepMilliseconds, cancellationToken,
+                () => Log(LogLevel.Normal, "钓鱼", "咬钩后暂未发现可对准的鱼，已提前压低寻路视角，继续找鱼"),
+                sample => LogWhiteLineRestart("咬钩后预调整", sample))
+            : null;
         var lastFriendshipPromptCheckedAt = TimeSpan.MinValue;
         var dPulseHolding = false;
         var dPulseStartedAt = TimeSpan.Zero;
@@ -169,36 +184,24 @@ internal sealed partial class WorkingSession
             fishHeadOffsetX = null;
             fishHeadOffsetY = null;
         }
-        void StopPostBiteTurn()
-        {
-            if (lastPostBiteTurnAt is null)
-                return;
-            lastPostBiteTurnAt = null;
-            mouseMotion?.StopImmediate();
-        }
-        void ClearPostBiteSearch()
-        {
-            postBiteSearch = null;
-            StopPostBiteTurn();
-        }
+        void ClearPostBiteSearch() => postBiteView?.Cancel();
         void ResetCycle()
         {
             cycle.Reset(clock.Elapsed);
             ClearPostBiteSearch();
-            postBiteCastAfterSequence = null;
+            postBiteNextFrame = null;
             castTarget.Reset();
             ResetFishHeadCache();
             castWindow = default;
             patrolPulledDown = false;
         }
-        int PatrolViewDown() =>
-            (int)Math.Clamp(FishingCycle.InitialDown * options.MouseScaleY * .5, -1000, 1000);
         bool CanActAfterBite(CapturedFrame target) => !SafeMode && !fishingInputGate.IsPaused &&
             FishingInput.IsForeground(target);
-        CapturedFrame? ActivePostBiteFrame(PostBiteSearch search) =>
-            capture.Latest.Frame is { } current && search.IsFor(current) && CanActAfterBite(current)
+        CapturedFrame? ActivePostBiteFrame(CapturedFrame target) =>
+            capture.Latest.Frame is { } current &&
+            (current.Window, current.ProcessId) == (target.Window, target.ProcessId) && CanActAfterBite(current)
                 ? current : null;
-        async Task<bool> AdvanceAfterBiteAsync(PostBiteSearch search)
+        async Task<bool> AdvanceAfterBiteAsync(CapturedFrame recastTarget)
         {
             const MovementKeys keys = MovementKeys.Forward | MovementKeys.Left;
             cancellationToken.ThrowIfCancellationRequested();
@@ -206,7 +209,7 @@ internal sealed partial class WorkingSession
             {
                 if (!fishingInputGate.TryRun(() =>
                     {
-                        if (ActivePostBiteFrame(search) is not { } target)
+                        if (ActivePostBiteFrame(recastTarget) is not { } target)
                             return false;
                         input.SetMovement(target, keys, SafeMode);
                         return input.HeldMovement == keys;
@@ -217,7 +220,7 @@ internal sealed partial class WorkingSession
                 while (true)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (ActivePostBiteFrame(search) is null || input.HeldMovement != keys)
+                    if (ActivePostBiteFrame(recastTarget) is null || input.HeldMovement != keys)
                         return false;
                     var remaining = until - clock.Elapsed;
                     if (remaining <= TimeSpan.Zero)
@@ -232,17 +235,20 @@ internal sealed partial class WorkingSession
             }
             return input.HeldMovement == MovementKeys.None;
         }
-        void EnterPostBitePatrol(PostBiteSearch search)
+        void LogWhiteLineRestart(string phase, WhiteLineSample? sample) =>
+            Log(LogLevel.Normal, "钓鱼", $"{phase}：白线失锁，重新转视角｜" +
+                (sample is { } line ? $"白线角度 {line.Angle:F1}° 越界" : "未检出白线"));
+        void EnterPostBitePatrol(bool viewPrepared, WhiteLinePatrol? whiteLinePatrol)
         {
             ResetNavigationTabGuard();
-            patrolPulledDown = search.ViewPrepared;
+            patrol = whiteLinePatrol;
+            patrolPulledDown = viewPrepared;
             searchCooldown = TimeSpan.Zero;
-            Log(LogLevel.Normal, "钓鱼", "Tab 已恢复，没有可对准的鱼，进入寻路");
+            Log(LogLevel.Normal, "钓鱼", "Tab 已恢复，没有可对准的鱼，进入寻路" +
+                (whiteLinePatrol is null ? "" : $"｜沿用白线对准，搜索半径 {whiteLinePatrol.Radius}"));
         }
-        string PostBiteWaitingPhase(PostBiteSearch search, FishingDetectionSnapshot snapshot, TimeSpan now) =>
-            snapshot.PostBiteFishScanDeferred ? "等待咬钩后找鱼" :
-            search.IsAligned(now) || search.HoldingWhiteLine ? "等待 Tab 恢复" :
-            search.ShouldScanWhiteLine ? "咬钩后寻找白线" : "咬钩后调整视角";
+        bool ClickWithoutPostBiteTurn(Func<bool> click) =>
+            postBiteView is null ? click() : postBiteView.ClickWithoutTurning(click);
         FishCandidate AttachFishHead(CapturedFrame currentFrame, FishCandidate candidate)
         {
             if (!options.FishHeadCast)
@@ -368,17 +374,13 @@ internal sealed partial class WorkingSession
                 cancellationToken.ThrowIfCancellationRequested();
                 UpdateCaptureDelay(cycle.Stage);
                 var frameStage = cycle.Stage;
-                if (postBiteSearch?.HasExpired(clock.Elapsed) == true)
-                {
-                    ClearPostBiteSearch();
-                    Log(LogLevel.Normal, "钓鱼", "咬钩后预调整或等待 Tab 超时，恢复正常寻路");
-                }
-                var finishingPostBite = frameStage == FishingStage.Search && postBiteSearch?.ReelSettled == true;
+                if (postBiteView?.Failure is { } viewError)
+                    throw new InvalidOperationException($"咬钩后视角线程异常：{viewError.Message}", viewError);
                 var needsFishDetection = frameStage is FishingStage.Search or FishingStage.Align or
                     FishingStage.Cast or FishingStage.Drag or FishingStage.Bite or FishingStage.Reel;
-                var needPatrol = options.AutoPatrol && frameStage == FishingStage.Search && !finishingPostBite &&
+                var needPatrol = options.AutoPatrol && frameStage == FishingStage.Search &&
                     clock.Elapsed >= searchCooldown;
-                // 记录「进入寻路」的时刻：起步后先给画面 1 秒稳定期，再开始 Tab 采样。
+                // 记录「进入寻路」的时刻：起步后先给画面 300ms 稳定期，再开始 Tab 采样。
                 if (needPatrol)
                 {
                     patrolStartedAt ??= clock.Elapsed;
@@ -398,15 +400,13 @@ internal sealed partial class WorkingSession
                 var staminaAt = Volatile.Read(ref staminaEmptyAt);
                 var staminaTabConfirmationPending = IsStaminaTabConfirmationPending(
                     staminaAt, confirmedStaminaTabAt, Stopwatch.GetTimestamp());
-                if (staminaTabConfirmationPending)
-                    StopPostBiteTurn();
                 var footprintClaimDue = options.FootprintClaimEnabled &&
                     DateTime.Now >= nextFootprintClaimAt;
                 // 体力耗尽后两秒内持续确认 Tab；其余阶段沿用原有 Tab 采样条件。
                 var checkNavigationTab = !SafeMode &&
                     (options.AutoPatrol &&
                         (staminaTabConfirmationPending ||
-                         frameStage == FishingStage.Search && !finishingPostBite &&
+                         frameStage == FishingStage.Search &&
                             ((needPatrol && patrolWarm) || navigationTabRecovery) ||
                          frameStage is FishingStage.Reel or FishingStage.Bite) ||
                      footprintClaimDue && frameStage == FishingStage.Search);
@@ -434,9 +434,9 @@ internal sealed partial class WorkingSession
                     continue;
                 }
                 transientCaptureMissingSince = null;
-                if (postBiteSearch is { } pending &&
-                    ((frameStage != FishingStage.Reel && !finishingPostBite) || footprintClaimDue ||
-                     !pending.IsFor(liveFrame) || !CanActAfterBite(liveFrame)))
+                if (postBiteView?.Active == true &&
+                    (frameStage != FishingStage.Reel || footprintClaimDue ||
+                     !CanActAfterBite(liveFrame)))
                     ClearPostBiteSearch();
                 if (ShouldWaitForFishingWindow(SafeMode, FishingInput.IsForeground(liveFrame), BackgroundReel))
                 {
@@ -452,25 +452,22 @@ internal sealed partial class WorkingSession
                     continue;
                 }
 
-                var listen = options.Reel && frameStage == FishingStage.Search && !finishingPostBite &&
+                var listen = options.Reel && frameStage == FishingStage.Search &&
                     clock.Elapsed >= nextBiteScan;
                 var waitForBiteBeforeSearch = earlyFishAfterBite && frameStage == FishingStage.Bite &&
                     !footprintClaimDue && checkNavigationTab && CanActAfterBite(liveFrame);
-                var detectFish = needsFishDetection && fish is not null && !waitForBiteBeforeSearch &&
-                    postBiteSearch?.ShouldDeferFishScan(clock.Elapsed) != true;
+                var detectFish = needsFishDetection && fish is not null && !waitForBiteBeforeSearch;
                 var patrolModeNow = needPatrol && (patrol is not null || coast is not null);
                 var showPreview = PreviewVisible;
-                var radius = postBiteSearch?.WhiteLineRadius ?? patrol?.Radius ?? lineOptions.OuterRadius;
+                var radius = patrol?.Radius ?? lineOptions.OuterRadius;
                 var confidence = GetInference(InferenceTask.Detection).Threshold / 100f;
-                detector.Submit(new FishingDetectionRequest
+                var detectionRequest = new FishingDetectionRequest
                 {
                     Stage = frameStage,
                     DetectFish = detectFish,
-                    DetectLine = !useCoast && (needPatrol && !navigationTabRecovery ||
-                        postBiteSearch?.ShouldScanWhiteLine == true),
-                    DetectCoast = needPatrol && !navigationTabRecovery && useCoast && line is not null,
+                    DetectLine = !useCoast && needPatrol && !navigationTabRecovery,
+                    DetectCoast = needPatrol && !navigationTabRecovery && useCoast,
                     ListenForBite = listen,
-                    PostBiteSearchActive = postBiteSearch is not null,
                     DetectNavigationTab = checkNavigationTab,
                     DetectFriendshipPrompt = checkFriendshipPrompt,
                     ShowPreview = showPreview,
@@ -487,7 +484,8 @@ internal sealed partial class WorkingSession
                     SafeMode = SafeMode,
                     FishModel = GetInference(InferenceTask.Detection),
                     LineModel = GetInference(InferenceTask.LineSegmentation),
-                });
+                };
+                detector.Submit(detectionRequest);
 
                 // 咬钩阶段对时延最敏感，其余阶段放宽等待，避免检测慢时空转。
                 var waitTimeout = frameStage is FishingStage.Bite or FishingStage.Reel
@@ -498,15 +496,14 @@ internal sealed partial class WorkingSession
                     continue;
 
                 sequence = snapshot.FrameSequence;
-                if (postBiteCastAfterSequence is { } castAfter)
+                if (postBiteNextFrame is { } next)
                 {
-                    if (snapshot.Stage != FishingStage.Cast || sequence <= castAfter)
+                    if (snapshot.Stage != next.Stage || sequence <= next.Sequence)
                         continue;
-                    postBiteCastAfterSequence = null;
+                    postBiteNextFrame = null;
                 }
-                // The detector can still publish a frame from the previous stage or request.
-                if ((finishingPostBite && (!snapshot.IsPostBiteSearch || postBiteSearch is null)) ||
-                    (!finishingPostBite && snapshot.IsPostBiteSearch))
+                // A canceled pre-scan can still have a snapshot in flight.
+                if (snapshot.PostBiteScan is not null && postBiteView?.Owns(snapshot) != true)
                     continue;
                 var frame = snapshot.Frame;
                 var currentCapture = capture.Latest;
@@ -554,7 +551,7 @@ internal sealed partial class WorkingSession
                 {
                     if (tabVisibleDuringStaminaCheck)
                     {
-                        confirmedStaminaTabAt = staminaAt;
+                        Volatile.Write(ref confirmedStaminaTabAt, staminaAt);
                         Log(LogLevel.Normal, "钓鱼", "体力补充后两秒内检测到右下角 Tab，已确认恢复");
                         if (frameStage is not (FishingStage.Search or FishingStage.Bite))
                             lastNavigationTabCheckedAt = snapshot.NavigationTabCheckedAt;
@@ -715,7 +712,7 @@ internal sealed partial class WorkingSession
                 }
 
                 // 只有找鱼阶段处理「缺失 → 暂停/点击恢复」；收线阶段的采样只刷新可见性。
-                if (frameStage == FishingStage.Search && !finishingPostBite && options.AutoPatrol && checkNavigationTab &&
+                if (frameStage == FishingStage.Search && options.AutoPatrol && checkNavigationTab &&
                     snapshot.NavigationTabVisible is { } tabVisible &&
                     snapshot.NavigationTabCheckedAt > lastNavigationTabCheckedAt)
                 {
@@ -782,8 +779,7 @@ internal sealed partial class WorkingSession
                 }
 
                 // 暂停只作用于找鱼阶段：拉线中点出「缺失」不能冻结收杆状态机。
-                var navigationTabPaused = frameStage == FishingStage.Search && !finishingPostBite &&
-                    navigationTabMissingSince.HasValue;
+                var navigationTabPaused = frameStage == FishingStage.Search && navigationTabMissingSince.HasValue;
                 var detections = snapshot.Detections;
                 var floatPosition = detections.Float;
                 if (frameStage is FishingStage.Cast or FishingStage.Drag)
@@ -851,7 +847,10 @@ internal sealed partial class WorkingSession
                     {
                         PauseCoastPatrol();
                         patrol ??= new WhiteLinePatrol(lineOptions);
+                        var wasLocked = patrol.HasLineLock;
                         var white = patrol.Update(direction, now, SafeMode, options.LineTurn);
+                        if (earlyFishAfterBite && wasLocked && white.Turn && !SafeMode)
+                            LogWhiteLineRestart("正式寻路", direction);
                         decision = new(white.Keys,
                             white.Turn ? (white.TurnLeft ? -white.TurnAmount : white.TurnAmount) : 0,
                             white.Keys == MovementKeys.None ? "寻找白线" : "沿白线巡线", white.Stop);
@@ -860,7 +859,7 @@ internal sealed partial class WorkingSession
                     {
                         patrolPulledDown = true;
                         // 每次开始寻路前先把视角下压一次（位移减半，同样按 MouseScaleY 缩放），本帧不走位。
-                        input.Apply(frame, new FishingAction(ActionKind.Move, 0, PatrolViewDown()),
+                        input.Apply(frame, new FishingAction(ActionKind.Move, 0, PostBiteViewWorker.PatrolViewDown(options)),
                             SafeMode, false);
                         if (!decision.Stop)
                             decision = new(MovementKeys.None, 0, "寻路前压低视角");
@@ -950,7 +949,7 @@ internal sealed partial class WorkingSession
                 }
                 else
                 {
-                    if (lastPostBiteTurnAt is null)
+                    if (postBiteView?.Active != true)
                         mouseMotion?.StopImmediate();
                     keyboard?.StopAll();
                 }
@@ -1002,96 +1001,6 @@ internal sealed partial class WorkingSession
                     shimmerCatchRecorded = true;
                     RecordShimmerScreenshot(LatestRecognizedFish ?? "未识别鱼种", frame);
                 }
-                if (postBiteSearch is { } followup)
-                {
-                    if (!followup.IsFor(frame) || !CanActAfterBite(active))
-                        ClearPostBiteSearch();
-                    else
-                    {
-                        var turn = followup.ObserveFish(snapshot.PostBiteFishFound, detections.Fish, now);
-                        var canTurn = !observed.NewCatch && !staminaTabConfirmationPending;
-                        if (!canTurn || snapshot.PostBiteFishFound != false || !snapshot.PostBiteWhiteLineScanned)
-                            StopPostBiteTurn();
-                        bool TryMove(int x, int y) =>
-                            fishingInputGate.TryRun(() => FishingInput.TryMove(active, x, y, SafeMode),
-                                out var moved) && moved;
-                        if (canTurn && turn != 0 &&
-                            TryMove((int)Math.Clamp(turn * options.MouseScaleX, -1000, 1000), 0))
-                        {
-                            followup.MarkAlignmentTurn();
-                        }
-                        else if (followup.ShouldPrepareView(snapshot.PostBiteFishFound,
-                                     canTurn && (followup.UsesWhiteLine || stage == FishingStage.Reel && !observed.Tool)) &&
-                            TryMove(0, PatrolViewDown()))
-                        {
-                            followup.MarkViewPrepared();
-                            Log(LogLevel.Normal, "钓鱼", "咬钩后暂未发现可对准的鱼，已提前压低寻路视角，继续找鱼");
-                        }
-                        else
-                        {
-                            var lineTurn = followup.ObserveWhiteLine(snapshot.PostBiteFishFound, direction, now,
-                                scanned: canTurn && snapshot.PostBiteWhiteLineScanned);
-                            if (lineTurn == 0)
-                                StopPostBiteTurn();
-                            else
-                            {
-                                var interval = lastPostBiteTurnAt is { } last && now - last < postBiteTurnLifetime
-                                    ? now - last : (TimeSpan?)null;
-                                lastPostBiteTurnAt = now;
-                                mouseMotion?.SetGuardedTargetSpeed(
-                                    PatrolTurnSpeed(lineTurn, options.MouseScaleX, interval), postBiteTurnLifetime,
-                                    x => !cancellationToken.IsCancellationRequested &&
-                                        capture.Latest.Frame is { } current && followup.IsFor(current) &&
-                                        FishingInput.TryMove(current, x, 0, SafeMode));
-                            }
-                        }
-                    }
-                }
-                if (finishingPostBite)
-                {
-                    if (postBiteSearch is not { } settled)
-                        continue;
-
-                    var destination = settled.Decide(snapshot.PostBiteFishFound, observed.Tool,
-                        !staminaTabConfirmationPending, now, snapshot.PostBiteFishScanDeferred);
-                    if (destination == PostBiteDestination.Wait)
-                    {
-                        SetPhase(ModuleId.Fishing, PostBiteWaitingPhase(settled, snapshot, now));
-                        continue;
-                    }
-
-                    ClearPostBiteSearch();
-                    if (destination == PostBiteDestination.Search)
-                        EnterPostBitePatrol(settled);
-                    if (destination != PostBiteDestination.Advance)
-                        continue;
-
-                    SetPhase(ModuleId.Fishing, "抛竿前向左前方移动");
-                    if (!await AdvanceAfterBiteAsync(settled))
-                        continue;
-
-                    cancellationToken.ThrowIfCancellationRequested();
-                    fishingInputGate.TryRun(() =>
-                    {
-                        if (ActivePostBiteFrame(settled) is not { } recastFrame)
-                            return;
-
-                        castTarget.Reset();
-                        ResetFishHeadCache();
-                        castWindow = (recastFrame.Window, recastFrame.ProcessId);
-                        postBiteCastAfterSequence = recastFrame.Sequence;
-                        ResetNavigationTabGuard();
-                        foreach (var action in cycle.RestartCast(clock.Elapsed, afterBite: true))
-                            input.Apply(recastFrame, action, SafeMode, false);
-                    });
-                    if (cycle.Stage == FishingStage.Cast)
-                    {
-                        SetPhase(ModuleId.Fishing, "抛竿");
-                        if (cycle.LastTransition is { } postBiteTransition)
-                            LogFishingTransition(postBiteTransition, "抛竿");
-                    }
-                    continue;
-                }
                 FishingAction[] actions = navigationTabPaused ? [] : cycle.Tick(observed, now);
                 // 连续两次拖漂超限：状态机把阶段切到寻路；这里同步停找鱼 3 秒，人照常巡线走。
                 if (cycle.LastTransition is { Reason: FishingTransitionReason.DragLimit } &&
@@ -1126,20 +1035,26 @@ internal sealed partial class WorkingSession
                     bitePressElapsed = Stopwatch.GetElapsedTime(detectedAt);
                     actions = [];
                     if (startPostBiteSearch)
-                        postBiteSearch = new((frame.Window, frame.ProcessId), options,
-                            clock.Elapsed - bitePressElapsed.Value);
+                        postBiteView?.Begin(frame, detectedAt,
+                            detectionRequest with { DetectFish = true, SearchRegion = findOptions.Region(false) });
                 }
-                if (stage == FishingStage.Reel && cycle.Stage == FishingStage.Search &&
-                    postBiteSearch is { } completedSearch)
+                var postBiteDestination = PostBiteDestination.Original;
+                if (stage == FishingStage.Reel && cycle.Stage == FishingStage.Search && postBiteView is { } view)
                 {
-                    var destination = completedSearch.SettleReel(observed.Tool, transition?.Reason, now)
-                        ? completedSearch.Decide(snapshot.PostBiteFishFound, observed.Tool, canAdvance: false, now,
-                            snapshot.PostBiteFishScanDeferred)
-                        : PostBiteDestination.Original;
-                    if (destination != PostBiteDestination.Wait)
-                        ClearPostBiteSearch();
-                    if (destination == PostBiteDestination.Search)
-                        EnterPostBitePatrol(completedSearch);
+                    var handoff = view.FinishReel(snapshot, transition?.Reason);
+                    postBiteDestination = handoff.Destination;
+                    if (postBiteDestination != PostBiteDestination.Original)
+                    {
+                        // Finish the reel input before giving the camera or the movement keys to the next stage.
+                        foreach (var action in actions)
+                            input.Apply(frame, action, SafeMode, BackgroundReel);
+                        actions = [];
+                        if (postBiteDestination == PostBiteDestination.Align)
+                            cycle.AlignAfterBite(now);
+                        else if (postBiteDestination == PostBiteDestination.Search)
+                            EnterPostBitePatrol(handoff.ViewPrepared, handoff.Patrol);
+                        postBiteNextFrame = (cycle.Stage, active.Sequence);
+                    }
                 }
                 UpdateCaptureDelay(cycle.Stage);
                 if (stage != FishingStage.Search && cycle.Stage == FishingStage.Search)
@@ -1153,8 +1068,8 @@ internal sealed partial class WorkingSession
                 isReeling = cycle.Stage is FishingStage.Bite or FishingStage.Reel;
                 var phase = cycle.Stage switch
                 {
-                    FishingStage.Search when postBiteSearch?.ReelSettled == true
-                        => PostBiteWaitingPhase(postBiteSearch, snapshot, now),
+                    FishingStage.Search when postBiteDestination == PostBiteDestination.Advance => "抛竿前向左前方移动",
+                    FishingStage.Search when postBiteDestination == PostBiteDestination.Search => "寻路",
                     FishingStage.Search when footprintClaimDue => "等待寻路 Tab",
                     FishingStage.Search when navigationTabPaused => "等待 Tab 恢复",
                     FishingStage.Search when patrol is not null || coastPatrolActive => phases.GetValueOrDefault(ModuleId.Fishing, "寻路"),
@@ -1167,12 +1082,41 @@ internal sealed partial class WorkingSession
                     FishingStage.Drag => "拖动水漂",
                     FishingStage.Bite => "等待咬钩",
                     _ => observed.LowStamina ? "等待体力恢复" :
-                        postBiteSearch?.ShouldScanWhiteLine == true && !observed.NewCatch && !postBiteSearch.HoldingWhiteLine
+                        postBiteView?.Phase == "咬钩后寻找白线" && !observed.NewCatch
                             ? "收线并寻找白线" : "收线"
                 };
                 SetPhase(ModuleId.Fishing, phase);
                 if (runLog is not null && transition is { } loggedTransition)
                     LogFishingTransition(loggedTransition, phase, biteRecognitionElapsed, bitePressElapsed);
+                if (postBiteDestination == PostBiteDestination.Advance)
+                {
+                    if (await AdvanceAfterBiteAsync(frame))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        fishingInputGate.TryRun(() =>
+                        {
+                            if (ActivePostBiteFrame(frame) is not { } recastFrame)
+                                return;
+
+                            castTarget.Reset();
+                            ResetFishHeadCache();
+                            castWindow = (recastFrame.Window, recastFrame.ProcessId);
+                            postBiteNextFrame = (FishingStage.Cast, recastFrame.Sequence);
+                            ResetNavigationTabGuard();
+                            foreach (var action in cycle.RestartCast(clock.Elapsed, afterBite: true))
+                                input.Apply(recastFrame, action, SafeMode, false);
+                        });
+                    }
+                    if (cycle.Stage == FishingStage.Cast)
+                    {
+                        SetPhase(ModuleId.Fishing, "抛竿");
+                        if (cycle.LastTransition is { } postBiteTransition)
+                            LogFishingTransition(postBiteTransition, "抛竿");
+                    }
+                    else
+                        SetPhase(ModuleId.Fishing, "找鱼");
+                    continue;
+                }
                 if (cycle.Stage == FishingStage.Align)
                 {
                     if (stage != FishingStage.Align)
@@ -1292,8 +1236,8 @@ internal sealed partial class WorkingSession
                             clickFrame.ProcessId != frame.ProcessId)
                             continue;
 
-                        input.ClickRegion(frame, FishingVision.NewCatchRegion, SafeMode,
-                            backgroundClick: action.ReelOnly && BackgroundReel);
+                        ClickWithoutPostBiteTurn(() => input.ClickRegion(frame, FishingVision.NewCatchRegion, SafeMode,
+                            backgroundClick: action.ReelOnly && BackgroundReel));
                         nextNewCatchClick = clock.Elapsed +
                             TimeSpan.FromMilliseconds(NextNewCatchClickIntervalMilliseconds());
                     }
@@ -1334,8 +1278,8 @@ internal sealed partial class WorkingSession
                             friendshipClickFrame.Window == frame.Window &&
                             friendshipClickFrame.ProcessId == frame.ProcessId)
                         {
-                            var clicked = input.ClickRegion(friendshipClickFrame,
-                                FishingVision.FriendshipPromptClickRegion, SafeMode, BackgroundReel);
+                            var clicked = ClickWithoutPostBiteTurn(() => input.ClickRegion(friendshipClickFrame,
+                                FishingVision.FriendshipPromptClickRegion, SafeMode, BackgroundReel));
                             Log(clicked ? LogLevel.Normal : LogLevel.Warning, "钓鱼",
                                 clicked
                                     ? "结成挚友图标命中，已点击 (1595,190)"
@@ -1351,6 +1295,7 @@ internal sealed partial class WorkingSession
         }
         finally
         {
+            ClearPostBiteSearch();
             capture.SetFrameDelay(DefaultFishingFrameDelay);
             FishingPreview = null;
             ReleaseFishingInput();
@@ -1464,20 +1409,55 @@ internal sealed partial class WorkingSession
         keyboard?.StopAll();
     }
 
-    private YoloModel OpenYoloModel(YoloModelKind kind, string model, Backend backend, CancellationToken cancellationToken)
+    private void SetFishingModelSettings(Settings candidate)
+    {
+        var previous = settings;
+        settings = candidate;
+        if (!SameModel(previous.Fish, candidate.Fish))
+            fishingFishModels.Invalidate();
+        if (!SameModel(previous.Line, candidate.Line) ||
+            previous.Fishing?.PatrolMethod != candidate.Fishing?.PatrolMethod ||
+            previous.Fishing?.Coastline?.Model != candidate.Fishing?.Coastline?.Model)
+            fishingNavigationModels.Invalidate();
+
+        static bool SameModel(InferenceOptions before, InferenceOptions after) =>
+            before.Backend == after.Backend && string.Equals(before.Model, after.Model, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private FishingModelCache<YoloModel>.Lease OpenYoloModel(YoloModelKind kind, string model, Backend backend,
+        CancellationToken cancellationToken, bool reuseTensorRt = false)
     {
         var label = YoloModelLabel(kind);
         var requested = string.IsNullOrWhiteSpace(model) ? "自动选择" : model;
-        Log(LogLevel.Normal, "模型", $"开始加载{label}：{requested}（{backend}）");
         var startedAt = Stopwatch.GetTimestamp();
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var settings = this.ResolveYolo(kind, model, backend);
-            var loaded = new YoloModel(settings.Path, settings.Backend, settings.CacheDirectory, cancellationToken);
+            var fileName = Path.GetFileName(settings.Path);
+            var cache = reuseTensorRt && settings.Backend == OnnxBackend.TensorRT
+                ? kind switch
+                {
+                    YoloModelKind.Fish => fishingFishModels,
+                    YoloModelKind.WhiteLine or YoloModelKind.Coastline => fishingNavigationModels,
+                    _ => null
+                }
+                : null;
+            var reused = false;
+            var loaded = cache is null
+                ? new FishingModelCache<YoloModel>.Lease(Load(inferenceCancellationToken: null))
+                : cache.Rent(FishingModelKey.FromFile(settings.Path), () => Load(fishingModelShutdown.Token), out reused);
             Log(LogLevel.Normal, "模型",
-                $"{label}加载完成：{Path.GetFileName(settings.Path)}（{settings.Backend}），" +
+                $"{label}{(reused ? "已复用" : "加载完成")}：{fileName}（{settings.Backend}），" +
                 $"耗时 {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} ms");
             return loaded;
+
+            YoloModel Load(CancellationToken? inferenceCancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Log(LogLevel.Normal, "模型", $"开始加载{label}：{requested}（{backend}）");
+                return new(settings.Path, settings.Backend, settings.CacheDirectory, cancellationToken, inferenceCancellationToken);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -1505,10 +1485,11 @@ internal sealed partial class WorkingSession
 
     internal sealed class YoloRoute(WorkingSession session, YoloModelKind kind, CancellationToken cancellationToken) : IDisposable
     {
-        private Task<YoloModel>? pending;
+        private Task<FishingModelCache<YoloModel>.Lease>? pending;
+        private FishingModelCache<YoloModel>.Lease? active;
         private (string Model, Backend Backend)? requested;
         public (string Model, Backend Backend)? Current { get; private set; }
-        public YoloModel? Model { get; private set; }
+        public YoloModel? Model => active?.Model;
 
         public Exception? Poll(InferenceOptions options)
         {
@@ -1522,8 +1503,8 @@ internal sealed partial class WorkingSession
                 }
                 else if (loaded.IsCompletedSuccessfully)
                 {
-                    Model?.Dispose();
-                    Model = loaded.Result;
+                    active?.Dispose();
+                    active = loaded.Result;
                     Current = choice;
                 }
                 else
@@ -1535,7 +1516,8 @@ internal sealed partial class WorkingSession
             if (pending is null && Current != choice)
             {
                 requested = choice;
-                pending = Task.Run(() => session.OpenYoloModel(kind, choice.Model, choice.Backend, cancellationToken),
+                pending = Task.Run(() => session.OpenYoloModel(kind, choice.Model, choice.Backend, cancellationToken,
+                        reuseTensorRt: true),
                     cancellationToken);
             }
             return null;
@@ -1543,12 +1525,13 @@ internal sealed partial class WorkingSession
 
         public void Dispose()
         {
-            Model?.Dispose();
+            active?.Dispose();
             if (pending is not null)
-                _ = pending.ContinueWith(DisposeResult, TaskScheduler.Default);
+                _ = pending.ContinueWith(DisposeResult, CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
 
-        private static void DisposeResult(Task<YoloModel> task)
+        private static void DisposeResult(Task<FishingModelCache<YoloModel>.Lease> task)
         {
             if (task.IsCompletedSuccessfully)
                 task.Result.Dispose();

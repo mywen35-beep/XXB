@@ -22,11 +22,11 @@ public sealed class OnnxModel : IDisposable
         : this(path, backend, cacheDirectory, inWorker: false, cancellationToken) { }
 
     internal OnnxModel(string path, OnnxBackend backend, string? cacheDirectory, bool inWorker,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, CancellationToken? inferenceCancellationToken = null)
     {
         if (backend is (OnnxBackend.CUDA or OnnxBackend.TensorRT) && !inWorker)
         {
-            worker = new NvidiaOnnxSession(path, backend, cacheDirectory, cancellationToken);
+            worker = new NvidiaOnnxSession(path, backend, cacheDirectory, cancellationToken, inferenceCancellationToken);
             return;
         }
         session = OpenSession(path, backend, cacheDirectory: cacheDirectory);
@@ -101,6 +101,7 @@ public sealed class OnnxModel : IDisposable
 
     public int[] InputDimensions => worker?.InputDimensions ?? session!.InputMetadata[input].Dimensions;
     public IReadOnlyDictionary<string, string> Metadata => worker?.Metadata ?? session!.ModelMetadata.CustomMetadataMap;
+    internal bool HasLiveWorker => worker?.IsUsable == true;
 
     private static void AppendTensorRt(SessionOptions options, string path, string? cacheDirectory)
     {

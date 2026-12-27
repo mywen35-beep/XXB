@@ -634,7 +634,7 @@ internal sealed partial class WorkingSession
         var preset = ReadFishingTemplate(name) ?? throw new InvalidOperationException("找不到所选模板。");
         var candidate = WithFishingPreset(settings with { SelectedFishingTemplate = name }, preset);
         store.Write(SettingsFile, candidate);
-        settings = candidate;
+        SetFishingModelSettings(candidate);
         UpdateCapture();
         SyncStaminaWorker();
         Log(LogLevel.Normal, "钓鱼", $"已应用模板「{name}」");
@@ -715,7 +715,7 @@ internal sealed partial class WorkingSession
         if (preset is not null)
             candidate = WithFishingPreset(candidate, preset);
         store.Write(SettingsFile, candidate);
-        settings = candidate;
+        SetFishingModelSettings(candidate);
         if (preset is not null)
         {
             UpdateCapture();

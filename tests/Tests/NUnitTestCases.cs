@@ -27,6 +27,7 @@ internal enum NUnitTestCase
     RegionPreview,
     PreviewOverlay,
     InferenceDeviceLock,
+    FishingTensorRtReuse,
     Workbench,
     NativeModuleIsolation,
     YoloModels,
@@ -117,6 +118,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.InferenceDeviceLock:
                 TestInferenceDeviceLock();
+                break;
+            case NUnitTestCase.FishingTensorRtReuse:
+                TestFishingTensorRtReuse(arguments.SingleOrDefault());
                 break;
             case NUnitTestCase.Workbench:
                 TestWorkbench(arguments is ["DirectML"]);
@@ -327,6 +331,11 @@ public sealed class NUnitTestCases
 
     [Test]
     [Category("GPU")]
+    [Explicit("Loads fishing TensorRT models and reuses their NVIDIA worker processes.")]
+    public void FishingTensorRt_reuses_ready_models_across_runs() => Run(NUnitTestCase.FishingTensorRtReuse);
+
+    [Test]
+    [Category("GPU")]
     [Explicit("Runs full workbench and model inference checks.")]
     public void Workbench_runs_with_cpu_inference() => Run(NUnitTestCase.Workbench);
 
@@ -479,7 +488,7 @@ public sealed class NUnitTestCases
         Assert.That(process, Is.Not.Null, $"Could not start isolated test process for {testCase}.");
         var output = process!.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        var timeout = testCase is NUnitTestCase.InferenceMatrix or NUnitTestCase.YoloModels
+        var timeout = testCase is NUnitTestCase.InferenceMatrix or NUnitTestCase.YoloModels or NUnitTestCase.FishingTensorRtReuse
             ? 900_000
             : DefaultTimeoutMilliseconds;
 

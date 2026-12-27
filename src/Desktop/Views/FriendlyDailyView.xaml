@@ -14,15 +14,44 @@
                 <Button DockPanel.Dock="Right" Content="&#xE710;" Style="{StaticResource IconButton}"
                         FontFamily="Segoe MDL2 Assets" Command="{Binding AddFriendlyDailyNeighbor}"
                         IsEnabled="{Binding CanEditFriendlyDaily}" ToolTip="添加友邻"
+                        Visibility="{Binding IsSelected, ElementName=FriendlyDailyListTab, Converter={StaticResource VisibleWhen}}"
                         AutomationProperties.Name="添加友邻" AutomationProperties.AutomationId="AddFriendlyDailyNeighbor" />
                 <controls:ToggleSwitch DockPanel.Dock="Right" Content="寻路" Style="{StaticResource Switch}"
                                        Margin="0,0,12,0" VerticalAlignment="Center"
                                        IsChecked="{Binding FriendlyDailyNavigate, Mode=TwoWay}"
                                        IsEnabled="{Binding CanEditFriendlyDaily}"
                                        AutomationProperties.AutomationId="FriendlyDailyNavigateSwitch"
-                                       ToolTip="开启后按列表顺序处理；自动寻路尚未实现" />
+                                       ToolTip="按列表逐位设置追踪点并自动接近友邻" />
                 <TextBlock Text="友邻日常" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
             </DockPanel>
+            <controls:SlidingTabControl SelectedIndex="0" Style="{StaticResource SlidingTabs}"
+                                        AutomationProperties.AutomationId="FriendlyDailyTabs">
+                <TabItem x:Name="FriendlyDailyListTab" Header="友邻列表">
+                    <ContentControl Content="{Binding}" ContentTemplate="{DynamicResource FriendlyDailyList}" Focusable="False" />
+                </TabItem>
+                <TabItem Header="寻路设置">
+                    <StackPanel MaxWidth="420" HorizontalAlignment="Stretch" IsEnabled="{Binding CanEditFriendlyDaily}">
+                        <DockPanel Margin="0,0,0,8">
+                            <controls:IntegerBox x:Name="WaypointMouseSpeed" DockPanel.Dock="Right" Style="{StaticResource FishingNumber}"
+                                                 Minimum="100" Maximum="3000" Value="{Binding FriendlyDailyMouseSpeed, Mode=TwoWay}"
+                                                 AutomationProperties.AutomationId="FriendlyDailyMouseSpeed" />
+                            <Label Content="鼠标移动速度（计数/秒）" Target="{Binding ElementName=WaypointMouseSpeed}"
+                                   VerticalAlignment="Center" Padding="0" />
+                        </DockPanel>
+                        <DockPanel>
+                            <controls:IntegerBox x:Name="WaypointInitialDown" DockPanel.Dock="Right" Style="{StaticResource FishingNumber}"
+                                                 Minimum="0" Maximum="1200" Value="{Binding FriendlyDailyInitialDown, Mode=TwoWay}"
+                                                 AutomationProperties.AutomationId="FriendlyDailyInitialDown" />
+                            <Label Content="初始下移量（计数）" Target="{Binding ElementName=WaypointInitialDown}"
+                                   VerticalAlignment="Center" Padding="0" />
+                        </DockPanel>
+                    </StackPanel>
+                </TabItem>
+            </controls:SlidingTabControl>
+        </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="FriendlyDailyList">
+        <StackPanel>
             <Grid Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="{StaticResource FriendlyDailyNeighborColumn}" />

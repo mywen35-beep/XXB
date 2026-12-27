@@ -76,6 +76,9 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
 
     public string? ReadSelectedName(CapturedFrame frame, CancellationToken ct) => game.ReadMapNeighborName(frame, ct);
 
+    public string? ReadMapUnavailableHint(CapturedFrame frame, CancellationToken ct) =>
+        game.ReadMapUnavailableHint(frame, ct);
+
     public FriendlyDailyChecks ReadChecks(CapturedFrame frame, CancellationToken ct)
     {
         using var native = FishingVision.NativeImage(frame);

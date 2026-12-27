@@ -22,9 +22,10 @@ internal sealed class NvidiaOnnxSession : IDisposable
     private BinaryWriter? writer;
     private bool disposed;
 
-    public NvidiaOnnxSession(string model, OnnxBackend backend, string? cacheDirectory, CancellationToken cancellationToken)
+    public NvidiaOnnxSession(string model, OnnxBackend backend, string? cacheDirectory, CancellationToken cancellationToken,
+        CancellationToken? inferenceCancellationToken = null)
     {
-        this.cancellationToken = cancellationToken;
+        this.cancellationToken = inferenceCancellationToken ?? cancellationToken;
         cancellationToken.ThrowIfCancellationRequested();
         var channel = $"XXB-Onnx-{Guid.NewGuid():N}";
         pipe = new NamedPipeServerStream(channel, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -64,6 +65,8 @@ internal sealed class NvidiaOnnxSession : IDisposable
 
     public int[] InputDimensions { get; }
     public IReadOnlyDictionary<string, string> Metadata { get; }
+    internal bool IsUsable => !disposed && !cancellationToken.IsCancellationRequested &&
+        pipe.IsConnected && process is { HasExited: false };
 
     public Tensor<float>[] Run(float[] data, int height, int width, bool firstOnly)
     {
@@ -71,24 +74,33 @@ internal sealed class NvidiaOnnxSession : IDisposable
         if (height <= 0 || width <= 0 || data.Length > Capacity / sizeof(float) || data.Length != checked(3 * height * width))
             throw new ArgumentException("NVIDIA 推理输入张量尺寸无效。", nameof(data));
 
-        view!.WriteArray(0, data, 0, data.Length);
-        writer!.Write(width);
-        writer.Write(height);
-        writer.Write(firstOnly);
-        writer.Flush();
-        ReadStatus(TimeSpan.FromSeconds(30), cancellationToken);
-        var outputs = new Tensor<float>[reader!.ReadInt32()];
-        long offset = 0;
-        for (var i = 0; i < outputs.Length; i++)
+        try
         {
-            var shape = ReadShape(reader);
-            var count = shape.Aggregate(1, (size, dimension) => checked(size * dimension));
-            offset = CheckRange(offset, count);
-            var values = new float[count];
-            view.ReadArray(offset - (long)count * sizeof(float), values, 0, count);
-            outputs[i] = new DenseTensor<float>(values, shape);
+            view!.WriteArray(0, data, 0, data.Length);
+            writer!.Write(width);
+            writer.Write(height);
+            writer.Write(firstOnly);
+            writer.Flush();
+            ReadStatus(TimeSpan.FromSeconds(30), cancellationToken);
+            var outputs = new Tensor<float>[reader!.ReadInt32()];
+            long offset = 0;
+            for (var i = 0; i < outputs.Length; i++)
+            {
+                var shape = ReadShape(reader);
+                var count = shape.Aggregate(1, (size, dimension) => checked(size * dimension));
+                offset = CheckRange(offset, count);
+                var values = new float[count];
+                view.ReadArray(offset - (long)count * sizeof(float), values, 0, count);
+                outputs[i] = new DenseTensor<float>(values, shape);
+            }
+            return outputs;
         }
-        return outputs;
+        catch
+        {
+            // An interrupted request may leave an unread response on this connection.
+            Dispose();
+            throw;
+        }
     }
 
     internal double MeasureInference()

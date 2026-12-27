@@ -94,7 +94,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             var document = store.Read<JsonElement>(SettingsFile);
             settings = document.ValueKind == JsonValueKind.Object ? document.Deserialize<Settings>() ?? Settings.Default : Settings.Default;
             if (settings.FriendlyDaily is { } daily)
-                settings = settings with { FriendlyDaily = FriendlyDailyOptions.Normalize(daily.Neighbors, daily.Navigate) };
+                settings = settings with
+                {
+                    FriendlyDaily = FriendlyDailyOptions.Normalize(daily.Neighbors, daily.Navigate, daily.Navigation)
+                };
             RestoreWoodSettings(document);
             var migrateSettings = false;
             if (document.ValueKind == JsonValueKind.Object &&
@@ -447,13 +450,13 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             options == current ||
             (options.Backend != current.Backend && running.ContainsKey(ModuleId.Fishing)))
             return;
-        settings = task switch
+        SetFishingModelSettings(task switch
         {
             InferenceTask.Detection => settings with { Fish = options },
             InferenceTask.LineSegmentation => settings with { Line = options },
             InferenceTask.Keng => settings with { Keng = options },
             _ => throw new ArgumentOutOfRangeException(nameof(task))
-        };
+        });
         SaveSettings();
     }
 
@@ -680,7 +683,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     {
         if (options == FishingOptions || CalibrationRunning || running.ContainsKey(ModuleId.Fishing))
             return;
-        settings = settings with { Fishing = options };
+        SetFishingModelSettings(settings with { Fishing = options });
         // 先让截图跟上（砍树时开体力检测要靠它取帧），再决定体力线程的启停。
         UpdateCapture();
         SyncStaminaWorker();
@@ -945,6 +948,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     {
         var source = run.Source;
         var woodSummary = module == ModuleId.Wood ? new WoodRunSummaryState(WoodOptions) : null;
+        FriendlyDailyRunReport? friendlyDailyReport = null;
+        var friendlyDailyTitle = "友邻日常结束";
         var moduleSummary = (string?)null;
         try
         {
@@ -957,7 +962,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             else if (module == ModuleId.Dance)
                 await RunDanceAsync(source.Token);
             else if (module == ModuleId.FriendlyDaily)
-                moduleSummary = await RunFriendlyDailyAsync(source.Token);
+            {
+                friendlyDailyReport = new(FriendlyDailyNeighbors);
+                moduleSummary = await RunFriendlyDailyAsync(friendlyDailyReport, source.Token);
+            }
             else
                 await RunFishingAsync(source.Token, fishingLog);
             var summary = moduleSummary ??
@@ -968,6 +976,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
             phases[module] = "已停止";
+            friendlyDailyTitle = "友邻日常已停止";
             if (module == ModuleId.Wood && run.ShowWoodSummaryOnStop && !disposed && woodSummary is not null)
                 ShowWoodSummary(woodSummary.Result, woodSummary.Elapsed, stoppedManually: true);
             var summary = fishingLog?.Summary(disposed ? "应用退出" : "用户停止") ?? "已停止";
@@ -975,6 +984,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         }
         catch (Exception error)
         {
+            friendlyDailyTitle = "友邻日常运行失败";
             var administratorHint = module is ModuleId.Dance or ModuleId.FriendlyDaily ? "" : AdministratorTroubleshootingHint;
             phases[module] = module is ModuleId.Dance or ModuleId.FriendlyDaily
                 ? $"运行失败：{error.Message}"
@@ -1004,6 +1014,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             UpdateCapture();
             Notify();
         }
+        if (friendlyDailyReport is not null && !disposed)
+            ShowFriendlyDailyReport(friendlyDailyTitle, phases[module], friendlyDailyReport.GetRows());
     }
 
     private async Task RunRecognitionAsync(CancellationToken ct)
@@ -1558,6 +1570,9 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         staminaWorker?.Dispose();
         staminaWorker = null;
         StopAll();
+        fishingModelShutdown.Cancel();
+        fishingFishModels.Dispose();
+        fishingNavigationModels.Dispose();
         timer.Stop();
         capture.Dispose();
         ReleaseFishingInput();
@@ -1571,6 +1586,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 return null;
             logDiskWritesStopped = true;
         }
+        fishingModelShutdown.Dispose();
 
         if (!settings.LogCleanupEnabled || settings.LogRetentionDays != 0 || CleanupLogs(0) is not { } failure)
             return null;

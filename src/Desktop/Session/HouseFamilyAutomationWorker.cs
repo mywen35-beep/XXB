@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using OpenCvSharp;
 using XXB.Core.Abstractions;
 using XXB.Core.Fishing;
 using XXB.Windows.Inference;
@@ -45,6 +46,8 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
     private const double PierScrollReferenceY = 680;
     private static readonly TimeSpan FramePollInterval = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan SearchTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LocationResetTimeout = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan ResetFrameStableTime = TimeSpan.FromMilliseconds(120);
     private static readonly TimeSpan PierExitSearchTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan EscapeRetryInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan TapDuration = TimeSpan.FromMilliseconds(35);
@@ -61,6 +64,9 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
     private readonly Func<CapturedFrame?> latestFrame;
     private readonly Func<bool> isSafeMode;
     private readonly Action<string> reportStatus;
+    private readonly Func<CapturedFrame, bool> isForeground;
+    private readonly Func<CapturedFrame, double, double, bool> clickPoint;
+    private readonly Func<ushort, bool, bool> sendKey;
     private readonly CancellationTokenSource shutdown = new();
     private readonly object inputGate = new();
     private readonly HashSet<ushort> heldKeys = [];
@@ -71,11 +77,18 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
     public HouseFamilyAutomationWorker(
         Func<CapturedFrame?> latestFrame,
         Func<bool> isSafeMode,
-        Action<string> reportStatus)
+        Action<string> reportStatus,
+        Func<CapturedFrame, bool>? isForeground = null,
+        Func<CapturedFrame, double, double, bool>? clickPoint = null,
+        Func<ushort, bool, bool>? sendKey = null)
     {
         this.latestFrame = latestFrame ?? throw new ArgumentNullException(nameof(latestFrame));
         this.isSafeMode = isSafeMode ?? throw new ArgumentNullException(nameof(isSafeMode));
         this.reportStatus = reportStatus ?? throw new ArgumentNullException(nameof(reportStatus));
+        this.isForeground = isForeground ?? FishingInput.IsForeground;
+        this.clickPoint = clickPoint ?? ((frame, x, y) =>
+            new FishingInput().ClickReferencePoint(frame, x, y, safeMode: false));
+        this.sendKey = sendKey ?? FishingInput.SendKey;
     }
 
     public bool IsCancellationRequested => shutdown.IsCancellationRequested;
@@ -89,14 +102,32 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         ReleaseHeldKeys();
     }
 
-    public async Task RunAsync(string family, long afterSequence)
+    public Task RunAsync(string family, long afterSequence)
+    {
+        if (!HouseFamilyAutomationCatalog.IsKnownTarget(family))
+            throw new InvalidDataException("请选择有效的传送目标。");
+        return RunTransferAsync(family, afterSequence, shutdown.Token);
+    }
+
+    internal async Task RunLocationResetAsync(long afterSequence, CancellationToken ct)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token, ct);
+        stop.CancelAfter(LocationResetTimeout);
+        try
+        {
+            await RunTransferAsync(null, afterSequence, stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && !shutdown.IsCancellationRequested)
+        {
+            throw new TimeoutException("家装传送重置位置超时，已停止。");
+        }
+    }
+
+    private async Task RunTransferAsync(string? family, long afterSequence, CancellationToken cancellationToken)
     {
         if (Interlocked.Exchange(ref started, 1) != 0)
             throw new InvalidOperationException("家庭自动化任务已启动。");
-        if (!HouseFamilyAutomationCatalog.IsKnownTarget(family))
-            throw new InvalidDataException("请选择有效的传送目标。");
-
-        var cancellationToken = shutdown.Token;
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             Report("正在准备识别图片");
@@ -123,11 +154,8 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
                 return;
             }
 
-            var familyAssets = HouseFamilyAutomationCatalog.FamilyNames.ToDictionary(
-                name => name,
-                name => File.ReadAllBytes(HouseFamilyAutomationCatalog.FamilyAssetPath(name)),
-                StringComparer.Ordinal);
-            using var familySearch = new FishingImageSearch(familyAssets[family], new ImageSearchOptions());
+            using var familySearch = family is null ? null : new FishingImageSearch(
+                File.ReadAllBytes(HouseFamilyAutomationCatalog.FamilyAssetPath(family)), new ImageSearchOptions());
             using var fSearch = new FishingImageSearch(
                 File.ReadAllBytes(HouseFamilyAutomationCatalog.AssetPath("F.png")),
                 new ImageSearchOptions());
@@ -139,28 +167,23 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
             var clickedHouse = await ClickMatchAsync(
                 houseFrame, houseHit, "等待目标窗口前台", cancellationToken).ConfigureAwait(false);
 
-            Report($"正在搜索{family}");
-            var familyFrame = await WaitForNextFrameAsync(clickedHouse.Sequence, cancellationToken)
-                .ConfigureAwait(false);
-            var (matchedFamilyFrame, familyHit) = await FindMatchAsync(
-                familySearch, FamilyRegion, $"正在搜索{family}", familyFrame.Sequence,
-                sendEscapeOnMiss: false, holdS: false, cancellationToken).ConfigureAwait(false);
-            var clickedFamily = await ClickMatchAsync(
-                matchedFamilyFrame, familyHit, "等待目标窗口前台", cancellationToken).ConfigureAwait(false);
+            var clickedSelection = clickedHouse;
+            if (familySearch is not null)
+            {
+                Report($"正在搜索{family}");
+                var familyFrame = await WaitForNextFrameAsync(clickedHouse.Sequence, cancellationToken).ConfigureAwait(false);
+                var (matchedFamilyFrame, familyHit) = await FindMatchAsync(
+                    familySearch, FamilyRegion, $"正在搜索{family}", familyFrame.Sequence,
+                    sendEscapeOnMiss: false, holdS: false, cancellationToken).ConfigureAwait(false);
+                clickedSelection = await ClickMatchAsync(
+                    matchedFamilyFrame, familyHit, "等待目标窗口前台", cancellationToken).ConfigureAwait(false);
+            }
 
-            Report("正在点击第一个坐标");
-            await Task.Delay(FamilySelectionDelay, cancellationToken).ConfigureAwait(false);
-            var firstPointFrame = await WaitForNextFrameAsync(clickedFamily.Sequence, cancellationToken)
-                .ConfigureAwait(false);
-            var clickedFirstPoint = await ClickPointAsync(
-                firstPointFrame, 1740, 1000, "等待目标窗口前台", cancellationToken).ConfigureAwait(false);
-
-            Report("正在点击第二个坐标");
-            await Task.Delay(BetweenCoordinateClicksDelay, cancellationToken).ConfigureAwait(false);
-            var secondPointFrame = await WaitForNextFrameAsync(clickedFirstPoint.Sequence, cancellationToken)
-                .ConfigureAwait(false);
-            var clickedSecondPoint = await ClickPointAsync(
-                secondPointFrame, 1152, 680, "等待目标窗口前台", cancellationToken).ConfigureAwait(false);
+            var isLocationReset = family is null;
+            var clickedFirstPoint = await ClickTransferPointAsync(clickedSelection, 1740, 1000,
+                FamilySelectionDelay, "第一个", isLocationReset, cancellationToken).ConfigureAwait(false);
+            var clickedSecondPoint = await ClickTransferPointAsync(clickedFirstPoint, 1152, 680,
+                BetweenCoordinateClicksDelay, "第二个", isLocationReset, cancellationToken).ConfigureAwait(false);
 
             Report("按住 S 搜索 F");
             var fStartFrame = await WaitForNextFrameAsync(clickedSecondPoint.Sequence, cancellationToken)
@@ -177,6 +200,111 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         {
             ReleaseHeldKeys();
         }
+    }
+
+    private async Task<CapturedFrame> ClickTransferPointAsync(CapturedFrame previousClickFrame, int x, int y,
+        TimeSpan settle, string ordinal, bool confirmTransition, CancellationToken ct)
+    {
+        if (confirmTransition)
+            return await ClickResetPointAsync(previousClickFrame, x, y, settle, ct).ConfigureAwait(false);
+
+        Report($"正在点击{ordinal}坐标");
+        await Task.Delay(settle, ct).ConfigureAwait(false);
+        var frame = await WaitForNextFrameAsync(previousClickFrame.Sequence, ct).ConfigureAwait(false);
+        return await ClickPointAsync(frame, x, y, "等待目标窗口前台", ct).ConfigureAwait(false);
+    }
+
+    private async Task<CapturedFrame> ClickResetPointAsync(CapturedFrame previousClickFrame, int x, int y,
+        TimeSpan settle, CancellationToken ct)
+    {
+        var point = $"({x},{y})";
+        var readyAt = Stopwatch.GetTimestamp() + (long)(settle.TotalSeconds * Stopwatch.Frequency);
+        var region = WindowRegion.FromEdges(x - 64, y - 40, x + 64, y + 40);
+        using var baseline = new Mat();
+        using var current = new Mat();
+        using var stable = new Mat();
+        using var difference = new Mat();
+        if (!ReadResetClickArea(previousClickFrame, region, baseline))
+            throw new InvalidOperationException($"无法读取家装坐标 {point} 的点击前画面。");
+
+        Report($"正在等待家装坐标 {point} 附近的画面变化并稳定");
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        wait.CancelAfter(SearchTimeout);
+        var token = wait.Token;
+        var sequence = previousClickFrame.Sequence;
+        var contentTime = previousClickFrame.CapturedContentTimestamp;
+        long? stableSince = null;
+        var confirmed = false;
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(FramePollInterval, token).ConfigureAwait(false);
+                var frame = await WaitForNextFrameAsync(sequence, token).ConfigureAwait(false);
+                sequence = frame.Sequence;
+                EnsureNotInSafeMode(token);
+                if (frame.CapturedContentTimestamp <= contentTime)
+                    continue;
+                contentTime = frame.CapturedContentTimestamp;
+
+                if (!isForeground(frame) || contentTime < readyAt ||
+                    !ReadResetClickArea(frame, region, current) || !IsVisibleChange())
+                {
+                    stableSince = null;
+                    continue;
+                }
+
+                if (stableSince is null || ChangedFraction(stable) > .06)
+                {
+                    current.CopyTo(stable);
+                    stableSince = contentTime;
+                    continue;
+                }
+                if (Stopwatch.GetElapsedTime(stableSince.Value, contentTime) < ResetFrameStableTime)
+                    continue;
+
+                confirmed = true;
+                token.ThrowIfCancellationRequested();
+                if (clickPoint(frame, x, y))
+                {
+                    Report($"家装坐标 {point}：画面已变化并稳定，已发送点击");
+                    return frame;
+                }
+                stableSince = null;
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            var reason = confirmed ? "已检测到画面变化，但未能发送点击" : "未检测到画面变化并稳定";
+            throw new TimeoutException($"家装坐标 {point}：{reason}，已停止位置重置。");
+        }
+
+        bool IsVisibleChange()
+        {
+            Cv2.MeanStdDev(current, out var mean, out var contrast);
+            return mean.Val0 >= 24 && contrast.Val0 >= 8 && ChangedFraction(baseline) >= .15;
+        }
+
+        double ChangedFraction(Mat reference)
+        {
+            Cv2.Absdiff(reference, current, difference);
+            Cv2.Threshold(difference, difference, 18, 255, ThresholdTypes.Binary);
+            return Cv2.CountNonZero(difference) / (double)difference.Total();
+        }
+    }
+
+    private static bool ReadResetClickArea(CapturedFrame frame, WindowRegion region, Mat destination)
+    {
+        if (!CaptureCoordinateMapper.TryMapReferenceRegionToFrame(frame, region, frame.Width, frame.Height, out var bounds))
+            return false;
+
+        using var image = FishingVision.NativeImage(frame);
+        using var area = new Mat(image, new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+        using var sample = new Mat();
+        // Sample the button neighborhood rather than the moving world or the family list.
+        Cv2.Resize(area, sample, new Size(48, 30), interpolation: InterpolationFlags.Area);
+        Cv2.CvtColor(sample, destination, ColorConversionCodes.BGRA2GRAY);
+        return true;
     }
 
     private async Task<bool> RunPierAutomationAsync(
@@ -332,7 +460,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
                 afterSequence = frame.Sequence;
                 EnsureNotInSafeMode(searchToken);
 
-                if (!FishingInput.IsForeground(frame))
+                if (!isForeground(frame))
                 {
                     if (holdS)
                         ReleaseKey(ScanS);
@@ -342,7 +470,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
 
                 Report(stage);
                 if (holdS)
-                    HoldS(frame);
+                    HoldS(frame, searchToken);
 
                 using var image = FishingVision.NativeImage(frame);
                 ThrowIfSearchTimedOut();
@@ -418,8 +546,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             EnsureNotInSafeMode(cancellationToken);
-            if (FishingInput.IsForeground(frame) &&
-                new FishingInput().ClickReferencePoint(frame, x, y, safeMode: false))
+            if (isForeground(frame) && clickPoint(frame, x, y))
                 return frame;
 
             ReleaseKey(ScanS);
@@ -448,12 +575,13 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         EnsureNotInSafeMode(cancellationToken);
-        if (!FishingInput.IsForeground(frame))
+        if (!isForeground(frame))
             throw new InvalidOperationException("目标窗口已失去前台，无法发送按键。");
 
         lock (inputGate)
         {
-            if (!FishingInput.SendKey(scanCode, up: false))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!sendKey(scanCode, false))
                 throw new IOException("按键按下失败。");
             heldKeys.Add(scanCode);
         }
@@ -468,17 +596,18 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         }
     }
 
-    private void HoldS(CapturedFrame frame)
+    private void HoldS(CapturedFrame frame, CancellationToken cancellationToken)
     {
-        EnsureNotInSafeMode(shutdown.Token);
-        if (!FishingInput.IsForeground(frame))
+        EnsureNotInSafeMode(cancellationToken);
+        if (!isForeground(frame))
             return;
 
         lock (inputGate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (heldKeys.Contains(ScanS))
                 return;
-            if (!FishingInput.SendKey(ScanS, up: false))
+            if (!sendKey(ScanS, false))
                 throw new IOException("S 键按下失败。");
             heldKeys.Add(ScanS);
         }
@@ -490,7 +619,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         {
             if (!heldKeys.Contains(scanCode))
                 return;
-            if (!FishingInput.SendKey(scanCode, up: true))
+            if (!sendKey(scanCode, true))
             {
                 Report("按键释放失败，请检查目标窗口状态");
                 return;
@@ -504,7 +633,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         lock (inputGate)
         {
             foreach (var scanCode in heldKeys.ToArray())
-                if (FishingInput.SendKey(scanCode, up: true))
+                if (sendKey(scanCode, true))
                     heldKeys.Remove(scanCode);
         }
     }

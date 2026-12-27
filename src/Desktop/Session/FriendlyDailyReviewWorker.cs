@@ -12,6 +12,7 @@ internal interface IFriendlyDailyReviewGame
     bool HasEscapeHint(CapturedFrame frame, CancellationToken ct);
     FriendlyDailyPortraitHit? FindPortrait(CapturedFrame frame, string name, CancellationToken ct);
     string? ReadSelectedName(CapturedFrame frame, CancellationToken ct);
+    string? ReadMapUnavailableHint(CapturedFrame frame, CancellationToken ct);
     FriendlyDailyChecks ReadChecks(CapturedFrame frame, CancellationToken ct);
     Task<bool> ActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point,
         CancellationToken ct);
@@ -21,6 +22,8 @@ internal sealed record FriendlyDailyReviewTiming
 {
     public TimeSpan EscapeRetry { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan MapOpen { get; init; } = TimeSpan.FromMilliseconds(1000);
+    public TimeSpan MapHintPoll { get; init; } = TimeSpan.FromMilliseconds(100);
+    public TimeSpan LocationResetSettle { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan PortraitConfirmDelay { get; init; } = TimeSpan.FromMilliseconds(150);
     public TimeSpan PortraitOpen { get; init; } = TimeSpan.FromMilliseconds(600);
     public TimeSpan NameRetry { get; init; } = TimeSpan.FromMilliseconds(150);
@@ -30,9 +33,13 @@ internal sealed record FriendlyDailyReviewTiming
 }
 
 internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, Action<string> phase,
-    Action<string> log, FriendlyDailyReviewTiming? timing = null)
+    Action<string> log, FriendlyDailyReviewTiming? timing = null,
+    Func<long, CancellationToken, Task>? resetLocation = null)
 {
     private const int EscapeLimit = 5;
+    private static readonly TimeSpan WaypointClickDelay = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan WaypointRepeatDelay = TimeSpan.FromMilliseconds(800);
+    private static readonly FriendlyDailyPoint WaypointButton = new(1700, 800);
     private readonly FriendlyDailyReviewTiming timing = timing ?? new();
     private long lastSequence = long.MinValue;
     private long lastContentTime;
@@ -40,7 +47,7 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
     private long? rejectedInputSince;
 
     public async Task<IReadOnlyDictionary<string, FriendlyDailyChecks>> RunAsync(
-        IReadOnlyList<string> names, CancellationToken ct)
+        IReadOnlyList<string> names, CancellationToken ct, Action<string, FriendlyDailyChecks>? reviewed = null)
     {
         phase("正在核查：准备打开地图");
         for (var presses = 0; ;)
@@ -61,37 +68,137 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
             }
         }
 
-        await SettleAsync(timing.MapOpen, ct);
-        var mapFrame = await NextFrameAsync(ct);
-        var clicked = await game.ActAsync(mapFrame, FriendlyDailyAction.ClickAtCursor, default, ct);
-        notBefore = Stopwatch.GetTimestamp();
-        log(clicked
-            ? "地图准备：已发送原地左键单击"
-            : "地图准备：原地左键未发送，请确认鼠标位于前台游戏画面内且左键未按住");
+        await PrepareMapAsync(ct);
 
         var results = new Dictionary<string, FriendlyDailyChecks>(StringComparer.Ordinal);
         for (var i = 0; i < names.Count; i++)
         {
             var name = names[i];
             phase($"正在核查：第 {i + 1}/{names.Count} 位（{name}）");
-            if (await CheckNeighborAsync(name, ct) is { } checks)
+            if (!await ClickPortraitAsync(name, ct))
+                log($"{name}：未找到头像，未核查");
+            else
             {
-                results.Add(name, checks);
-                log($"{name}：核查闲聊{Status(checks.Chat)}，送礼{Status(checks.Gift)}");
+                await SettleAsync(timing.PortraitOpen, ct);
+                if (await ReadConfirmedChecksAsync(name, ct) is { } checks)
+                {
+                    results.Add(name, checks);
+                    reviewed?.Invoke(name, checks);
+                    log($"{name}：核查闲聊{Status(checks.Chat)}，送礼{Status(checks.Gift)}");
+                }
             }
         }
 
         phase("正在核查：关闭地图");
-        while (!await TryActAsync(await NextFrameAsync(ct), FriendlyDailyAction.Map, default, ct))
-            ct.ThrowIfCancellationRequested();
-        await SettleAsync(timing.DragSettle, ct);
-        await NextFrameAsync(ct);
+        await CloseMapAsync(ct);
         return results;
 
         static string Status(bool done) => done ? "已完成" : "未完成";
     }
 
-    private async Task<FriendlyDailyChecks?> CheckNeighborAsync(string name, CancellationToken ct)
+    internal async Task<long> SetWaypointAsync(string name, CancellationToken ct)
+    {
+        for (var reset = false; ; reset = true)
+        {
+            phase($"{name}：设置追踪点");
+            notBefore = Stopwatch.GetTimestamp();
+            await ActOnNextFrameAsync(FriendlyDailyAction.Map, default, ct);
+            var (mapFrame, unavailableHint) = await WaitForWaypointMapAsync(ct);
+            if (unavailableHint is null)
+            {
+                await ClickMapAtCursorAsync(mapFrame, ct);
+                break;
+            }
+
+            if (reset)
+                throw new InvalidOperationException($"{name}：位置重置后仍提示「该服务在当前区域不可用」，已停止寻路。");
+            if (resetLocation is null)
+                throw new InvalidOperationException($"{name}：该服务在当前区域不可用，未能重置位置。");
+
+            phase($"{name}：家装传送重置位置");
+            log($"{name}：地图不可用（OCR：{unavailableHint}），开始家装传送，不选择家装头像");
+            await resetLocation(mapFrame.Sequence, ct);
+            await WaitForLocationResetAsync(name, ct);
+            log($"{name}：位置重置完成，重新设置当前友邻的追踪点");
+        }
+
+        if (!await ClickPortraitAsync(name, ct))
+        {
+            await CloseMapAsync(ct);
+            throw new InvalidOperationException($"{name}：未找到地图头像，未设置追踪点。");
+        }
+        await SettleAsync(WaypointClickDelay, ct);
+        await ActOnNextFrameAsync(FriendlyDailyAction.Click, WaypointButton, ct);
+        await SettleAsync(WaypointRepeatDelay, ct);
+        await ActOnNextFrameAsync(FriendlyDailyAction.Click, WaypointButton, ct);
+        await SettleAsync(WaypointClickDelay, ct);
+        var frame = await NextFrameAsync(ct);
+        log($"{name}：已发送追踪点设置操作");
+        return frame.CapturedContentTimestamp;
+    }
+
+    private async Task PrepareMapAsync(CancellationToken ct)
+    {
+        await SettleAsync(timing.MapOpen, ct);
+        await ClickMapAtCursorAsync(await NextFrameAsync(ct), ct);
+    }
+
+    private async Task<(CapturedFrame Frame, string? UnavailableHint)> WaitForWaypointMapAsync(CancellationToken ct)
+    {
+        notBefore = Stopwatch.GetTimestamp();
+        var readyAt = notBefore + (long)(timing.MapOpen.TotalSeconds * Stopwatch.Frequency);
+        var pollTicks = (long)(timing.MapHintPoll.TotalSeconds * Stopwatch.Frequency);
+        // Check the transient message before the normal map-open delay has elapsed.
+        while (true)
+        {
+            var frame = await NextFrameAsync(ct);
+            var hint = game.ReadMapUnavailableHint(frame, ct);
+            if (hint is not null || frame.CapturedContentTimestamp >= readyAt)
+                return (frame, hint);
+            notBefore = Math.Min(readyAt, Stopwatch.GetTimestamp() + pollTicks);
+        }
+    }
+
+    private async Task WaitForLocationResetAsync(string name, CancellationToken ct)
+    {
+        await SettleAsync(timing.LocationResetSettle, ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(timing.CaptureTimeout);
+        try
+        {
+            while (!game.HasEscapeHint(await NextFrameAsync(timeout.Token), timeout.Token))
+                await Task.Delay(25, timeout.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"{name}：家装传送后未检测到游戏画面恢复，已停止寻路。");
+        }
+    }
+
+    private async Task ClickMapAtCursorAsync(CapturedFrame mapFrame, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var clicked = await game.ActAsync(mapFrame, FriendlyDailyAction.ClickAtCursor, default, ct);
+        notBefore = Stopwatch.GetTimestamp();
+        log(clicked
+            ? "地图准备：已发送原地左键单击"
+            : "地图准备：原地左键未发送，请确认鼠标位于前台游戏画面内且左键未按住");
+    }
+
+    private async Task<CapturedFrame> CloseMapAsync(CancellationToken ct)
+    {
+        await ActOnNextFrameAsync(FriendlyDailyAction.Map, default, ct);
+        await SettleAsync(timing.DragSettle, ct);
+        return await NextFrameAsync(ct);
+    }
+
+    private async Task ActOnNextFrameAsync(FriendlyDailyAction action, FriendlyDailyPoint point, CancellationToken ct)
+    {
+        while (!await TryActAsync(await NextFrameAsync(ct), action, point, ct))
+            ct.ThrowIfCancellationRequested();
+    }
+
+    private async Task<bool> ClickPortraitAsync(string name, CancellationToken ct)
     {
         var loggedRejectedClick = false;
         for (var drags = 0; ;)
@@ -120,14 +227,10 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
                 }
 
                 log($"{match}，已发送点击");
-                await SettleAsync(timing.PortraitOpen, ct);
-                return await ReadConfirmedChecksAsync(name, ct);
+                return true;
             }
             if (drags == 2)
-            {
-                log($"{name}：未找到头像，未核查");
-                return null;
-            }
+                return false;
 
             var drag = drags == 0 ? FriendlyDailyAction.DragLeft : FriendlyDailyAction.DragRight;
             if (await TryActAsync(frame, drag, default, ct))
