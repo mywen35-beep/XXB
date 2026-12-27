@@ -34,7 +34,10 @@ internal sealed partial class WorkingSession
     private static readonly WindowRegion PreviousDefaultMonthCardRegion = new(1100, 580, 130, 120);
     private static readonly WindowRegion PreviousWideDefaultMonthCardRegion =
         new(0, 580, WindowRegion.ReferenceWidth, 120);
-    internal const int BuiltinPresetVersion = 25;
+    /// <summary>拖动修正系数的上一个默认值（322/460），仅用于把仍是旧默认的配置与内置模板迁到 320/350。</summary>
+    private const double PreviousDefaultMouseScaleX = 3.22;
+    private const double PreviousDefaultMouseScaleY = 4.60;
+    internal const int BuiltinPresetVersion = 26;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -64,6 +67,7 @@ internal sealed partial class WorkingSession
             templates = MigrateBuiltinWhiteLineTurn(templates);
             templates = MigrateBuiltinSeaNoFishNudge(templates);
             templates = MigrateBuiltinLakeDefaults(templates);
+            templates = MigrateBuiltinMouseScale(templates);
             migrateTemplates = true;
         }
         var builtins = CreateBuiltinPresets(version);
@@ -99,6 +103,7 @@ internal sealed partial class WorkingSession
         {
             RightEnd = 70,
             MouseScaleX = 3.2,
+            MouseScaleY = 3.5,
             Find = new(TurnSpeed: 1500)
             {
                 GeneralRegion = new(0, 108, 1920, 972),
@@ -362,6 +367,30 @@ internal sealed partial class WorkingSession
                     Options = preset.Options with { WhiteLine = whiteLine with { RadiusGrowth = 50 } }
                 }
             };
+        }).ToArray();
+
+    /// <summary>拖动修正系数默认 322/460 → 320/350；只改仍是旧默认的内置模板，用户自建模板不动。</summary>
+    private static FishingTemplateEntry[] MigrateBuiltinMouseScale(
+        IReadOnlyList<FishingTemplateEntry> entries) =>
+        entries.Select(item =>
+        {
+            if (item.Name is not ("海钓" or "湖钓" or ReelOnlyTemplateName) ||
+                item.Preset is not { } preset)
+                return item;
+
+            var options = preset.Options;
+            var changed = false;
+            if (options.MouseScaleX == PreviousDefaultMouseScaleX)
+            {
+                options = options with { MouseScaleX = new FishingOptions().MouseScaleX };
+                changed = true;
+            }
+            if (options.MouseScaleY == PreviousDefaultMouseScaleY)
+            {
+                options = options with { MouseScaleY = new FishingOptions().MouseScaleY };
+                changed = true;
+            }
+            return changed ? item with { Preset = preset with { Options = options } } : item;
         }).ToArray();
 
     private static FishingTemplateEntry[] MigrateBuiltinCenterRange(

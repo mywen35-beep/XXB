@@ -69,6 +69,7 @@ internal sealed class PreviewSession : IWorkbenchSession
         [new("game", "默认游戏窗口"), new("example", "自选窗口（示例）")];
     public WindowTarget Target { get; private set; }
     public bool SafeMode { get; private set; } = true;
+    public bool KeepGameForeground { get; private set; }
     public bool RunAsAdministrator { get; private set; }
     public ScreenshotMethod CaptureMethod { get; private set; }
     public string CaptureMethodStatus => $"当前选择：{CaptureMethodLabel(CaptureMethod)}";
@@ -342,6 +343,15 @@ internal sealed class PreviewSession : IWorkbenchSession
 
         RunAsAdministrator = enabled;
         Notify("设置", enabled ? "已开启管理员启动" : "已关闭管理员启动");
+    }
+
+    public void SetKeepGameForeground(bool enabled)
+    {
+        if (KeepGameForeground == enabled)
+            return;
+
+        KeepGameForeground = enabled;
+        Changed?.Invoke(this, EventArgs.Empty);
     }
 
     public void SetCaptureMethod(ScreenshotMethod method)

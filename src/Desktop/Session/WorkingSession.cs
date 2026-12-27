@@ -9,6 +9,7 @@ using XXB.Core.Fishing;
 using XXB.Core.Runtime;
 using XXB.Core.Woodcutting;
 using XXB.Windows.Capture;
+using XXB.Windows.Input;
 using XXB.Windows.Ocr;
 using XXB.Windows.Inference;
 using XXB.Windows.Storage;
@@ -70,7 +71,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private bool disposed;
     private long logSequence;
 
-    public WorkingSession(PortableStore? storage = null, YoloModelCatalog? modelCatalog = null)
+    public WorkingSession(PortableStore? storage = null, YoloModelCatalog? modelCatalog = null,
+        Func<WindowIdentity, GameWindowForegroundResult>? maintainGameForeground = null)
     {
         uiDispatcher = Dispatcher.CurrentDispatcher;
         store = storage ?? PortableStore.ForApplication();
@@ -81,6 +83,12 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             MonitorCapture();
         };
+        this.maintainGameForeground = maintainGameForeground ?? new GameWindowForeground().Maintain;
+        gameForegroundTimer = new DispatcherTimer(DispatcherPriority.Background, uiDispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(500)
+        };
+        gameForegroundTimer.Tick += (_, _) => MaintainGameForeground();
         try
         {
             var document = store.Read<JsonElement>(SettingsFile);
@@ -159,6 +167,17 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             if (fishing is { LineTurn: 120 } oldTurn)
             {
                 fishing = oldTurn with { LineTurn = 150 };
+                migrateSettings = true;
+            }
+            // 拖动修正系数默认改为 320/350：只替换仍是旧默认值 322/460 的配置，用户手调值不动。
+            if (fishing is { MouseScaleX: PreviousDefaultMouseScaleX } oldScaleX)
+            {
+                fishing = oldScaleX with { MouseScaleX = new FishingOptions().MouseScaleX };
+                migrateSettings = true;
+            }
+            if (fishing is { MouseScaleY: PreviousDefaultMouseScaleY } oldScaleY)
+            {
+                fishing = oldScaleY with { MouseScaleY = new FishingOptions().MouseScaleY };
                 migrateSettings = true;
             }
             if (fishing?.WhiteLine is { TurnDecayPercent: 60 } oldDecay)
@@ -791,6 +810,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 if (module == ModuleId.Wood)
                     current.ShowWoodSummaryOnStop = !disposed && !SafeMode;
                 current.Source.Cancel();
+                SyncGameForeground();
                 if (module == ModuleId.Dance)
                     ReleaseDanceInput();
                 if (module is ModuleId.Fishing or ModuleId.Wood or ModuleId.Cooking)
@@ -1268,6 +1288,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
 
     private void UpdateCapture()
     {
+        SyncGameForeground();
         if (!disposed && ShouldCapture(PreviewVisible || friendlyDailyCapturePending,
                 running.Count + (HouseFamilyAutomationRunning ? 1 : 0),
                 CalibrationRunning || PitCalibrationRunning))
@@ -1533,6 +1554,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             return;
 
         disposed = true;
+        SyncGameForeground();
         staminaWorker?.Dispose();
         staminaWorker = null;
         StopAll();
@@ -1594,7 +1616,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         int DancePlaybackOffsetMilliseconds = DefaultDancePlaybackOffsetMilliseconds,
         bool DanceAutoKeyEnabled = false,
         FriendlyDailyOptions? FriendlyDaily = null,
-        ModuleHotkey? FriendlyDailyHotkey = null)
+        ModuleHotkey? FriendlyDailyHotkey = null,
+        bool KeepGameForeground = false)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

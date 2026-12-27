@@ -745,6 +745,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public bool CanSelectTarget => RunningCount == 0 && CanEditFishing && !session.HouseFamilyAutomationRunning;
     public string TargetStatus => CanSelectTarget ? "" : "运行期间锁定";
     public bool SafeMode { get => session.SafeMode; set => session.SetSafeMode(value); }
+    public bool KeepGameForeground
+    {
+        get => session.KeepGameForeground;
+        set => session.SetKeepGameForeground(value);
+    }
     internal void SetRunAsAdministratorPreference(bool enabled) => session.SetRunAsAdministrator(enabled);
     public bool RunAsAdministrator
     {

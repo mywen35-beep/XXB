@@ -184,6 +184,7 @@ internal sealed partial class WorkingSession
 
         houseFamilyAutomationStatus = "正在停止";
         houseFamilyAutomationWorker?.Stop();
+        SyncGameForeground();
         Notify();
     }
 

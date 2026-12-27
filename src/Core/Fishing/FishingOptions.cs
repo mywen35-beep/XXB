@@ -22,8 +22,8 @@ public sealed record FishingOptions
     public int BiteCaptureIntervalMilliseconds { get; init; } = DefaultBiteCaptureIntervalMilliseconds;
     public int FishSchoolMinimumCount { get; init; } = DefaultFishSchoolMinimumCount;
     public int FishSchoolCenterDistancePixels { get; init; } = DefaultFishSchoolCenterDistancePixels;
-    public double MouseScaleX { get; init; } = 3.22;
-    public double MouseScaleY { get; init; } = 4.60;
+    public double MouseScaleX { get; init; } = 3.20;
+    public double MouseScaleY { get; init; } = 3.50;
     public const int DefaultForwardMilliseconds = 600;
     public int ForwardMilliseconds { get; init; } = DefaultForwardMilliseconds;
     /// <summary>抛竿连续失败多少次后执行凑近重抛。</summary>

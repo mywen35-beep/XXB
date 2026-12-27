@@ -45,6 +45,8 @@ internal interface IWorkbenchSession
     IReadOnlyList<WindowTarget> Targets { get; }
     WindowTarget Target { get; }
     bool SafeMode { get; }
+    bool KeepGameForeground => false;
+    void SetKeepGameForeground(bool enabled) { }
     bool RunAsAdministrator => false;
     ScreenshotMethod CaptureMethod => ScreenshotMethod.PrintWindow;
     string CaptureMethodStatus => "";
