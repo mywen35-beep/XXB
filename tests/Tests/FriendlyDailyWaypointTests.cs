@@ -171,7 +171,7 @@ public sealed class FriendlyDailyWaypointTests
     }
 
     [Test]
-    public async Task StartsWalkingOneHundredMillisecondsAfterReleasingTheShiftTap()
+    public async Task TapsShiftThreeHundredMillisecondsAfterPressingForward()
     {
         var marker = MakeFrame(960, 540, (1080, 124, 42, true));
         long sequence = 0;
@@ -195,7 +195,11 @@ public sealed class FriendlyDailyWaypointTests
                 return true;
             });
         var tracking = alignment.RunAsync(new(900, 0), ct.Token);
-        try { await steeredWhileWalking.Task.WaitAsync(ct.Token); }
+        try
+        {
+            await steeredWhileWalking.Task.WaitAsync(ct.Token);
+            await WaitUntilAsync(() => keys.Count >= 3, ct.Token);
+        }
         finally
         {
             await ct.CancelAsync();
@@ -206,11 +210,11 @@ public sealed class FriendlyDailyWaypointTests
         var sent = keys.ToArray();
         Assert.That(sent.Select(entry => (entry.Key, entry.Down)), Is.EqualTo(new[]
         {
-            (FriendlyDailyWaypointKey.Shift, true), (FriendlyDailyWaypointKey.Shift, false),
-            (FriendlyDailyWaypointKey.Forward, true), (FriendlyDailyWaypointKey.Forward, false)
+            (FriendlyDailyWaypointKey.Forward, true), (FriendlyDailyWaypointKey.Shift, true),
+            (FriendlyDailyWaypointKey.Shift, false), (FriendlyDailyWaypointKey.Forward, false)
         }));
-        Assert.That(Stopwatch.GetElapsedTime(sent[1].Time, sent[2].Time),
-            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(100)));
+        Assert.That(Stopwatch.GetElapsedTime(sent[0].Time, sent[1].Time),
+            Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
     }
 
     [TestCase(false)]
@@ -252,7 +256,11 @@ public sealed class FriendlyDailyWaypointTests
                 return true;
             });
         var tracking = alignment.RunAsync(new(900, 0), ct.Token);
-        try { await walking.Task.WaitAsync(ct.Token); }
+        try
+        {
+            await walking.Task.WaitAsync(ct.Token);
+            await WaitUntilAsync(() => !moves.IsEmpty, ct.Token);
+        }
         finally
         {
             await ct.CancelAsync();
@@ -260,7 +268,7 @@ public sealed class FriendlyDailyWaypointTests
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         }
         var confirmedAt = jumps ? 3 : 2;
-        Assert.That(presses.ToArray()[0], Is.EqualTo((FriendlyDailyWaypointKey.Shift, (long)confirmedAt)));
+        Assert.That(presses.ToArray()[0], Is.EqualTo((FriendlyDailyWaypointKey.Forward, (long)confirmedAt)));
         Assert.That(moves, Is.Not.Empty);
         Assert.That(moves, Is.All.GreaterThanOrEqualTo((long)confirmedAt));
     }
@@ -269,7 +277,8 @@ public sealed class FriendlyDailyWaypointTests
     [TestCase("lost marker")]
     [TestCase("lost focus")]
     [TestCase("cancel")]
-    public async Task DoesNotPressForwardWhenTheShiftTapOrLeadIsInterrupted(string interruption)
+    [TestCase("cancel during shift")]
+    public async Task StopsForwardAndDoesNotLeaveShiftHeldWhenInterrupted(string interruption)
     {
         CapturedFrame? template = MakeFrame(960, 540, (960, 124, 42, true));
         var replacement = interruption switch
@@ -289,22 +298,25 @@ public sealed class FriendlyDailyWaypointTests
             (key, frame) =>
             {
                 keys.Enqueue((key, frame is not null));
-                if (key == FriendlyDailyWaypointKey.Shift)
+                if (frame is null && key == FriendlyDailyWaypointKey.Forward)
+                    released.TrySetResult();
+                else if (frame is not null && key == FriendlyDailyWaypointKey.Forward)
                 {
-                    if (frame is null)
-                        released.TrySetResult();
-                    else if (interruption == "cancel")
+                    if (interruption == "cancel")
                         ct.Cancel();
-                    else
+                    else if (interruption != "cancel during shift")
                         template = replacement;
                 }
+                else if (frame is not null && key == FriendlyDailyWaypointKey.Shift &&
+                    interruption == "cancel during shift")
+                    ct.Cancel();
                 return true;
             });
         var tracking = alignment.RunAsync(new(900, 0), ct.Token);
         try
         {
             await released.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            if (interruption != "cancel")
+            if (!ct.IsCancellationRequested)
                 await Task.Delay(150, ct.Token);
         }
         finally
@@ -313,7 +325,11 @@ public sealed class FriendlyDailyWaypointTests
             try { await tracking; }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         }
-        Assert.That(keys, Is.EqualTo(new[] { (FriendlyDailyWaypointKey.Shift, true), (FriendlyDailyWaypointKey.Shift, false) }));
+        var expected = new List<(FriendlyDailyWaypointKey, bool)> { (FriendlyDailyWaypointKey.Forward, true) };
+        if (interruption == "cancel during shift")
+            expected.AddRange([(FriendlyDailyWaypointKey.Shift, true), (FriendlyDailyWaypointKey.Shift, false)]);
+        expected.Add((FriendlyDailyWaypointKey.Forward, false));
+        Assert.That(keys, Is.EqualTo(expected));
     }
 
     [TestCase(900, 48, 6)]

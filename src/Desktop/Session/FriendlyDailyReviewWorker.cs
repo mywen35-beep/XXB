@@ -150,8 +150,8 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
         var frame = await NextFrameAsync(ct);
         log($"{name}：友邻任务已结束，开始家装传送重置位置，不选择家装头像");
         await ResetLocationAsync(name, frame.Sequence, ct);
-        phase($"{name}：已确认左上角 Esc，等待 2 秒");
-        await Task.Delay(TimeSpan.FromSeconds(2), ct);
+        phase($"{name}：已确认左上角 Esc，等待 3 秒");
+        await Task.Delay(TimeSpan.FromSeconds(3), ct);
         ct.ThrowIfCancellationRequested();
         phase($"{name}：位置重置完成");
         log($"{name}：位置重置完成");

@@ -42,16 +42,19 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private readonly FishingImageSearch heart;
     private readonly FishingImageSearch fullHeart;
     private readonly FishingImageSearch dialogue;
+    private readonly WindowRegion dialogueRegion;
     private readonly FishingImageSearch giftListClose;
     private readonly FishingImageSearch? navigationSpace;
     private readonly Dictionary<string, FishingImageSearch> gifts = new(StringComparer.Ordinal);
     private (nint Window, uint Process)? target;
 
     public FriendlyDailyGame(Func<CapturedFrame?> latest, Func<bool> safeMode,
-        IReadOnlyDictionary<string, byte[]> giftTemplates, bool navigate, CancellationToken ct)
+        IReadOnlyDictionary<string, byte[]> giftTemplates, bool navigate, CancellationToken ct,
+        WindowRegion? dialogueRegion = null)
     {
         this.latest = latest;
         this.safeMode = safeMode;
+        this.dialogueRegion = dialogueRegion ?? ReelDefaults.NewCatchDialogueRegion;
         var assets = Path.Combine(AppContext.BaseDirectory, "assets");
         var friendlyAssets = Path.Combine(assets, "friendly-daily");
         var heartOptions = new ImageSearchOptions(Similarity: 75);
@@ -205,7 +208,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         {
             FriendlyDailyImage.Heart => heart.Find(native, HeartArea, frame, ct) ??
                                        fullHeart.Find(native, HeartArea, frame, ct),
-            FriendlyDailyImage.Dialogue => dialogue.Find(native, ReelDefaults.NewCatchDialogueRegion, frame, ct),
+            FriendlyDailyImage.Dialogue => dialogue.Find(native, dialogueRegion, frame, ct),
             FriendlyDailyImage.GiftListClose => giftListClose.Find(native, GiftListArea, frame, ct),
             FriendlyDailyImage.NavigationSpace => navigationSpace?.Find(native, NavigationSpaceArea, frame, ct),
             FriendlyDailyImage.Gift => gifts[neighbor].Find(native, GiftArea, frame, ct),

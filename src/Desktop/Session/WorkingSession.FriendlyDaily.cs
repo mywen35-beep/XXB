@@ -188,6 +188,7 @@ internal sealed partial class WorkingSession
         var navigate = FriendlyDailyNavigate;
         var reviewEnabled = FriendlyDailyReviewEnabled;
         var navigation = FriendlyDailyNavigation;
+        var dialogueRegion = FishingOptions.ReelVision.NewCatchDialogueRegion;
         var gifts = snapshot.Where(row => row.Gift).ToDictionary(row => row.Name,
             row => FriendlyDailyGiftPath(row.GiftTemplateRef)!);
         var phase = new Progress<string>(value =>
@@ -219,7 +220,7 @@ internal sealed partial class WorkingSession
             {
                 var result = capture.Latest;
                 return result.IsFallback ? null : result.Frame;
-            }, () => SafeMode, bytes, navigate, ct);
+            }, () => SafeMode, bytes, navigate, ct, dialogueRegion);
             var publishPhase = ((IProgress<string>)phase).Report;
             var writeLog = ((IProgress<string>)report).Report;
             var reviewNames = snapshot.Select(row => row.Name).ToArray();

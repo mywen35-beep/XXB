@@ -176,9 +176,9 @@ public sealed class FriendlyDailyReviewTests
         Assert.That(steps, Is.EqualTo(new[]
         {
             $"{name}：家装传送重置位置", "传送按键已发送", $"{name}：家装传送后等待左上角 Esc",
-            "核查左上角 Esc", "核查左上角 Esc", $"{name}：已确认左上角 Esc，等待 2 秒", $"{name}：位置重置完成"
+            "核查左上角 Esc", "核查左上角 Esc", $"{name}：已确认左上角 Esc，等待 3 秒", $"{name}：位置重置完成"
         }));
-        Assert.That(Stopwatch.GetElapsedTime(leftEscapeFoundAt), Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1950)));
+        Assert.That(Stopwatch.GetElapsedTime(leftEscapeFoundAt), Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(2950)));
         Assert.That(game.Inputs, Is.Empty);
     }
 
@@ -194,7 +194,7 @@ public sealed class FriendlyDailyReviewTests
         var worker = new FriendlyDailyReviewWorker(game, phase =>
         {
             phases.Add(phase);
-            if (phase == $"{name}：已确认左上角 Esc，等待 2 秒")
+            if (phase == $"{name}：已确认左上角 Esc，等待 3 秒")
                 waiting.SetResult();
         }, logs.Add, Fast, (_, _) => Task.CompletedTask);
 

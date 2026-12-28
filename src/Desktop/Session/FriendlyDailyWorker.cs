@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using XXB.Core.Abstractions;
 
 namespace XXB.Desktop.Session;
@@ -49,6 +50,7 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan FinishDialogue { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan InputWait { get; init; } = TimeSpan.FromSeconds(8);
     public TimeSpan Settle { get; init; } = TimeSpan.FromMilliseconds(180);
+    public TimeSpan HouseEntryRetry { get; init; } = TimeSpan.FromSeconds(1);
     public TimeSpan PromptRepeat { get; init; } = TimeSpan.FromMilliseconds(450);
     public TimeSpan AdvanceSpaceInterval { get; init; } = TimeSpan.FromMilliseconds(200);
     public TimeSpan GiftPageClickInterval { get; init; } = TimeSpan.FromMilliseconds(200);
@@ -68,14 +70,57 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
 {
     private readonly FriendlyDailyTiming timing = timing ?? new();
     private readonly SemaphoreSlim inputGate = new(1);
+    private readonly Queue<long> pendingJumpShifts = new();
     private long notBefore;
     private long waypointNotBefore = long.MaxValue;
     private long selectedWaypointAt = long.MaxValue;
+    private KeyWindow? keyWindow;
 
     private sealed class FrameCursor
     {
         public long Sequence { get; set; }
         public long ContentTime { get; set; }
+    }
+
+    private sealed record KeyFrame(CapturedFrame Frame, bool SpaceVisible, bool SamePrompt)
+    {
+        public TaskCompletionSource<FriendlyDailyAction?> Decision { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Sent { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<bool> SendAsync(FriendlyDailyAction action, CancellationToken ct)
+        {
+            Decision.SetResult(action);
+            return Sent.Task.WaitAsync(ct);
+        }
+    }
+
+    private sealed class KeyWindow(string name, CancellationToken token, TimeSpan interval,
+        Func<string, bool>? acceptsName, bool prelude, bool confirmGift, bool watchHouseEntry) : IDisposable
+    {
+        public readonly string Name = name;
+        public readonly CancellationToken Token = token;
+        public readonly TimeSpan Interval = interval;
+        public readonly Func<string, bool>? AcceptsName = acceptsName;
+        public readonly bool Prelude = prelude;
+        public readonly bool ConfirmGift = confirmGift;
+        public readonly bool WatchHouseEntry = watchHouseEntry;
+        public readonly Channel<KeyFrame> Frames = Channel.CreateUnbounded<KeyFrame>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        public readonly TaskCompletionSource<string> Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public long LastFrameGap;
+        private KeyFrame? previous;
+
+        public async ValueTask<KeyFrame> NextAsync(CancellationToken ct)
+        {
+            previous?.Decision.TrySetResult(null);
+            previous = await Frames.Reader.ReadAsync(ct);
+            return previous;
+        }
+
+        public void Dispose() => Closed.TrySetResult();
     }
 
     public async Task<string> RunAsync(IReadOnlyList<FriendlyDailyNeighbor> neighbors, CancellationToken ct,
@@ -104,27 +149,28 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         }
         selectedWaypointAt = long.MaxValue;
         var runWaypoint = navigate && waypoint is not null && selectWaypoint is not null;
-        if (runWaypoint && remaining.Count > 0)
+        if (remaining.Count > 0)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var tracking = Task.Run(() => waypoint!.RunAsync(navigation ?? new(), stop.Token,
-                () => Volatile.Read(ref waypointNotBefore),
-                inputGate, log), stop.Token);
-            var spacePrompts = Task.Run(() => WatchNavigationSpaceAsync(stop.Token), stop.Token);
-            var interactions = RunQueueAsync(stop.Token);
+            var tasks = new List<Task> { Task.Run(() => WatchInteractionKeysAsync(stop.Token), stop.Token) };
+            if (runWaypoint)
+            {
+                tasks.Add(Task.Run(() => waypoint!.RunAsync(navigation ?? new(), stop.Token,
+                    () => Volatile.Read(ref waypointNotBefore), inputGate, log), stop.Token));
+                tasks.Add(Task.Run(() => WatchNavigationSpaceAsync(stop.Token), stop.Token));
+            }
+            tasks.Add(RunQueueAsync(stop.Token));
             try
             {
-                await await Task.WhenAny(tracking, spacePrompts, interactions);
+                await await Task.WhenAny(tasks);
             }
             finally
             {
                 await stop.CancelAsync();
-                try { await Task.WhenAll(tracking, spacePrompts, interactions); }
+                try { await Task.WhenAll(tasks); }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             }
         }
-        else
-            await RunQueueAsync(ct);
         ct.ThrowIfCancellationRequested();
 
         var skipped = neighbors.Count - enabled.Length;
@@ -144,11 +190,9 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     if (runWaypoint)
                     {
                         houseVisit = await SelectWaypointAsync(neighbor.Name, token);
-                        var cursor = new FrameCursor();
-                        if (houseVisit)
-                            await WaitForHouseEntryAsync(neighbor.Name, cursor, token);
-                        phase($"{neighbor.Name}：寻路 · 等待友邻提示");
-                        await WaitForInteractionAsync(name => name == neighbor.Name, cursor, token);
+                        phase(houseVisit ? HouseSearchPhase(neighbor.Name) : $"{neighbor.Name}：寻路 · 等待友邻提示");
+                        await WaitForInteractionAsync(name => name == neighbor.Name, token,
+                            houseEntryFor: houseVisit ? neighbor.Name : null);
                     }
                     await RunNeighborAsync(neighbor, fromPrompt: runWaypoint,
                         chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, token);
@@ -163,11 +207,10 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             else
             {
                 var pending = remaining.ToDictionary(row => row.Name, StringComparer.Ordinal);
-                var cursor = new FrameCursor();
                 while (pending.Count > 0)
                 {
                     phase($"等待友邻提示（剩余 {pending.Count} 位）");
-                    var neighbor = pending[await WaitForInteractionAsync(pending.ContainsKey, cursor, token)];
+                    var neighbor = pending[await WaitForInteractionAsync(pending.ContainsKey, token)];
                     await RunNeighborAsync(neighbor, fromPrompt: true,
                         chatVerified: review?.GetValueOrDefault(neighbor.Name).Chat == true, token);
                     pending.Remove(neighbor.Name);
@@ -210,6 +253,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     }
                     else if (pressed && ++misses >= 2)
                         pressed = false;
+                    await TryTapJumpShiftAsync(frame, readyAt);
                 }
             }
             await Task.Delay(timing.FramePoll, ct);
@@ -229,37 +273,158 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     !await game.ActAsync(frame, FriendlyDailyAction.Space, default, ct))
                     return false;
 
+                pendingJumpShifts.Enqueue(After(TimeSpan.FromSeconds(1.5)));
                 waypoint!.OnNavigationJump();
-                var tappedShift = await waypoint.TapShiftAsync(frame, ct);
-                log(tappedShift ? "寻路：识别到空格提示，已按空格并短按 Shift"
-                    : "寻路：识别到空格提示，已按空格，未能短按 Shift");
+                log("寻路：识别到空格提示，已按空格");
                 return true;
+            }
+            finally { inputGate.Release(); }
+        }
+
+        async Task TryTapJumpShiftAsync(CapturedFrame frame, long readyAt)
+        {
+            if (!inputGate.Wait(0))
+                return;
+            try
+            {
+                if (!pendingJumpShifts.TryPeek(out var due) ||
+                    frame.CapturedContentTimestamp < due || !IsCurrent(frame, readyAt))
+                    return;
+
+                pendingJumpShifts.Dequeue();
+                var tapped = await waypoint!.TapShiftAsync(frame, ct);
+                log(tapped ? "寻路：跳跃后已短按 Shift" : "寻路：跳跃后未能短按 Shift");
             }
             finally { inputGate.Release(); }
         }
     }
 
-    private async Task WaitForHouseEntryAsync(string name, FrameCursor cursor, CancellationToken ct)
+    private KeyWindow BeginKeys(string name, CancellationToken ct, TimeSpan? interval = null,
+        Func<string, bool>? acceptsName = null, bool prelude = false, bool confirmGift = false,
+        bool watchHouseEntry = false)
     {
-        phase($"{name}：寻路 · 等待进入房屋");
-        await WaitForInteractionAsync(text => text.Contains("进入", StringComparison.Ordinal), cursor, ct);
-        phase($"{name}：正在进入房屋");
-        log($"{name}：识别到「进入」，已发送进门按键");
-        await NextFrameAsync(new(), ct);
-        // Keep the original selection so resuming does not repeat the initial camera drop.
-        Volatile.Write(ref waypointNotBefore, selectedWaypointAt);
+        var window = new KeyWindow(name, ct, interval ?? timing.AdvanceSpaceInterval, acceptsName,
+            prelude, confirmGift, watchHouseEntry);
+        Volatile.Write(ref keyWindow, window);
+        return window;
     }
 
-    private async Task<string> WaitForInteractionAsync(Func<string, bool> acceptsName, FrameCursor cursor,
-        CancellationToken ct)
+    private async Task WatchInteractionKeysAsync(CancellationToken ct)
     {
+        var cursor = new FrameCursor();
+        KeyWindow? active = null;
+        var nextTapAt = 0L;
+        var nextHouseEntryAt = 0L;
+        var waitingAfterEntry = false;
         while (true)
         {
-            var frame = await NextFrameAsync(cursor, ct);
-            var prompt = First(game.ReadText(frame, prompt: true, ct).Where(text => acceptsName(text.Text)));
-            if (prompt is { } found && await TryActAsync(frame, FriendlyDailyAction.Interact, default, ct))
-                return found.Text;
+            ct.ThrowIfCancellationRequested();
+            var window = Volatile.Read(ref keyWindow);
+            if (window is not null && !window.Closed.Task.IsCompleted && !window.Token.IsCancellationRequested &&
+                !window.Finished.Task.IsCompleted)
+            {
+                if (window != active)
+                {
+                    active = window;
+                    nextTapAt = 0;
+                    nextHouseEntryAt = 0;
+                    waitingAfterEntry = false;
+                }
+                if (game.LatestFrame is not { } frame)
+                    Volatile.Write(ref window.LastFrameGap, Stopwatch.GetTimestamp());
+                else if (frame.Sequence > cursor.Sequence && frame.CapturedContentTimestamp > cursor.ContentTime &&
+                    frame.CapturedContentTimestamp >= Volatile.Read(ref notBefore))
+                {
+                    cursor.Sequence = frame.Sequence;
+                    cursor.ContentTime = frame.CapturedContentTimestamp;
+                    try
+                    {
+                        await ProcessFrameAsync(window, frame);
+                    }
+                    catch (OperationCanceledException) when (window.Token.IsCancellationRequested) { }
+                }
+            }
+            await Task.Delay(timing.FramePoll, ct);
         }
+
+        async Task ProcessFrameAsync(KeyWindow window, CapturedFrame frame)
+        {
+            var token = window.Token;
+            if (window.ConfirmGift)
+            {
+                if (await TryActAsync(frame, FriendlyDailyAction.Space, default, token, window: window))
+                    window.Finished.TrySetResult(window.Name);
+                return;
+            }
+
+            var waiting = window.AcceptsName;
+            var texts = waiting is not null || window.Prelude ? game.ReadText(frame, prompt: true, token) : [];
+            if (window.WatchHouseEntry && texts.Any(text => text.Text.Contains("进入", StringComparison.Ordinal)))
+            {
+                if (frame.CapturedContentTimestamp >= nextHouseEntryAt)
+                {
+                    var sentEntry = await TryActAsync(frame, FriendlyDailyAction.Interact, default, token, window: window);
+                    nextHouseEntryAt = After(timing.HouseEntryRetry);
+                    if (sentEntry)
+                    {
+                        if (!waitingAfterEntry)
+                            phase($"{window.Name}：寻路 · 等待进门提示消失");
+                        waitingAfterEntry = true;
+                        log($"{window.Name}：识别到「进入」，已发送进门按键");
+                    }
+                }
+                return;
+            }
+
+            var prompt = First(texts.Where(text => waiting?.Invoke(text.Text) ?? text.Text == window.Name));
+            if (waiting is not null && prompt is { } found)
+            {
+                if (await TryActAsync(frame, FriendlyDailyAction.Interact, default, token, window: window))
+                    window.Finished.TrySetResult(found.Text);
+                return;
+            }
+
+            if (waitingAfterEntry)
+            {
+                waitingAfterEntry = false;
+                // Keep the original selection so resuming does not repeat the initial camera drop.
+                Volatile.Write(ref waypointNotBefore, selectedWaypointAt);
+                phase(HouseSearchPhase(window.Name));
+            }
+
+            var marker = game.Find(frame, FriendlyDailyImage.Dialogue, window.Name, token).HasValue;
+            var canTap = marker && frame.CapturedContentTimestamp >= nextTapAt;
+            if (waiting is not null)
+            {
+                if (canTap && await TryActAsync(frame, FriendlyDailyAction.Space, default, token, window: window))
+                    nextTapAt = After(window.Interval);
+                return;
+            }
+
+            // Let the main flow resolve higher-priority clicks against this same captured frame.
+            var scan = new KeyFrame(frame, marker, prompt.HasValue);
+            window.Frames.Writer.TryWrite(scan);
+            if (await Task.WhenAny(scan.Decision.Task, window.Closed.Task).WaitAsync(ct) != scan.Decision.Task)
+                return;
+            var action = await scan.Decision.Task;
+            var sent = (action == FriendlyDailyAction.Space && canTap ||
+                        action == FriendlyDailyAction.Interact && prompt.HasValue) &&
+                await TryActAsync(frame, action!.Value, default, token, settle: !window.Prelude ||
+                    action == FriendlyDailyAction.Interact, window: window);
+            if (sent && action == FriendlyDailyAction.Space)
+                nextTapAt = After(window.Interval);
+            scan.Sent.TrySetResult(sent);
+        }
+    }
+
+    private static string HouseSearchPhase(string name) => $"{name}：寻路 · 等待进入或友邻提示";
+
+    private async Task<string> WaitForInteractionAsync(Func<string, bool> acceptsName, CancellationToken ct,
+        TimeSpan? interval = null, string? houseEntryFor = null)
+    {
+        using var keys = BeginKeys(houseEntryFor ?? string.Empty, ct, interval, acceptsName,
+            watchHouseEntry: houseEntryFor is not null);
+        return await keys.Finished.Task.WaitAsync(ct);
     }
 
     private async Task RunNeighborAsync(FriendlyDailyNeighbor neighbor, bool fromPrompt, bool chatVerified,
@@ -268,17 +433,26 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         var name = neighbor.Name;
         if (neighbor.Chat)
         {
-            for (var i = 0; i < neighbor.ChatCount; i++)
+            var chatClicks = 0;
+            while (chatClicks < neighbor.ChatCount)
             {
                 ct.ThrowIfCancellationRequested();
-                var step = neighbor.RepeatsChat ? $"闲聊（{i + 1}/{neighbor.ChatCount}）" : "闲聊";
-                await PreludeAsync(name, step, Timeout.InfiniteTimeSpan, timing.PromptRepeat,
-                    alreadyInteracted: fromPrompt && i == 0, ct);
-                await ChooseMenuAsync(name, gift: false, ct);
+                await PreludeAsync(name, ChatStep(), Timeout.InfiniteTimeSpan, timing.PromptRepeat,
+                    alreadyInteracted: fromPrompt && chatClicks == 0, ct);
+                await ChooseMenuAsync(name, gift: false, ct, onChatClicked: () =>
+                {
+                    chatClicks++;
+                    runReport?.RecordChatClicks(name, chatClicks);
+                    if (neighbor.RepeatsChat)
+                        log($"{name}：已点击「聊」（{chatClicks}/{neighbor.ChatCount}）");
+                });
+                var step = ChatStep();
                 await DialogueAsync(name, step, ct);
                 log($"{name}：{step}完成");
             }
             runReport?.RecordChat(name);
+
+            string ChatStep() => neighbor.RepeatsChat ? $"闲聊（{chatClicks}/{neighbor.ChatCount}）" : "闲聊";
         }
         if (neighbor.Gift)
         {
@@ -303,7 +477,11 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 await Task.Delay(timing.GiftPageSettle, ct);
                 await SelectGiftAsync(name, pageReadyAt, ct);
                 await PerformNextAsync(name, FriendlyDailyAction.Click, new(1140, 700), ct);
-                await PerformNextAsync(name, FriendlyDailyAction.Space, default, ct);
+                await WithinAsync(timing.InputWait, $"{name}：无法在目标窗口执行送礼操作", async token =>
+                {
+                    using var keys = BeginKeys(name, token, confirmGift: true);
+                    return await keys.Finished.Task.WaitAsync(token);
+                }, ct);
                 await DialogueAsync(name, "送礼", ct);
                 runReport?.RecordGift(name, completed: true);
                 log($"{name}：送礼完成");
@@ -351,186 +529,125 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 }
 
                 phase($"{name}：{step} · 重新接近友邻");
-                await WaitForInteractionAsync(found => found == name, new(), token);
+                await WaitForInteractionAsync(found => found == name, token, spaceInterval);
                 alreadyInteracted = true;
             }
         }, ct);
 
         async Task<FriendlyDailyPreludeRoute> RunAttemptAsync(bool interactedAtStart, CancellationToken token)
         {
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var firstSpace = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var advance = Task.Run(async () =>
+            if (!interactedAtStart)
             {
-                var cursor = new FrameCursor();
-                var nextTapAt = 0L;
-                if (!interactedAtStart)
+                phase($"{name}：{step} · 等待友邻提示");
+                await WaitForInteractionAsync(found => found == name, token, spaceInterval);
+            }
+
+            phase($"{name}：{step} · 推进前置对话");
+            using var keys = BeginKeys(name, token, spaceInterval, prelude: true);
+            var readRoute = selectedWaypointAt == long.MaxValue ? null : readPreludeRoute;
+            long? blankSince = null;
+            long? bodyHeartCheckAt = null;
+            var nextRouteCheckAt = 0L;
+            var sawTextSinceInteract = false;
+            var promptMisses = 0;
+            var promptRearmed = false;
+            var reinteracted = false;
+            var reportedRejectedRetry = false;
+            while (true)
+            {
+                var scan = await keys.NextAsync(token);
+                var frame = scan.Frame;
+                var capturedAt = frame.CapturedContentTimestamp;
+                var samePrompt = scan.SamePrompt;
+                // Do not treat the prompt left over from F or a single missed OCR read as a new visit.
+                if (samePrompt)
+                    promptMisses = 0;
+                else if (!promptRearmed && ++promptMisses >= 2)
+                    promptRearmed = true;
+
+                var mayReopen = samePrompt && promptRearmed;
+                var choice = mayReopen ? null : ReadPreludeChoice(frame, token);
+                if (choice.HasValue)
                 {
-                    phase($"{name}：{step} · 等待友邻提示");
-                    while (true)
+                    sawPreludeText = true;
+                    sawTextSinceInteract = true;
+                    blankSince = null;
+                    bodyHeartCheckAt ??= After(timing.PreludeHeartDelay);
+                }
+                else if (sawPreludeText)
+                    blankSince ??= capturedAt;
+
+                var stableBlank = blankSince is { } blankAt &&
+                    Stopwatch.GetElapsedTime(blankAt, capturedAt) >= timing.PreludeBlankConfirmation;
+                // Some transitions leave the name on screen even after the dialogue body closes.
+                mayReopen |= samePrompt && sawTextSinceInteract && stableBlank;
+                var checkBlank = stableBlank && capturedAt >= nextRouteCheckAt &&
+                    (samePrompt || reinteracted || readRoute is not null);
+                if (checkBlank)
+                {
+                    nextRouteCheckAt = After(timing.PreludeBlankConfirmation);
+                    if (!samePrompt && !reinteracted && readRoute is not null)
                     {
-                        var frame = await NextFrameAsync(cursor, stop.Token, earliestContentTime: nextTapAt);
-                        var found = game.ReadText(frame, prompt: true, stop.Token).Any(text => text.Text == name);
-                        var action = found ? FriendlyDailyAction.Interact : FriendlyDailyAction.Space;
-                        if (!await TryActAsync(frame, action, default, stop.Token))
+                        var route = readRoute(frame, token);
+                        if (route != FriendlyDailyPreludeRoute.Interact)
+                        {
+                            if (await CanRecoverAsync(frame, token))
+                                return route;
                             continue;
-                        if (found)
-                            break;
-                        nextTapAt = After(spaceInterval);
+                        }
                     }
                 }
+                var checkBody = bodyHeartCheckAt is { } readyAt && capturedAt >= readyAt;
+                if (!mayReopen && !checkBlank && !checkBody)
+                {
+                    if (choice is null && scan.SpaceVisible)
+                        await scan.SendAsync(FriendlyDailyAction.Space, token);
+                    continue;
+                }
+                if (checkBody)
+                    bodyHeartCheckAt = null;
 
-                phase($"{name}：{step} · 推进前置对话");
-                nextTapAt = 0L;
-                while (true)
+                phase($"{name}：{step} · 查找心瓶");
+                var heart = game.Find(frame, FriendlyDailyImage.Heart, name, token);
+                if (heart is { } hit)
                 {
-                    var frame = await NextFrameAsync(cursor, stop.Token, earliestContentTime: nextTapAt);
-                    if (!await TryActAsync(frame, FriendlyDailyAction.Space, default, stop.Token, settle: false))
-                        continue;
-                    nextTapAt = After(spaceInterval);
-                    if (!firstSpace.Task.IsCompleted)
+                    var click = hit with { X = hit.X + 150 };
+                    if (await TryActAsync(frame, FriendlyDailyAction.Click, click, token))
                     {
-                        log($"{name}：{step}前置按 F 后已发送首次空格，持续推进对话");
-                        firstSpace.SetResult();
+                        log($"{name}：{step}前置匹配到心瓶，已点击右侧（{click.X:0.##}, {click.Y:0.##}）");
+                        return FriendlyDailyPreludeRoute.Interact;
                     }
                 }
-            }, CancellationToken.None);
-            var primary = Task.Run(async () =>
-            {
-                await firstSpace.Task.WaitAsync(stop.Token);
-                var cursor = new FrameCursor();
-                var readRoute = selectedWaypointAt == long.MaxValue ? null : readPreludeRoute;
-                long? blankSince = null;
-                long? bodyHeartCheckAt = null;
-                var nextScanAt = 0L;
-                var nextRouteCheckAt = 0L;
-                var sawTextSinceInteract = false;
-                var promptMisses = 0;
-                var promptRearmed = false;
-                var reinteracted = false;
-                var reportedRejectedRetry = false;
-                while (true)
+                else if (mayReopen)
                 {
-                    var frame = await NextFrameAsync(cursor, stop.Token, earliestContentTime: nextScanAt);
-                    nextScanAt = After(timing.FramePoll);
-                    var capturedAt = frame.CapturedContentTimestamp;
-                    var samePrompt = game.ReadText(frame, prompt: true, stop.Token).Any(text => text.Text == name);
-                    // Do not treat the prompt left over from F or a single missed OCR read as a new visit.
-                    if (samePrompt)
+                    if (await scan.SendAsync(FriendlyDailyAction.Interact, token))
+                    {
+                        reinteracted = true;
+                        promptRearmed = false;
                         promptMisses = 0;
-                    else if (!promptRearmed && ++promptMisses >= 2)
-                        promptRearmed = true;
-
-                    var mayReopen = samePrompt && promptRearmed;
-                    var choice = mayReopen ? null : ReadPreludeChoice(frame, stop.Token);
-                    if (choice.HasValue)
-                    {
-                        sawPreludeText = true;
-                        sawTextSinceInteract = true;
+                        sawTextSinceInteract = false;
                         blankSince = null;
-                        bodyHeartCheckAt ??= After(timing.PreludeHeartDelay);
-                    }
-                    else if (sawPreludeText)
-                        blankSince ??= capturedAt;
-
-                    var stableBlank = blankSince is { } blankAt &&
-                        Stopwatch.GetElapsedTime(blankAt, capturedAt) >= timing.PreludeBlankConfirmation;
-                    // Some transitions leave the name on screen even after the dialogue body closes.
-                    mayReopen |= samePrompt && sawTextSinceInteract && stableBlank;
-                    var checkBlank = stableBlank && capturedAt >= nextRouteCheckAt &&
-                        (samePrompt || reinteracted || readRoute is not null);
-                    if (checkBlank)
-                    {
-                        nextRouteCheckAt = After(timing.PreludeBlankConfirmation);
-                        if (!samePrompt && !reinteracted && readRoute is not null)
-                        {
-                            var route = readRoute(frame, stop.Token);
-                            if (route != FriendlyDailyPreludeRoute.Interact)
-                            {
-                                if (await StopForRecoveryAsync(frame))
-                                    return route;
-                                continue;
-                            }
-                        }
-                    }
-                    var checkBody = bodyHeartCheckAt is { } readyAt && capturedAt >= readyAt;
-                    if (!mayReopen && !checkBlank && !checkBody)
-                        continue;
-                    if (checkBody)
                         bodyHeartCheckAt = null;
-
-                    phase($"{name}：{step} · 查找心瓶");
-                    var heart = game.Find(frame, FriendlyDailyImage.Heart, name, stop.Token);
-                    if (heart is { } hit)
-                    {
-                        var click = hit with { X = hit.X + 150 };
-                        if (await TryActAsync(frame, FriendlyDailyAction.Click, click, stop.Token, stopOnSuccess: stop))
-                        {
-                            log($"{name}：{step}前置匹配到心瓶，已点击右侧（{click.X:0.##}, {click.Y:0.##}）");
-                            return FriendlyDailyPreludeRoute.Interact;
-                        }
+                        reportedRejectedRetry = false;
+                        phase($"{name}：{step} · 推进前置对话");
+                        log($"{name}：{step}前置检测到同名友邻提示，已补按 F，继续推进对话");
                     }
-                    else if (mayReopen)
+                    else if (!reportedRejectedRetry)
                     {
-                        if (await TryActAsync(frame, FriendlyDailyAction.Interact, default, stop.Token))
-                        {
-                            reinteracted = true;
-                            promptRearmed = false;
-                            promptMisses = 0;
-                            sawTextSinceInteract = false;
-                            blankSince = null;
-                            bodyHeartCheckAt = null;
-                            reportedRejectedRetry = false;
-                            phase($"{name}：{step} · 推进前置对话");
-                            log($"{name}：{step}前置检测到同名友邻提示，已补按 F，继续推进对话");
-                        }
-                        else if (!reportedRejectedRetry)
-                        {
-                            log($"{name}：{step}检测到同名友邻提示，未能补按 F，将用新画面重试");
-                            reportedRejectedRetry = true;
-                        }
-                    }
-                    else if (checkBody && choice is { } option)
-                    {
-                        await TryActAsync(frame, FriendlyDailyAction.Click, option.Center, stop.Token);
-                    }
-                    else if (checkBlank && !samePrompt && reinteracted && readRoute is not null)
-                    {
-                        var route = readRoute(frame, stop.Token);
-                        if (route != FriendlyDailyPreludeRoute.Interact && await StopForRecoveryAsync(frame))
-                            return route;
+                        log($"{name}：{step}检测到同名友邻提示，未能补按 F，将用新画面重试");
+                        reportedRejectedRetry = true;
                     }
                 }
-            }, CancellationToken.None);
-            try
-            {
-                if (await Task.WhenAny(primary, advance) == advance && !stop.IsCancellationRequested)
-                    await advance;
-                var route = await primary;
-                token.ThrowIfCancellationRequested();
-                return route;
-            }
-            finally
-            {
-                await stop.CancelAsync();
-                try { await Task.WhenAll(primary, advance); }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-            }
-
-            async Task<bool> StopForRecoveryAsync(CapturedFrame frame)
-            {
-                await inputGate.WaitAsync(stop.Token);
-                try
+                else if (checkBody && choice is { } option)
+                    await TryActAsync(frame, FriendlyDailyAction.Click, option.Center, token);
+                else if (checkBlank && !samePrompt && reinteracted && readRoute is not null &&
+                    readRoute(frame, token) is var route && route != FriendlyDailyPreludeRoute.Interact)
                 {
-                    // A dialogue tap that won the input lock may already have changed the screen.
-                    if (frame.CapturedContentTimestamp < Volatile.Read(ref notBefore) ||
-                        Stopwatch.GetElapsedTime(frame.CapturedContentTimestamp) >= FriendlyDailyWaypointAlignment.FrameLifetime)
-                        return false;
-                    stop.Token.ThrowIfCancellationRequested();
-                    stop.Cancel();
-                    return true;
+                    if (await CanRecoverAsync(frame, token))
+                        return route;
                 }
-                finally { inputGate.Release(); }
+                else if (choice is null && scan.SpaceVisible)
+                    await scan.SendAsync(FriendlyDailyAction.Space, token);
             }
         }
 
@@ -539,16 +656,31 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 .Where(text => !FriendlyDailyGame.IsPromptNameEcho(text, name)));
     }
 
-    private Task<bool> ChooseMenuAsync(string name, bool gift, CancellationToken ct, bool skipFallbackChat = false) =>
+    private async Task<bool> CanRecoverAsync(CapturedFrame frame, CancellationToken ct)
+    {
+        await inputGate.WaitAsync(ct);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            return frame.CapturedContentTimestamp >= Volatile.Read(ref notBefore) &&
+                Stopwatch.GetElapsedTime(frame.CapturedContentTimestamp) < FriendlyDailyWaypointAlignment.FrameLifetime;
+        }
+        finally { inputGate.Release(); }
+    }
+
+    private Task<bool> ChooseMenuAsync(string name, bool gift, CancellationToken ct, bool skipFallbackChat = false,
+        Action? onChatClicked = null) =>
         WithinAsync(timing.OpenDialogue, $"{name}：未找到互动菜单的「聊」{(gift ? "或「礼」" : "")}", async token =>
         {
             phase($"{name}：搜索{(gift ? "送礼" : "闲聊")}选项");
-            var cursor = new FrameCursor();
+            using var keys = BeginKeys(name, token);
             long? chatVisibleSince = null;
-            var nextSpaceAt = 0L;
             while (true)
             {
-                var frame = await NextFrameAsync(cursor, token, onMissing: () => chatVisibleSince = null);
+                var scan = await keys.NextAsync(token);
+                var frame = scan.Frame;
+                if (Volatile.Read(ref keys.LastFrameGap) > chatVisibleSince)
+                    chatVisibleSince = null;
                 var text = game.ReadText(frame, prompt: false, token);
                 var giftOption = gift ? First(text.Where(item => item.Text.Contains('礼'))) : null;
                 if (giftOption is { } selected)
@@ -561,9 +693,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 if (First(text.Where(item => item.Text.Contains('聊'))) is not { } chat)
                 {
                     chatVisibleSince = null;
-                    if (Stopwatch.GetTimestamp() >= nextSpaceAt &&
-                        await TryActAsync(frame, FriendlyDailyAction.Space, default, token))
-                        nextSpaceAt = After(timing.AdvanceSpaceInterval);
+                    if (scan.SpaceVisible)
+                        await scan.SendAsync(FriendlyDailyAction.Space, token);
                     continue;
                 }
                 chatVisibleSince ??= frame.CapturedContentTimestamp;
@@ -572,39 +703,40 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     continue;
                 var action = gift && skipFallbackChat ? FriendlyDailyAction.Escape : FriendlyDailyAction.Click;
                 if (await TryActAsync(frame, action, chat.Center, token))
+                {
+                    if (!gift)
+                        onChatClicked?.Invoke();
                     return false;
+                }
             }
         }, ct);
 
     private async Task DialogueAsync(string name, string step, CancellationToken ct)
     {
         phase($"{name}：等待{step}对话");
-        var cursor = new FrameCursor();
-        var first = await WithinAsync(timing.OpenDialogue, $"{name}：{step}对话未打开", async token =>
+        using var keys = BeginKeys(name, ct);
+        var scan = await WithinAsync(timing.OpenDialogue, $"{name}：{step}对话未打开", async token =>
         {
             while (true)
             {
-                var frame = await NextFrameAsync(cursor, token);
-                if (game.Find(frame, FriendlyDailyImage.Dialogue, name, token).HasValue)
-                    return frame;
+                var current = await keys.NextAsync(token);
+                if (current.SpaceVisible)
+                    return current;
             }
         }, ct);
         phase($"{name}：推进{step}对话");
         await WithinAsync(timing.FinishDialogue, $"{name}：{step}对话未结束", async token =>
         {
-            var frame = first;
-            var nextSpaceAt = 0L;
-            while (true)
+            while (scan.SpaceVisible)
             {
+                var frame = scan.Frame;
                 if (First(game.ReadText(frame, prompt: false, token)) is { } text)
                     await TryActAsync(frame, FriendlyDailyAction.Click, text.Center, token);
-                else if (Stopwatch.GetTimestamp() >= nextSpaceAt &&
-                         await TryActAsync(frame, FriendlyDailyAction.Space, default, token))
-                    nextSpaceAt = After(timing.AdvanceSpaceInterval);
-                frame = await NextFrameAsync(cursor, token);
-                if (!game.Find(frame, FriendlyDailyImage.Dialogue, name, token).HasValue)
-                    return true;
+                else
+                    await scan.SendAsync(FriendlyDailyAction.Space, token);
+                scan = await keys.NextAsync(token);
             }
+            return true;
         }, ct);
     }
 
@@ -612,16 +744,15 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         WithinAsync(timing.OpenGiftList, $"{name}：礼物列表未打开", async token =>
         {
             phase($"{name}：打开礼物列表");
-            var cursor = new FrameCursor();
-            var nextSpaceAt = 0L;
+            using var keys = BeginKeys(name, token);
             while (true)
             {
-                var frame = await NextFrameAsync(cursor, token);
+                var scan = await keys.NextAsync(token);
+                var frame = scan.Frame;
                 if (game.Find(frame, FriendlyDailyImage.GiftListClose, name, token).HasValue)
                     return true;
-                if (Stopwatch.GetTimestamp() >= nextSpaceAt &&
-                    await TryActAsync(frame, FriendlyDailyAction.Space, default, token))
-                    nextSpaceAt = After(timing.AdvanceSpaceInterval);
+                if (scan.SpaceVisible)
+                    await scan.SendAsync(FriendlyDailyAction.Space, token);
             }
         }, ct);
 
@@ -681,13 +812,14 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     }
 
     private async Task<bool> TryActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point,
-        CancellationToken ct, bool settle = true, CancellationTokenSource? stopOnSuccess = null)
+        CancellationToken ct, bool settle = true, KeyWindow? window = null)
     {
         await inputGate.WaitAsync(ct);
         try
         {
             ct.ThrowIfCancellationRequested();
-            if (frame.CapturedContentTimestamp < Volatile.Read(ref notBefore) ||
+            if ((window is not null && (window.Closed.Task.IsCompleted || !ReferenceEquals(window, Volatile.Read(ref keyWindow)))) ||
+                frame.CapturedContentTimestamp < Volatile.Read(ref notBefore) ||
                 (action == FriendlyDailyAction.Interact && waypoint?.StopWalking() == false))
                 return false;
             // Pause the two navigation loops before F starts opening the dialogue.
@@ -699,9 +831,10 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     Volatile.Write(ref waypointNotBefore, resumeAt);
                 return false;
             }
+            if (action == FriendlyDailyAction.Interact)
+                pendingJumpShifts.Clear();
             // Repeated prelude taps invalidate older frames without stalling the visual loop.
             Volatile.Write(ref notBefore, After(settle ? timing.Settle : TimeSpan.Zero));
-            stopOnSuccess?.Cancel();
             return true;
         }
         finally { inputGate.Release(); }
@@ -713,6 +846,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         try
         {
             Volatile.Write(ref waypointNotBefore, long.MaxValue);
+            pendingJumpShifts.Clear();
             if (waypoint?.StopWalking() == false)
                 throw new InvalidOperationException("友邻寻路：无法松开导航按键，已停止切换追踪点。");
         }
