@@ -9,7 +9,10 @@ namespace XXB.Desktop.Session;
 internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDisposable
 {
     private static readonly WindowRegion EscapeArea = WindowRegion.FromEdges(0, 0, 120, 60);
+    private static readonly WindowRegion RightEscapeArea =
+        WindowRegion.FromEdges(WindowRegion.ReferenceWidth - 120, 0, WindowRegion.ReferenceWidth, 60);
     private static readonly WindowRegion PortraitArea = WindowRegion.FromEdges(44, 875, 1877, 1000);
+    internal static readonly WindowRegion HouseMarkerArea = WindowRegion.FromEdges(500, 300, 1300, 800);
     internal static readonly WindowRegion ChatCheckArea = WindowRegion.FromEdges(1634, 648, 1678, 693);
     internal static readonly WindowRegion GiftCheckArea = WindowRegion.FromEdges(1643, 705, 1678, 733);
     private static readonly ImageSearchOptions MapImageOptions = new(Similarity: 85)
@@ -20,27 +23,40 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
 
     private readonly FriendlyDailyGame game;
     private readonly FishingImageSearch escape;
+    private readonly FishingImageSearch? houseMarker;
     private readonly Dictionary<string, FishingImageSearch> portraits = new(StringComparer.Ordinal);
-    private readonly Mat checkMask = new();
+    private readonly Mat? checkMask;
     private readonly List<IDisposable> resources = [];
 
-    public FriendlyDailyReviewGame(FriendlyDailyGame game, IReadOnlyList<string> names, CancellationToken ct)
+    public FriendlyDailyReviewGame(FriendlyDailyGame game, IReadOnlyList<string> names, bool navigate, bool reviewEnabled,
+        CancellationToken ct)
     {
         this.game = game;
-        resources.Add(checkMask);
         try
         {
             var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");
-            escape = LoadSearch(Path.Combine(assets, "map-esc.png"));
+            ct.ThrowIfCancellationRequested();
+            escape = CreateEscapeSearch(assets);
+            resources.Add(escape);
+            if (navigate)
+            {
+                houseMarker = CreateHouseMarkerSearch(assets);
+                resources.Add(houseMarker);
+            }
             foreach (var name in names)
                 portraits.Add(name, LoadSearch(HouseFamilyAutomationCatalog.FamilyAssetPath(name)));
 
-            using var check = Cv2.ImDecode(File.ReadAllBytes(Path.Combine(assets, "map-check.png")), ImreadModes.Color);
-            if (check.Empty())
-                throw new InvalidDataException("友邻核查：无法读取黄勾模板。");
-            ExtractYellow(check, checkMask);
-            if (Cv2.CountNonZero(checkMask) == 0)
-                throw new InvalidDataException("友邻核查：黄勾模板中未找到黄色笔画。");
+            if (reviewEnabled)
+            {
+                using var check = Cv2.ImDecode(File.ReadAllBytes(Path.Combine(assets, "map-check.png")), ImreadModes.Color);
+                if (check.Empty())
+                    throw new InvalidDataException("友邻核查：无法读取黄勾模板。");
+                checkMask = new Mat();
+                resources.Add(checkMask);
+                ExtractYellow(check, checkMask);
+                if (Cv2.CountNonZero(checkMask) == 0)
+                    throw new InvalidDataException("友邻核查：黄勾模板中未找到黄色笔画。");
+            }
         }
         catch
         {
@@ -59,10 +75,49 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
 
     public CapturedFrame? LatestFrame => game.LatestFrame;
 
-    public bool HasEscapeHint(CapturedFrame frame, CancellationToken ct)
+    internal static FishingImageSearch CreateEscapeSearch(string assets) =>
+        new(File.ReadAllBytes(Path.Combine(assets, "map-esc.png")), MapImageOptions);
+
+    internal static FishingImageSearch CreateHouseMarkerSearch(string assets) =>
+        new(File.ReadAllBytes(Path.Combine(assets, "map-house.png")), new ImageSearchOptions(Similarity: 90)
+        {
+            MinimumScalePercent = 50,
+            MaximumScalePercent = 125
+        });
+
+    public bool HasHouseMarker(CapturedFrame frame, CancellationToken ct) =>
+        houseMarker is not null && HasHouseMarker(frame, houseMarker, ct);
+
+    internal static bool HasHouseMarker(CapturedFrame frame, FishingImageSearch search, CancellationToken ct)
     {
         using var native = FishingVision.NativeImage(frame);
-        return escape.Find(native, EscapeArea, frame, ct).HasValue;
+        return search.Find(native, HouseMarkerArea, frame, ct).HasValue;
+    }
+
+    public bool HasEscapeHint(CapturedFrame frame, CancellationToken ct) =>
+        HasEscapeHint(frame, escape, EscapeArea, ct);
+
+    public bool HasRightEscapeHint(CapturedFrame frame, CancellationToken ct) =>
+        HasEscapeHint(frame, escape, RightEscapeArea, ct);
+
+    internal FriendlyDailyPreludeRoute ReadPreludeRoute(CapturedFrame frame, CancellationToken ct) =>
+        ReadPreludeRoute(frame, escape, ct);
+
+    internal static FriendlyDailyPreludeRoute ReadPreludeRoute(CapturedFrame frame, FishingImageSearch escape,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (FriendlyDailyWaypointVision.Find(frame) is not null)
+            return FriendlyDailyPreludeRoute.ResumeWaypoint;
+        return HasEscapeHint(frame, escape, RightEscapeArea, ct)
+            ? FriendlyDailyPreludeRoute.ResetWaypoint : FriendlyDailyPreludeRoute.Interact;
+    }
+
+    private static bool HasEscapeHint(CapturedFrame frame, FishingImageSearch escape,
+        WindowRegion area, CancellationToken ct)
+    {
+        using var native = FishingVision.NativeImage(frame);
+        return escape.Find(native, area, frame, ct).HasValue;
     }
 
     public FriendlyDailyPortraitHit? FindPortrait(CapturedFrame frame, string name, CancellationToken ct)
@@ -81,6 +136,8 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
 
     public FriendlyDailyChecks ReadChecks(CapturedFrame frame, CancellationToken ct)
     {
+        if (checkMask is null)
+            throw new InvalidOperationException("友邻核查未启用。");
         using var native = FishingVision.NativeImage(frame);
         return MatchChecks(native, frame, checkMask, ct);
     }

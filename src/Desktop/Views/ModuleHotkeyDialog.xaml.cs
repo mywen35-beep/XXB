@@ -10,11 +10,13 @@ internal partial class ModuleHotkeyDialog : WorkbenchWindow
     private readonly Func<ModuleHotkey, string?> apply;
     private ModuleHotkey? selectedHotkey;
 
-    public ModuleHotkeyDialog(string moduleName, ModuleHotkey? initial, Func<ModuleHotkey, string?> apply)
+    public ModuleHotkeyDialog(string moduleName, ModuleHotkey? initial, Func<ModuleHotkey, string?> apply,
+        string hotkeyLabel = "启停热键")
     {
         this.apply = apply;
         InitializeComponent();
-        Title = $"{moduleName}启停热键";
+        Title = moduleName + hotkeyLabel;
+        HotkeyLabel.Content = hotkeyLabel;
         SetSelection(initial is { } hotkey && hotkey.IsSupported() ? hotkey : null);
     }
 

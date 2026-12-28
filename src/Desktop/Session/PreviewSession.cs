@@ -54,6 +54,7 @@ internal sealed class PreviewSession : IWorkbenchSession
     public event EventHandler? Changed;
     public IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors { get; private set; } = [];
     public bool FriendlyDailyNavigate { get; private set; }
+    public bool FriendlyDailyReviewEnabled { get; private set; } = true;
     public FriendlyDailyNavigationOptions FriendlyDailyNavigation { get; private set; } = new();
     public void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors)
     {
@@ -63,6 +64,12 @@ internal sealed class PreviewSession : IWorkbenchSession
     public void SetFriendlyDailyNavigate(bool enabled)
     {
         FriendlyDailyNavigate = enabled;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetFriendlyDailyReviewEnabled(bool enabled)
+    {
+        FriendlyDailyReviewEnabled = enabled;
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -202,6 +209,10 @@ internal sealed class PreviewSession : IWorkbenchSession
 
     public ModuleHotkey? GetModuleHotkey(ModuleId module) =>
         hotkeys.TryGetValue(module, out var hotkey) ? hotkey : null;
+
+    public ModuleHotkey StopAllHotkey { get; private set; } = ModuleHotkey.StopAllDefault;
+
+    public void SetStopAllHotkey(ModuleHotkey hotkey) => StopAllHotkey = hotkey;
 
     public void SetModuleHotkey(ModuleId module, ModuleHotkey? hotkey)
     {

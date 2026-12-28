@@ -194,7 +194,8 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
 
             ReleaseKey(ScanS);
             await TapKeyAsync(fFrame, ScanF, cancellationToken).ConfigureAwait(false);
-            Report("已完成");
+            if (!isLocationReset)
+                Report("已完成");
         }
         finally
         {

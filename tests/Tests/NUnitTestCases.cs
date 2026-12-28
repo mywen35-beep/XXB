@@ -37,6 +37,7 @@ internal enum NUnitTestCase
     Themes,
     AccentThemes,
     ModuleHotkeys,
+    StopAllHotkey,
     Logs,
     LayoutUi,
     FishingRunSwitches,
@@ -159,6 +160,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.ModuleHotkeys:
                 TestModuleHotkeys();
+                break;
+            case NUnitTestCase.StopAllHotkey:
+                TestStopAllHotkey();
                 break;
             case NUnitTestCase.Logs:
                 TestLogs();
@@ -384,6 +388,10 @@ public sealed class NUnitTestCases
     [Test]
     [Category("NativeIntegration")]
     public void ModuleHotkeys_capture_conflicts_and_persist() => Run(NUnitTestCase.ModuleHotkeys);
+
+    [Test]
+    [Category("NativeIntegration")]
+    public void StopAllHotkey_dispatches_quietly_and_preserves_conflicting_bindings() => Run(NUnitTestCase.StopAllHotkey);
 
     [Test]
     [Category("UI")]

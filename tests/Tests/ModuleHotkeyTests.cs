@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -6,15 +7,204 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using XXB.Core.Abstractions;
 using XXB.Desktop;
 using XXB.Desktop.Controls;
 using XXB.Desktop.Session;
 using XXB.Desktop.ViewModels;
 using XXB.Desktop.Views;
+using XXB.Windows.Capture;
+using XXB.Windows.Input;
 using XXB.Windows.Storage;
 
 internal static partial class Program
 {
+    private static void TestStopAllHotkey()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, $"stop-all-hotkey-test-{Guid.NewGuid():N}");
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        // Load the workbench resources without invoking XXB's single-instance startup.
+        foreach (var dictionary in new[]
+        {
+            "Themes/Workbench", "Themes/Inputs", "Themes/Windows",
+            "Views/RunView", "Views/FishingView", "Views/RecognitionView", "Views/WoodView",
+            "Views/FriendlyDailyView", "Views/AuxiliaryCalibrationView", "Views/FlowerHybridizationView",
+            "Views/ChildControlView", "Views/DesktopTwinView", "Views/GameOverlayView", "Views/DebugView", "Views/SettingsView"
+        })
+        {
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri($"pack://application:,,,/XXB;component/{dictionary}.xaml")
+            });
+        }
+        var store = new PortableStore(root);
+        var defaultKey = new ModuleHotkey(Key.K, ModifierKeys.Alt);
+        var newKey = new ModuleHotkey(Key.F23, ModifierKeys.Shift);
+        var occupiedKey = new ModuleHotkey(Key.F22, ModifierKeys.None);
+        var transferKey = new ModuleHotkey(Key.F21, ModifierKeys.None);
+        var target = new WindowIdentity("", $"{Guid.NewGuid():N}.exe", "");
+        store.Write("config/settings.json", new { Target = target, CaptureMethod = ScreenshotMethod.PrintWindow });
+
+        MainWindow Open(WorkbenchViewModel model)
+        {
+            var window = new MainWindow { DataContext = model, ShowActivated = false, ShowInTaskbar = false };
+            app.MainWindow = window;
+            window.Show();
+            window.Hide();
+            return window;
+        }
+
+        try
+        {
+            var legacy = new PreviewSession();
+            legacy.SetModuleHotkey(ModuleId.Fishing, defaultKey);
+            var legacyModel = new WorkbenchViewModel(legacy);
+            var legacyWindow = Open(legacyModel);
+            Check(legacyModel.StopAllHotkeyError is not null && legacyModel.Fishing.HotkeyError is null,
+                "the stop default does not replace a pre-existing module hotkey");
+            legacyWindow.Close();
+
+            var foregroundAttempts = 0;
+            using (var session = new WorkingSession(store, maintainGameForeground: _ =>
+            {
+                foregroundAttempts++;
+                return GameWindowForegroundResult.ForegroundOrRequested;
+            }))
+            {
+                var model = new WorkbenchViewModel(session);
+                model.Navigate.Execute("Settings");
+                var window = Open(model);
+                using var outside = new HwndSource(new HwndSourceParameters("XXB stop-all hotkey test"));
+                try
+                {
+                    Check(session.StopAllHotkey == defaultKey && model.StopAllHotkeyLabel == "Alt+K" &&
+                        model.StopAllHotkeyError is null && !Reserve(outside, 1, defaultKey),
+                        "old settings register Alt+K by default");
+                    var edit = FindVisual<Button>(window, item =>
+                        AutomationProperties.GetAutomationId(item) == "EditStopAllHotkey");
+                    Check(edit?.Content is "Alt+K" && edit.Command == model.EditStopAllHotkey,
+                        "the Settings page presents the active shortcut and its edit action");
+                    Check(window.ChangeModuleHotkey(model.Fishing, defaultKey) is not null,
+                        "the module editor cannot take the stop shortcut");
+
+                    var fishingKey = new ModuleHotkey(Key.F24, ModifierKeys.Alt);
+                    Check(window.ChangeModuleHotkey(model.Fishing, fishingKey) is null &&
+                        window.ChangeStopAllHotkey(fishingKey with { Modifiers = ModifierKeys.Alt | ModifierKeys.Shift }) is not null,
+                        "the stop editor detects a module's implicit Shift binding");
+                    var entry = session.SelectedHouseFamilyEntry!;
+                    session.SetHouseFamilyEntryHotkey(entry.Id, transferKey);
+                    window.RefreshHouseFamilyHotkeys(model);
+                    Check(window.ChangeStopAllHotkey(transferKey) is not null,
+                        "the stop editor detects a transfer binding");
+                    Check(Reserve(outside, 2, occupiedKey) && window.ChangeStopAllHotkey(occupiedKey) is not null &&
+                        session.StopAllHotkey == defaultKey && !Reserve(outside, 3, defaultKey),
+                        "OS-level conflicts preserve the active registration and setting");
+
+                    session.SetFishingOptions(session.FishingOptions with
+                    {
+                        Cast = false, Reel = false, AutoFind = false, AutoPatrol = false,
+                        Recognition = false, Stamina = false, MonthlyCard = false, FootprintClaimEnabled = false
+                    });
+                    session.SetKeepGameForeground(true);
+                    session.SetModuleRunning(ModuleId.Fishing, true);
+                    Check(session.GetModule(ModuleId.Fishing).IsRunning && foregroundAttempts == 1,
+                        "the active module starts foreground maintenance");
+                    DispatchStop(window);
+                    Check(PumpUntil(() => !session.GetModule(ModuleId.Fishing).IsRunning, 2_000),
+                        "WM_HOTKEY stops an active module with a hidden workbench");
+                    var stoppedAt = foregroundAttempts;
+                    Check(!PumpUntil(() => foregroundAttempts > stoppedAt, 650) && session.KeepGameForeground,
+                        "the hotkey stops foreground maintenance without disabling its preference");
+
+                    session.StartHouseFamilyAutomation();
+                    Check(session.HouseFamilyAutomationRunning && foregroundAttempts == stoppedAt + 1,
+                        "household automation starts foreground maintenance");
+                    DispatchStop(window);
+                    Check(PumpUntil(() => !session.HouseFamilyAutomationRunning, 2_000),
+                        "the same hotkey cancels household automation");
+
+                    session.SetInference(InferenceTask.Detection, new InferenceOptions(Backend.CPU, 50, "missing.onnx"));
+                    session.SetCalibration(true);
+                    Check(session.CalibrationRunning, "the calibration is active");
+                    DispatchStop(window);
+                    Check(PumpUntil(() => !session.CalibrationRunning, 2_000), "the same hotkey stops calibration");
+
+                    session.SetFriendlyDailyNeighbors([new("热贝尔", Chat: true)]);
+                    session.SetModuleRunning(ModuleId.FriendlyDaily, true);
+                    Check(session.GetModule(ModuleId.FriendlyDaily).IsRunning, "the friendly daily module is active");
+                    var reportOpened = false;
+                    var reportWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+                    reportWatch.Tick += (_, _) =>
+                    {
+                        foreach (var report in app.Windows.OfType<FriendlyDailyResultsDialog>().ToArray())
+                        {
+                            reportOpened = true;
+                            report.Close();
+                        }
+                    };
+                    reportWatch.Start();
+                    try
+                    {
+                        DispatchStop(window);
+                        Check(PumpUntil(() => !session.GetModule(ModuleId.FriendlyDaily).IsRunning, 2_000),
+                            "the hotkey cancels friendly daily");
+                        Check(!PumpUntil(() => reportOpened, 150), "the hotkey does not open a modal run report");
+                    }
+                    finally
+                    {
+                        reportWatch.Stop();
+                    }
+
+                    Check(window.ChangeStopAllHotkey(newKey) is null && model.StopAllHotkeyLabel == newKey.ToString() &&
+                        Reserve(outside, 4, defaultKey) && !Reserve(outside, 5, newKey),
+                        "rebinding releases the default, refreshes the settings label, and registers the replacement");
+                    Check(window.ChangeModuleHotkey(model.Recognition, newKey with { Modifiers = ModifierKeys.None }) is not null,
+                        "a module cannot indirectly take the stop shortcut through its Shift variant");
+                }
+                finally
+                {
+                    window.Close();
+                }
+                Check(Reserve(outside, 6, newKey), "closing the workbench releases the stop hotkey");
+            }
+
+            using var restored = new WorkingSession(store);
+            var restoredModel = new WorkbenchViewModel(restored);
+            var restoredWindow = Open(restoredModel);
+            try
+            {
+                Check(restored.StopAllHotkey == newKey && restoredModel.StopAllHotkeyError is null,
+                    "the custom stop shortcut survives restart and registers again");
+            }
+            finally
+            {
+                restoredWindow.Close();
+            }
+            Console.WriteLine("PASS global stop hotkey default, conflicts, dispatch and persistence");
+        }
+        finally
+        {
+            app.Shutdown();
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+
+        static bool Reserve(HwndSource window, int id, ModuleHotkey shortcut) =>
+            ReserveTestHotkey(window.Handle, id, (uint)shortcut.Modifiers, (uint)KeyInterop.VirtualKeyFromKey(shortcut.Key));
+
+        static void DispatchStop(MainWindow window)
+        {
+            // Drive WPF's native message hook without relying on keyboard focus in CI.
+            var registration = typeof(MainWindow).GetField("stopAllHotkey", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(window) ?? throw new InvalidOperationException("The stop hotkey is not registered.");
+            var id = (int)registration.GetType().GetProperty("Id")!.GetValue(registration)!;
+            SendTestHotkeyMessage(new WindowInteropHelper(window).Handle, 0x0312, id, 0);
+        }
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendTestHotkeyMessage(nint window, uint message, nint id, nint data);
+
     private static void TestModuleHotkeys()
     {
         var root = Path.Combine(AppContext.BaseDirectory, $"module-hotkey-test-{Guid.NewGuid():N}");

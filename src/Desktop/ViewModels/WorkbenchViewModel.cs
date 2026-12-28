@@ -131,6 +131,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         logTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         logTimer.Tick += (_, _) => FlushPendingLogs();
         stopAll = new UiCommand(_ => session.StopAll(), () => !CanSelectTarget);
+        EditStopAllHotkey = new UiCommand(_ => StopAllHotkeyEditRequested?.Invoke(this, EventArgs.Empty));
         ToggleCalibration = new UiCommand(_ => session.SetCalibration(!session.CalibrationRunning),
             () => session.CalibrationRunning ||
                 session.SupportsCalibration && !session.SafeMode && !session.HouseFamilyAutomationRunning &&
@@ -338,9 +339,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public UiCommand ClearChildSessionSavedPassword { get; }
     public UiCommand CheckRuntimeEnvironment { get; }
     public ICommand StopAll => stopAll;
+    public UiCommand EditStopAllHotkey { get; }
     public ICommand TogglePreview { get; }
     public ICommand PickPreviewRegion { get; }
     internal event Action<RecognitionRegion>? PreviewRegionRequested;
+    internal event EventHandler? StopAllHotkeyEditRequested;
     internal event EventHandler? ChildSessionConnectRequested;
     internal event EventHandler? ChildSessionWindowShowRequested;
     internal event EventHandler? ChildSessionStopRequested;
@@ -750,6 +753,21 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         get => session.KeepGameForeground;
         set => session.SetKeepGameForeground(value);
     }
+
+    private string? stopAllHotkeyError;
+    public string StopAllHotkeyLabel => session.StopAllHotkey.ToString();
+    public string? StopAllHotkeyError => stopAllHotkeyError;
+
+    internal void RefreshStopAllHotkey(string? error)
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StopAllHotkeyLabel)));
+        if (stopAllHotkeyError == error)
+            return;
+
+        stopAllHotkeyError = error;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StopAllHotkeyError)));
+    }
+
     internal void SetRunAsAdministratorPreference(bool enabled) => session.SetRunAsAdministrator(enabled);
     public bool RunAsAdministrator
     {
@@ -1338,6 +1356,11 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     {
         get => session.FriendlyDailyNavigate;
         set => owner.SetFriendlyDailyNavigate(value);
+    }
+    public bool FriendlyDailyReviewEnabled
+    {
+        get => session.FriendlyDailyReviewEnabled;
+        set => owner.SetFriendlyDailyReviewEnabled(value);
     }
     public int FriendlyDailyMouseSpeed
     {

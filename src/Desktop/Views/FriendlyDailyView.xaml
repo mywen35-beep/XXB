@@ -29,8 +29,12 @@
                 <TabItem x:Name="FriendlyDailyListTab" Header="友邻列表">
                     <ContentControl Content="{Binding}" ContentTemplate="{DynamicResource FriendlyDailyList}" Focusable="False" />
                 </TabItem>
-                <TabItem Header="寻路设置">
+                <TabItem Header="高级设置">
                     <StackPanel MaxWidth="420" HorizontalAlignment="Stretch" IsEnabled="{Binding CanEditFriendlyDaily}">
+                        <controls:ToggleSwitch Content="核查" Style="{StaticResource Switch}"
+                                               HorizontalAlignment="Left" Margin="0,0,0,8"
+                                               IsChecked="{Binding FriendlyDailyReviewEnabled, Mode=TwoWay}"
+                                               AutomationProperties.AutomationId="FriendlyDailyReviewSwitch" />
                         <DockPanel Margin="0,0,0,8">
                             <controls:IntegerBox x:Name="WaypointMouseSpeed" DockPanel.Dock="Right" Style="{StaticResource FishingNumber}"
                                                  Minimum="100" Maximum="3000" Value="{Binding FriendlyDailyMouseSpeed, Mode=TwoWay}"
@@ -85,8 +89,31 @@
                                               AutomationProperties.Name="友邻姓名" VerticalAlignment="Center" />
                                     <WrapPanel Grid.Column="1" Margin="{StaticResource FriendlyDailyStepsInset}" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal">
-                                            <CheckBox Content="闲聊" IsChecked="{Binding Chat}" Margin="0,0,24,0"
+                                            <CheckBox Content="闲聊" IsChecked="{Binding Chat}"
                                                       VerticalAlignment="Center" />
+                                            <ToggleButton x:Name="ChatSettings" Content="&#xE713;"
+                                                          Style="{StaticResource CaptionToggle}" Width="22" Height="26"
+                                                          Margin="1,0" VerticalAlignment="Center"
+                                                          ToolTip="闲聊设置" AutomationProperties.Name="闲聊设置"
+                                                          AutomationProperties.AutomationId="FriendlyDailyChatSettings" />
+                                            <Popup x:Name="ChatSettingsPopup" Placement="Bottom"
+                                                   PlacementTarget="{Binding ElementName=ChatSettings}"
+                                                   IsOpen="{Binding IsChecked, ElementName=ChatSettings, Mode=TwoWay}"
+                                                   DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                                                   StaysOpen="False" AllowsTransparency="True">
+                                                <Border Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}"
+                                                        BorderThickness="1" CornerRadius="4" Padding="10,6"
+                                                        IsEnabled="{Binding PlacementTarget.IsEnabled, ElementName=ChatSettingsPopup}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Label Content="闲聊执行次数" Target="{Binding ElementName=ChatCountInput}"
+                                                               VerticalAlignment="Center" Padding="0" Margin="0,0,8,0" />
+                                                        <controls:IntegerBox x:Name="ChatCountInput" Style="{StaticResource FishingNumber}"
+                                                                             Width="106" Minimum="1" Maximum="2147483647"
+                                                                             Value="{Binding ChatCount, Mode=TwoWay}"
+                                                                             AutomationProperties.AutomationId="FriendlyDailyChatCount" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </Popup>
                                             <CheckBox Content="礼物" IsChecked="{Binding Gift}" VerticalAlignment="Center" />
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="8,0,0,0">

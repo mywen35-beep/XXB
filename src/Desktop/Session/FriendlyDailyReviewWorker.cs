@@ -5,14 +5,17 @@ namespace XXB.Desktop.Session;
 
 internal readonly record struct FriendlyDailyChecks(bool Chat, bool Gift);
 internal readonly record struct FriendlyDailyPortraitHit(FriendlyDailyPoint Point, double Score);
+internal readonly record struct FriendlyDailyWaypointSelection(long ReadyAt, bool RequiresHouseEntry = false);
 
 internal interface IFriendlyDailyReviewGame
 {
     CapturedFrame? LatestFrame { get; }
     bool HasEscapeHint(CapturedFrame frame, CancellationToken ct);
+    bool HasRightEscapeHint(CapturedFrame frame, CancellationToken ct);
     FriendlyDailyPortraitHit? FindPortrait(CapturedFrame frame, string name, CancellationToken ct);
     string? ReadSelectedName(CapturedFrame frame, CancellationToken ct);
     string? ReadMapUnavailableHint(CapturedFrame frame, CancellationToken ct);
+    bool HasHouseMarker(CapturedFrame frame, CancellationToken ct);
     FriendlyDailyChecks ReadChecks(CapturedFrame frame, CancellationToken ct);
     Task<bool> ActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point,
         CancellationToken ct);
@@ -96,14 +99,14 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
         static string Status(bool done) => done ? "已完成" : "未完成";
     }
 
-    internal async Task<long> SetWaypointAsync(string name, CancellationToken ct)
+    internal async Task<FriendlyDailyWaypointSelection> SetWaypointAsync(string name, CancellationToken ct)
     {
         for (var reset = false; ; reset = true)
         {
             phase($"{name}：设置追踪点");
             notBefore = Stopwatch.GetTimestamp();
-            await ActOnNextFrameAsync(FriendlyDailyAction.Map, default, ct);
-            var (mapFrame, unavailableHint) = await WaitForWaypointMapAsync(ct);
+            await OpenWaypointMapAsync(name, ct);
+            var (mapFrame, unavailableHint) = await ConfirmWaypointMapAsync(name, ct);
             if (unavailableHint is null)
             {
                 await ClickMapAtCursorAsync(mapFrame, ct);
@@ -114,11 +117,9 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
                 throw new InvalidOperationException($"{name}：位置重置后仍提示「该服务在当前区域不可用」，已停止寻路。");
             if (resetLocation is null)
                 throw new InvalidOperationException($"{name}：该服务在当前区域不可用，未能重置位置。");
-
-            phase($"{name}：家装传送重置位置");
             log($"{name}：地图不可用（OCR：{unavailableHint}），开始家装传送，不选择家装头像");
-            await resetLocation(mapFrame.Sequence, ct);
-            await WaitForLocationResetAsync(name, ct);
+            await ResetLocationAsync(name, mapFrame.Sequence, ct);
+            phase($"{name}：位置重置完成");
             log($"{name}：位置重置完成，重新设置当前友邻的追踪点");
         }
 
@@ -128,19 +129,92 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
             throw new InvalidOperationException($"{name}：未找到地图头像，未设置追踪点。");
         }
         await SettleAsync(WaypointClickDelay, ct);
-        await ActOnNextFrameAsync(FriendlyDailyAction.Click, WaypointButton, ct);
+        var portraitFrame = await NextFrameAsync(ct);
+        var requiresHouseEntry = game.HasHouseMarker(portraitFrame, ct);
+        if (requiresHouseEntry)
+            log($"{name}：地图匹配到住家标记，寻路将先进入房屋");
+        ct.ThrowIfCancellationRequested();
+        if (!await TryActAsync(portraitFrame, FriendlyDailyAction.Click, WaypointButton, ct))
+            await ActOnNextFrameAsync(FriendlyDailyAction.Click, WaypointButton, ct);
         await SettleAsync(WaypointRepeatDelay, ct);
         await ActOnNextFrameAsync(FriendlyDailyAction.Click, WaypointButton, ct);
         await SettleAsync(WaypointClickDelay, ct);
         var frame = await NextFrameAsync(ct);
         log($"{name}：已发送追踪点设置操作");
-        return frame.CapturedContentTimestamp;
+        return new(frame.CapturedContentTimestamp, requiresHouseEntry);
+    }
+
+    internal async Task ResetAfterHouseVisitAsync(string name, CancellationToken ct)
+    {
+        notBefore = Stopwatch.GetTimestamp();
+        var frame = await NextFrameAsync(ct);
+        log($"{name}：友邻任务已结束，开始家装传送重置位置，不选择家装头像");
+        await ResetLocationAsync(name, frame.Sequence, ct);
+        phase($"{name}：已确认左上角 Esc，等待 2 秒");
+        await Task.Delay(TimeSpan.FromSeconds(2), ct);
+        ct.ThrowIfCancellationRequested();
+        phase($"{name}：位置重置完成");
+        log($"{name}：位置重置完成");
+    }
+
+    private async Task ResetLocationAsync(string name, long afterSequence, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (resetLocation is null)
+            throw new InvalidOperationException($"{name}：未能重置位置，未配置家装传送。");
+
+        phase($"{name}：家装传送重置位置");
+        await resetLocation(afterSequence, ct);
+        phase($"{name}：家装传送后等待左上角 Esc");
+        await WaitForLocationResetAsync(name, ct);
+    }
+
+    private async Task OpenWaypointMapAsync(string name, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(timing.CaptureTimeout);
+        try
+        {
+            while (true)
+            {
+                var frame = await NextFrameAsync(timeout.Token);
+                if (game.HasEscapeHint(frame, timeout.Token))
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    if (await TryActAsync(frame, FriendlyDailyAction.Map, default, ct))
+                        return;
+                }
+                await Task.Delay(25, timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"{name}：等待左上角 Esc 图标或打开地图超时，已停止设置追踪点。");
+        }
     }
 
     private async Task PrepareMapAsync(CancellationToken ct)
     {
         await SettleAsync(timing.MapOpen, ct);
         await ClickMapAtCursorAsync(await NextFrameAsync(ct), ct);
+    }
+
+    private async Task<(CapturedFrame Frame, string? UnavailableHint)> ConfirmWaypointMapAsync(
+        string name, CancellationToken ct)
+    {
+        var (frame, hint) = await WaitForWaypointMapAsync(ct);
+        if (hint is not null || !game.HasRightEscapeHint(frame, ct))
+            return (frame, hint);
+
+        ct.ThrowIfCancellationRequested();
+        if (!await TryActAsync(frame, FriendlyDailyAction.Map, default, ct))
+            throw new InvalidOperationException($"{name}：未能补按 M 打开地图，已停止设置追踪点。");
+        log($"{name}：开图后仍检测到右上角 Esc，已补按一次 M");
+
+        (frame, hint) = await WaitForWaypointMapAsync(ct);
+        if (hint is null && game.HasRightEscapeHint(frame, ct))
+            throw new InvalidOperationException($"{name}：补按 M 后右上角 Esc 仍在，已停止设置追踪点。");
+        return (frame, hint);
     }
 
     private async Task<(CapturedFrame Frame, string? UnavailableHint)> WaitForWaypointMapAsync(CancellationToken ct)
@@ -171,7 +245,7 @@ internal sealed class FriendlyDailyReviewWorker(IFriendlyDailyReviewGame game, A
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new InvalidOperationException($"{name}：家装传送后未检测到游戏画面恢复，已停止寻路。");
+            throw new InvalidOperationException($"{name}：家装传送后未检测到游戏画面恢复（左上角 Esc 未出现），已停止寻路。");
         }
     }
 

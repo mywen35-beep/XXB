@@ -4,6 +4,8 @@ namespace XXB.Desktop.Session;
 
 internal readonly record struct ModuleHotkey(Key Key, ModifierKeys Modifiers)
 {
+    public static ModuleHotkey StopAllDefault { get; } = new(Key.K, ModifierKeys.Alt);
+
     public bool IsSupported()
     {
         const ModifierKeys supported = ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift;

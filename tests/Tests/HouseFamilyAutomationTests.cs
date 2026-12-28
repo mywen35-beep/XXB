@@ -33,7 +33,10 @@ public sealed class HouseFamilyAutomationTests
             Assert.That(game.FixedClicksOnReadyFrames, Is.EqualTo(new[] { true, true }));
             Assert.That(game.Statuses, Does.Contain("家装坐标 (1740,1000)：画面已变化并稳定，已发送点击"));
             Assert.That(game.Statuses, Does.Contain("家装坐标 (1152,680)：画面已变化并稳定，已发送点击"));
+            Assert.That(game.Statuses, Does.Not.Contain("已完成"));
         }
+        else
+            Assert.That(game.Statuses[^1], Is.EqualTo("已完成"));
         Assert.That(game.Keys, Is.EqualTo(new[] { (ScanS, false), (ScanS, true), (ScanF, false), (ScanF, true) }));
     }
 

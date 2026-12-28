@@ -6,7 +6,8 @@
         Width="400" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Style="{StaticResource WorkbenchWindowStyle}">
     <StackPanel Margin="18">
-        <Label Content="启停热键" Target="{Binding ElementName=HotkeyInput}" Padding="0" Margin="0,0,0,5" />
+        <Label x:Name="HotkeyLabel" Content="启停热键" Target="{Binding ElementName=HotkeyInput}"
+               Padding="0" Margin="0,0,0,5" />
         <TextBox x:Name="HotkeyInput" IsReadOnly="True" InputMethod.IsInputMethodEnabled="False"
                  PreviewKeyDown="CaptureKeyDown" />
         <TextBlock x:Name="ErrorText" TextWrapping="Wrap"

@@ -111,9 +111,11 @@ internal interface IWorkbenchSession
     IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors => [];
     IReadOnlyList<string> FriendlyDailyCompletedNeighbors => [];
     bool FriendlyDailyNavigate => false;
+    bool FriendlyDailyReviewEnabled => true;
     FriendlyDailyNavigationOptions FriendlyDailyNavigation => new();
     void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors) { }
     void SetFriendlyDailyNavigate(bool enabled) { }
+    void SetFriendlyDailyReviewEnabled(bool enabled) { }
     void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions navigation) { }
     string? FriendlyDailyGiftPath(Guid? templateRef) => null;
     Task<CapturedFrame> CaptureFriendlyDailyGiftAsync(string name) =>
@@ -184,6 +186,8 @@ internal interface IWorkbenchSession
     ModuleState GetModule(ModuleId module);
     ModuleHotkey? GetModuleHotkey(ModuleId module);
     void SetModuleHotkey(ModuleId module, ModuleHotkey? hotkey);
+    ModuleHotkey StopAllHotkey => ModuleHotkey.StopAllDefault;
+    void SetStopAllHotkey(ModuleHotkey hotkey) { }
     InferenceOptions GetInference(InferenceTask task);
     void SetModuleRunning(ModuleId module, bool running);
     void SelectTarget(WindowTarget target);
@@ -192,6 +196,7 @@ internal interface IWorkbenchSession
     void SetRunAsAdministrator(bool enabled) { }
     void SetPreview(bool enabled);
     void StopAll();
+    void StopAllFromHotkey() => StopAll();
 }
 
 internal static class WorkbenchInference

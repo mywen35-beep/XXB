@@ -96,7 +96,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             if (settings.FriendlyDaily is { } daily)
                 settings = settings with
                 {
-                    FriendlyDaily = FriendlyDailyOptions.Normalize(daily.Neighbors, daily.Navigate, daily.Navigation)
+                    FriendlyDaily = FriendlyDailyOptions.Normalize(
+                        daily.Neighbors, daily.Navigate, daily.Navigation, daily.ReviewEnabled)
                 };
             RestoreWoodSettings(document);
             var migrateSettings = false;
@@ -771,6 +772,18 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         _ => throw new ArgumentOutOfRangeException(nameof(module))
     };
 
+    public ModuleHotkey StopAllHotkey => settings.StopAllHotkey ?? ModuleHotkey.StopAllDefault;
+
+    public void SetStopAllHotkey(ModuleHotkey hotkey)
+    {
+        if (hotkey == StopAllHotkey)
+            return;
+
+        var candidate = settings with { StopAllHotkey = hotkey };
+        store.Write(SettingsFile, candidate);
+        settings = candidate;
+    }
+
     public void SetModuleHotkey(ModuleId module, ModuleHotkey? hotkey)
     {
         if (GetModuleHotkey(module) == hotkey)
@@ -977,7 +990,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         {
             phases[module] = "已停止";
             friendlyDailyTitle = "友邻日常已停止";
-            if (module == ModuleId.Wood && run.ShowWoodSummaryOnStop && !disposed && woodSummary is not null)
+            if (module == ModuleId.Wood && run.ShowWoodSummaryOnStop && !run.SuppressEndReports &&
+                !disposed && woodSummary is not null)
                 ShowWoodSummary(woodSummary.Result, woodSummary.Elapsed, stoppedManually: true);
             var summary = fishingLog?.Summary(disposed ? "应用退出" : "用户停止") ?? "已停止";
             Log(LogLevel.Normal, ModuleName(module), summary);
@@ -1014,7 +1028,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
             UpdateCapture();
             Notify();
         }
-        if (friendlyDailyReport is not null && !disposed)
+        if (friendlyDailyReport is not null && !run.SuppressEndReports && !disposed)
             ShowFriendlyDailyReport(friendlyDailyTitle, phases[module], friendlyDailyReport.GetRows());
     }
 
@@ -1288,6 +1302,13 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private static bool IsConfigurationError(Exception error) =>
         error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or KeyNotFoundException
             or InvalidOperationException or FormatException or ArgumentException;
+
+    public void StopAllFromHotkey()
+    {
+        foreach (var run in running.Values)
+            run.SuppressEndReports = true;
+        StopAll();
+    }
 
     public void StopAll()
     {
@@ -1600,6 +1621,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     {
         public CancellationTokenSource Source { get; } = new();
         public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool SuppressEndReports { get; set; }
         private int showWoodSummaryOnStop;
         public bool ShowWoodSummaryOnStop
         {
@@ -1633,7 +1655,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         bool DanceAutoKeyEnabled = false,
         FriendlyDailyOptions? FriendlyDaily = null,
         ModuleHotkey? FriendlyDailyHotkey = null,
-        bool KeepGameForeground = false)
+        bool KeepGameForeground = false,
+        ModuleHotkey? StopAllHotkey = null)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

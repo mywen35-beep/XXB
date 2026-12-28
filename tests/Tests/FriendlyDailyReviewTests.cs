@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using NUnit.Framework;
 using OpenCvSharp;
 using XXB.Core.Abstractions;
 using XXB.Desktop.Session;
+using XXB.Tests;
 
 [TestFixture]
 public sealed class FriendlyDailyReviewTests
@@ -26,15 +28,22 @@ public sealed class FriendlyDailyReviewTests
     [Test]
     public async Task SetsEachWaypointWithTwoButtonClicksAndStartsFromAFreshFrameWithoutAnotherMapPress()
     {
-        var game = new ReviewGame { PortraitOnSearch = (_, _) => new(new(620, 940), .97) };
+        var readinessChecks = 0;
+        var game = new ReviewGame
+        {
+            EscapeHintOnRead = () => ++readinessChecks % 2 == 0,
+            PortraitOnSearch = (_, _) => new(new(620, 940), .97),
+            HouseMarkerOnRead = reads => reads == 1
+        };
         var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
         using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(6));
 
         var readyFrames = new List<CapturedFrame>();
-        foreach (var name in ConfiguredNames.Take(2))
+        for (var neighbor = 0; neighbor < 2; neighbor++)
         {
-            var readyAt = await worker.SetWaypointAsync(name, ct.Token);
-            Assert.That(readyAt, Is.EqualTo(game.LastFrame.CapturedContentTimestamp));
+            var selection = await worker.SetWaypointAsync(ConfiguredNames[neighbor], ct.Token);
+            Assert.That(selection.ReadyAt, Is.EqualTo(game.LastFrame.CapturedContentTimestamp));
+            Assert.That(selection.RequiresHouseEntry, Is.EqualTo(neighbor == 0));
             readyFrames.Add(game.LastFrame);
         }
 
@@ -43,6 +52,10 @@ public sealed class FriendlyDailyReviewTests
         var actions = new[] { FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor, FriendlyDailyAction.Click,
             FriendlyDailyAction.Click, FriendlyDailyAction.Click };
         Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(actions.Concat(actions)));
+        Assert.That(game.EscapeFrames, Has.Count.EqualTo(4));
+        Assert.That(game.RightEscapeFrames, Has.Count.EqualTo(2));
+        Assert.That(game.HouseMarkerFrames, Has.Count.EqualTo(2));
+        Assert.That(game.EscapeFrames[2].Sequence, Is.GreaterThan(readyFrames[0].Sequence));
         for (var neighbor = 0; neighbor < 2; neighbor++)
         {
             var i = neighbor * actions.Length;
@@ -50,11 +63,15 @@ public sealed class FriendlyDailyReviewTests
             var portrait = game.Inputs[i + 2];
             var first = game.Inputs[i + 3];
             var second = game.Inputs[i + 4];
+            Assert.That(game.Inputs[i].Frame.Sequence, Is.EqualTo(game.EscapeFrames[2 * neighbor + 1].Sequence));
+            Assert.That(atCursor.Frame.Sequence, Is.EqualTo(game.RightEscapeFrames[neighbor].Sequence));
             Assert.That(Stopwatch.GetElapsedTime(game.Inputs[i].Time, atCursor.Time),
                 Is.GreaterThanOrEqualTo(Fast.MapOpen));
             Assert.That(game.PortraitFrames[2 * neighbor].CapturedContentTimestamp, Is.GreaterThanOrEqualTo(atCursor.Time));
             Assert.That(portrait.Point, Is.EqualTo(new FriendlyDailyPoint(620, 940)));
             Assert.That(first.Point, Is.EqualTo(new FriendlyDailyPoint(1700, 800)));
+            Assert.That(game.HouseMarkerFrames[neighbor].Sequence, Is.EqualTo(first.Frame.Sequence));
+            Assert.That(game.HouseMarkerFrames[neighbor].Sequence, Is.GreaterThan(portrait.Frame.Sequence));
             Assert.That(second.Point, Is.EqualTo(first.Point));
             Assert.That(Stopwatch.GetElapsedTime(first.Time, second.Frame.CapturedContentTimestamp),
                 Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(800)));
@@ -67,6 +84,180 @@ public sealed class FriendlyDailyReviewTests
         Assert.That(game.MapOpen, Is.False);
         Assert.That(game.NameFrames, Is.Empty);
         Assert.That(game.MapHintFrames, Is.Not.Empty);
+    }
+
+    [Test]
+    public async Task RetriesWaypointMapOnceWhenRightEscapeIsStillVisible()
+    {
+        var game = new ReviewGame
+        {
+            EscapeAfter = 0,
+            OnMap = attempt => attempt == 2,
+            PortraitOnSearch = (_, _) => new(new(620, 940), .97)
+        };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await worker.SetWaypointAsync(ConfiguredNames[0], ct.Token);
+
+        Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] {
+            FriendlyDailyAction.Map, FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor,
+            FriendlyDailyAction.Click, FriendlyDailyAction.Click, FriendlyDailyAction.Click
+        }));
+        Assert.That(game.EscapeFrames, Has.Count.EqualTo(1));
+        Assert.That(game.RightEscapeFrames, Has.Count.EqualTo(2));
+        for (var i = 0; i < 2; i++)
+        {
+            var frame = game.RightEscapeFrames[i];
+            Assert.That(frame.Sequence, Is.GreaterThan(game.Inputs[i].Frame.Sequence));
+            Assert.That(Stopwatch.GetElapsedTime(game.Inputs[i].Time, frame.CapturedContentTimestamp),
+                Is.GreaterThanOrEqualTo(Fast.MapOpen));
+            Assert.That(game.Inputs[i + 1].Frame.Sequence, Is.EqualTo(frame.Sequence));
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void StopsWaypointSetupWhenTheOneMapRetryFails(bool rejectRetry)
+    {
+        var game = new ReviewGame
+        {
+            EscapeAfter = 0,
+            OnMap = _ => false,
+            RejectMapAttempt = rejectRetry ? 2 : null
+        };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.SetWaypointAsync(ConfiguredNames[0], CancellationToken.None))!.Message,
+            Does.Contain(rejectRetry ? "未能补按 M" : "补按 M 后右上角 Esc 仍在"));
+        Assert.That(game.Inputs.Select(input => input.Action),
+            Is.EqualTo(new[] { FriendlyDailyAction.Map, FriendlyDailyAction.Map }));
+        Assert.That(game.RightEscapeFrames, Has.Count.EqualTo(rejectRetry ? 1 : 2));
+        Assert.That(game.Searches, Is.Empty);
+    }
+
+    [Test]
+    public async Task ResetAfterHouseVisitUsesTheCurrentFrameAndWaitsForTheGameWithoutOpeningMap()
+    {
+        var name = ConfiguredNames[0];
+        var steps = new List<string>();
+        var resets = 0;
+        var readinessChecks = 0;
+        long transferFinishedAt = 0;
+        long leftEscapeFoundAt = 0;
+        var game = new ReviewGame
+        {
+            EscapeHintOnRead = () =>
+            {
+                steps.Add("核查左上角 Esc");
+                if (++readinessChecks != 2)
+                    return false;
+                leftEscapeFoundAt = Stopwatch.GetTimestamp();
+                return true;
+            }
+        };
+        var worker = new FriendlyDailyReviewWorker(game, steps.Add, _ => { }, Fast, (sequence, token) =>
+        {
+            resets++;
+            Assert.That(sequence, Is.EqualTo(game.LastFrame.Sequence));
+            Assert.That(game.EscapeFrames, Is.Empty);
+            Assert.That(token.IsCancellationRequested, Is.False);
+            steps.Add("传送按键已发送");
+            transferFinishedAt = Stopwatch.GetTimestamp();
+            return Task.CompletedTask;
+        });
+
+        await worker.ResetAfterHouseVisitAsync(name, CancellationToken.None);
+
+        Assert.That(resets, Is.EqualTo(1));
+        Assert.That(game.EscapeFrames.Select(frame => frame.CapturedContentTimestamp),
+            Is.All.GreaterThanOrEqualTo(transferFinishedAt));
+        Assert.That(steps, Is.EqualTo(new[]
+        {
+            $"{name}：家装传送重置位置", "传送按键已发送", $"{name}：家装传送后等待左上角 Esc",
+            "核查左上角 Esc", "核查左上角 Esc", $"{name}：已确认左上角 Esc，等待 2 秒", $"{name}：位置重置完成"
+        }));
+        Assert.That(Stopwatch.GetElapsedTime(leftEscapeFoundAt), Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1950)));
+        Assert.That(game.Inputs, Is.Empty);
+    }
+
+    [Test]
+    public async Task CancellationAfterHouseVisitEscapeDoesNotReportCompletion()
+    {
+        var name = ConfiguredNames[0];
+        var phases = new List<string>();
+        var logs = new List<string>();
+        using var ct = new CancellationTokenSource();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var game = new ReviewGame { EscapeHintOnRead = () => true };
+        var worker = new FriendlyDailyReviewWorker(game, phase =>
+        {
+            phases.Add(phase);
+            if (phase == $"{name}：已确认左上角 Esc，等待 2 秒")
+                waiting.SetResult();
+        }, logs.Add, Fast, (_, _) => Task.CompletedTask);
+
+        var reset = worker.ResetAfterHouseVisitAsync(name, ct.Token);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.That(reset.IsCompleted, Is.False);
+        ct.Cancel();
+
+        Assert.CatchAsync<OperationCanceledException>(
+            () => reset.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.That(phases, Does.Not.Contain($"{name}：位置重置完成"));
+        Assert.That(logs, Does.Not.Contain($"{name}：位置重置完成"));
+        Assert.That(game.Inputs, Is.Empty);
+    }
+
+    [Test]
+    public void ResetAfterHouseVisitDoesNotReportCompletionWithoutLeftEscape()
+    {
+        var name = ConfiguredNames[0];
+        var phases = new List<string>();
+        var game = new ReviewGame { EscapeHintOnRead = () => false };
+        var worker = new FriendlyDailyReviewWorker(game, phases.Add, _ => { },
+            Fast with { CaptureTimeout = TimeSpan.FromMilliseconds(150) }, (_, _) => Task.CompletedTask);
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.ResetAfterHouseVisitAsync(name, CancellationToken.None))!.Message,
+            Does.Contain("左上角 Esc 未出现"));
+        Assert.That(phases, Is.EqualTo(new[] { $"{name}：家装传送重置位置", $"{name}：家装传送后等待左上角 Esc" }));
+        Assert.That(game.RightEscapeFrames, Is.Empty);
+        Assert.That(game.Inputs, Is.Empty);
+    }
+
+    [Test]
+    public void MissingEscapeHintBeforeWaypointMapOpenTimesOutWithoutSendingAnyInput()
+    {
+        var game = new ReviewGame { EscapeHintOnRead = () => false };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { },
+            Fast with { CaptureTimeout = TimeSpan.FromMilliseconds(300) });
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
+            () => worker.SetWaypointAsync(ConfiguredNames[0], CancellationToken.None))!.Message,
+            Does.Contain("左上角 Esc"));
+        Assert.That(game.EscapeFrames.Count, Is.GreaterThan(1));
+        Assert.That(game.Inputs, Is.Empty);
+        Assert.That(game.MapHintFrames, Is.Empty);
+    }
+
+    [Test]
+    public void CancellingWhileWaitingForWaypointMapReadinessDoesNotPressMap()
+    {
+        using var ct = new CancellationTokenSource();
+        var game = new ReviewGame
+        {
+            EscapeHintOnRead = () =>
+            {
+                ct.Cancel();
+                return true;
+            }
+        };
+        var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
+
+        Assert.CatchAsync<OperationCanceledException>(() => worker.SetWaypointAsync(ConfiguredNames[0], ct.Token));
+        Assert.That(game.Inputs, Is.Empty);
     }
 
     [Test]
@@ -90,7 +281,7 @@ public sealed class FriendlyDailyReviewTests
         {
             OnMap = attempt => attempt == 2,
             MapHintOnRead = read => read == 2 ? "域" : null,
-            EscapeHintOnRead = () => ++readinessChecks == 2,
+            EscapeHintOnRead = () => ++readinessChecks is 1 or 3 or 5,
             PortraitOnSearch = (_, _) => new(new(620, 940), .97)
         };
         using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -100,6 +291,7 @@ public sealed class FriendlyDailyReviewTests
             Assert.That(token, Is.EqualTo(ct.Token));
             Assert.That(sequence, Is.EqualTo(game.MapHintFrames[1].Sequence));
             Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] { FriendlyDailyAction.Map }));
+            Assert.That(game.RightEscapeFrames, Is.Empty);
             Assert.That(game.MapOpen, Is.False);
             return Task.CompletedTask;
         });
@@ -110,8 +302,8 @@ public sealed class FriendlyDailyReviewTests
         Assert.That(Stopwatch.GetElapsedTime(game.Inputs[0].Time, game.MapHintFrames[1].CapturedContentTimestamp),
             Is.LessThan(timing.MapOpen));
         Assert.That(game.Searches, Is.EqualTo(new[] { name, name }));
-        Assert.That(game.EscapeFrames, Has.Count.EqualTo(2));
-        Assert.That(game.Inputs[1].Frame.Sequence, Is.GreaterThan(game.EscapeFrames[^1].Sequence));
+        Assert.That(game.EscapeFrames, Has.Count.EqualTo(5));
+        Assert.That(game.Inputs[1].Frame.Sequence, Is.EqualTo(game.EscapeFrames[^1].Sequence));
         Assert.That(game.Inputs.Select(input => input.Action), Is.EqualTo(new[] {
             FriendlyDailyAction.Map, FriendlyDailyAction.Map, FriendlyDailyAction.ClickAtCursor,
             FriendlyDailyAction.Click, FriendlyDailyAction.Click, FriendlyDailyAction.Click
@@ -143,7 +335,7 @@ public sealed class FriendlyDailyReviewTests
     public void CancellingDuringLocationResetDoesNotRetryMap()
     {
         using var ct = new CancellationTokenSource();
-        var game = new ReviewGame { OnMap = _ => false, MapHintOnRead = _ => "区" };
+        var game = new ReviewGame { EscapeAfter = 0, OnMap = _ => false, MapHintOnRead = _ => "区" };
         var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast, (_, token) =>
         {
             ct.Cancel();
@@ -157,7 +349,13 @@ public sealed class FriendlyDailyReviewTests
     [Test]
     public void DoesNotRetryMapUntilTheGameIsReady()
     {
-        var game = new ReviewGame { OnMap = _ => false, MapHintOnRead = _ => "用", EscapeHintOnRead = () => false };
+        var readinessChecks = 0;
+        var game = new ReviewGame
+        {
+            OnMap = _ => false,
+            MapHintOnRead = _ => "用",
+            EscapeHintOnRead = () => ++readinessChecks == 1
+        };
         var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { },
             Fast with { CaptureTimeout = TimeSpan.FromMilliseconds(100) }, (_, _) => Task.CompletedTask);
 
@@ -170,7 +368,7 @@ public sealed class FriendlyDailyReviewTests
     [Test]
     public void MissingWaypointPortraitClosesMapWithoutClickingTheWaypointButton()
     {
-        var game = new ReviewGame { PortraitOnSearch = (_, _) => null };
+        var game = new ReviewGame { EscapeAfter = 0, PortraitOnSearch = (_, _) => null };
         var worker = new FriendlyDailyReviewWorker(game, _ => { }, _ => { }, Fast);
 
         Assert.That(Assert.ThrowsAsync<InvalidOperationException>(
@@ -190,6 +388,7 @@ public sealed class FriendlyDailyReviewTests
         var clicks = 0;
         var game = new ReviewGame
         {
+            EscapeAfter = 0,
             PortraitOnSearch = (_, _) => new(new(620, 940), .97),
             OnInput = action =>
             {
@@ -438,6 +637,41 @@ public sealed class FriendlyDailyReviewTests
     }
 
     [Test]
+    public void PreludeRoutePrioritizesTheWaypointAndUsesOnlyTheRightEscapeHint()
+    {
+        var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");
+        using var esc = Cv2.ImRead(Path.Combine(assets, "map-esc.png"));
+        using var search = FriendlyDailyReviewGame.CreateEscapeSearch(assets);
+        var waypoint = FriendlyDailyWaypointTests.MakeFrame(1920, 1080, (960, 124, 42, true));
+        var client = waypoint.ClientAreaInFrame!.Value;
+        using var image = new Mat(waypoint.Height, waypoint.Width, MatType.CV_8UC4, Scalar.All(0));
+        var pixels = new byte[waypoint.Bgra.Length];
+
+        DrawEscape(20);
+        Assert.That(ReadRoute(), Is.EqualTo(FriendlyDailyPreludeRoute.Interact));
+
+        image.SetTo(Scalar.All(0));
+        DrawEscape(1840);
+        Assert.That(ReadRoute(), Is.EqualTo(FriendlyDailyPreludeRoute.ResetWaypoint));
+
+        Marshal.Copy(waypoint.Bgra.ToArray(), 0, image.Data, pixels.Length);
+        DrawEscape(1840);
+        Assert.That(ReadRoute(), Is.EqualTo(FriendlyDailyPreludeRoute.ResumeWaypoint));
+
+        void DrawEscape(int x)
+        {
+            using var corner = new Mat(image, new Rect(client.X + x, client.Y + 12, esc.Width, esc.Height));
+            Cv2.CvtColor(esc, corner, ColorConversionCodes.BGR2BGRA);
+        }
+
+        FriendlyDailyPreludeRoute ReadRoute()
+        {
+            Marshal.Copy(image.Data, pixels, 0, pixels.Length);
+            return FriendlyDailyReviewGame.ReadPreludeRoute(waypoint with { Bgra = pixels }, search, CancellationToken.None);
+        }
+    }
+
+    [Test]
     public void ReadsOnlyYellowCheckShapesInTheTwoMappedRegions()
     {
         var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");
@@ -473,6 +707,46 @@ public sealed class FriendlyDailyReviewTests
         FriendlyDailyChecks Read() => FriendlyDailyReviewGame.MatchChecks(native, frame, mask, CancellationToken.None);
     }
 
+    [TestCase(1)]
+    [TestCase(2)]
+    public void HouseMarkerMatchesOnlyInsideTheMapRegionWithClientScaling(int divisor)
+    {
+        var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");
+        using var search = FriendlyDailyReviewGame.CreateHouseMarkerSearch(assets);
+        using var original = Cv2.ImRead(Path.Combine(assets, "map-house.png"));
+        using var marker = new Mat();
+        Cv2.Resize(original, marker, new(Math.Round(original.Width / (double)divisor),
+            Math.Round(original.Height / (double)divisor)), 0, 0, InterpolationFlags.Area);
+        const int offsetX = 11;
+        const int offsetY = 29;
+        var width = 1920 / divisor;
+        var height = 1080 / divisor;
+        using var image = new Mat(height + offsetY, width + offsetX, MatType.CV_8UC4, new Scalar(155, 125, 95, 255));
+        var pixels = new byte[image.Width * image.Height * 4];
+        var frame = new CapturedFrame(1, image.Width, image.Height, pixels)
+        {
+            ClientAreaInFrame = new(offsetX, offsetY, width, height)
+        };
+
+        DrawMarker(490 - original.Width);
+        Assert.That(Match(), Is.False);
+        DrawMarker(900);
+        Assert.That(Match(), Is.True);
+
+        void DrawMarker(int x)
+        {
+            using var block = new Mat(image, new Rect(offsetX + x / divisor, offsetY + 520 / divisor,
+                marker.Width, marker.Height));
+            Cv2.CvtColor(marker, block, ColorConversionCodes.BGR2BGRA);
+        }
+
+        bool Match()
+        {
+            Marshal.Copy(image.Data, pixels, 0, pixels.Length);
+            return FriendlyDailyReviewGame.HasHouseMarker(frame, search, CancellationToken.None);
+        }
+    }
+
     private sealed class ReviewGame : IFriendlyDailyReviewGame
     {
         private string candidate = "";
@@ -486,14 +760,18 @@ public sealed class FriendlyDailyReviewTests
         public Func<string, int, FriendlyDailyPortraitHit?>? PortraitOnSearch { get; init; }
         public Func<string, int, string?>? NameOnRead { get; init; }
         public Func<int, bool>? OnMap { get; init; }
+        public int? RejectMapAttempt { get; init; }
         public Func<int, string?>? MapHintOnRead { get; init; }
+        public Func<int, bool>? HouseMarkerOnRead { get; init; }
         public Func<bool>? EscapeHintOnRead { get; init; }
         public bool CursorOverGame { get; init; } = true;
         public bool Freeze { get; init; }
         public bool MapOpen { get; private set; }
         public List<string> Searches { get; } = [];
         public List<CapturedFrame> EscapeFrames { get; } = [];
+        public List<CapturedFrame> RightEscapeFrames { get; } = [];
         public List<CapturedFrame> MapHintFrames { get; } = [];
+        public List<CapturedFrame> HouseMarkerFrames { get; } = [];
         public List<CapturedFrame> PortraitFrames { get; } = [];
         public List<(string Selected, CapturedFrame Frame)> NameFrames { get; } = [];
         public List<CapturedFrame> CheckFrames { get; } = [];
@@ -511,10 +789,23 @@ public sealed class FriendlyDailyReviewTests
             return EscapeHintOnRead?.Invoke() ?? escapePresses >= EscapeAfter;
         }
 
+        public bool HasRightEscapeHint(CapturedFrame frame, CancellationToken ct)
+        {
+            RightEscapeFrames.Add(frame);
+            return !MapOpen;
+        }
+
         public string? ReadMapUnavailableHint(CapturedFrame frame, CancellationToken ct)
         {
             MapHintFrames.Add(frame);
             return MapHintOnRead?.Invoke(MapHintFrames.Count);
+        }
+
+        public bool HasHouseMarker(CapturedFrame frame, CancellationToken ct)
+        {
+            Assert.That(MapOpen, Is.True);
+            HouseMarkerFrames.Add(frame);
+            return HouseMarkerOnRead?.Invoke(HouseMarkerFrames.Count) ?? false;
         }
 
         public FriendlyDailyPortraitHit? FindPortrait(CapturedFrame frame, string name, CancellationToken ct)
@@ -548,7 +839,9 @@ public sealed class FriendlyDailyReviewTests
                 escapePresses++;
             if (action == FriendlyDailyAction.Map)
             {
-                MapOpen = OnMap?.Invoke(++mapPresses) ?? !MapOpen;
+                if (++mapPresses == RejectMapAttempt)
+                    return Task.FromResult(false);
+                MapOpen = OnMap?.Invoke(mapPresses) ?? !MapOpen;
                 waypointClicks = 0;
             }
             if (action == FriendlyDailyAction.Click)

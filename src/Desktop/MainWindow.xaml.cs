@@ -35,6 +35,7 @@ public partial class MainWindow : WorkbenchWindow
             oldViewModel.DisposeFloatingOverlay();
             oldViewModel.PropertyChanged -= OnViewModelChanged;
             oldViewModel.PreviewRegionRequested -= OnPreviewRegionRequested;
+            oldViewModel.StopAllHotkeyEditRequested -= OnStopAllHotkeyEditRequested;
             oldViewModel.ChildSessionConnectRequested -= OnChildSessionConnectRequested;
             oldViewModel.ChildSessionWindowShowRequested -= OnChildSessionWindowShowRequested;
             oldViewModel.ChildSessionStopRequested -= OnChildSessionStopRequested;
@@ -48,6 +49,7 @@ public partial class MainWindow : WorkbenchWindow
             previousPage = viewModel.Page;
             viewModel.PropertyChanged += OnViewModelChanged;
             viewModel.PreviewRegionRequested += OnPreviewRegionRequested;
+            viewModel.StopAllHotkeyEditRequested += OnStopAllHotkeyEditRequested;
             viewModel.ChildSessionConnectRequested += OnChildSessionConnectRequested;
             viewModel.ChildSessionWindowShowRequested += OnChildSessionWindowShowRequested;
             viewModel.ChildSessionStopRequested += OnChildSessionStopRequested;

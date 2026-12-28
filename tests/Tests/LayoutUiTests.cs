@@ -46,8 +46,8 @@ internal static partial class Program
             control => AutomationProperties.GetAutomationId(control) == "FriendlyDailyTabs")
             ?? throw new InvalidOperationException("The Friendly Daily tabs were not rendered.");
         Check(tabs.SelectedIndex == 0 &&
-            tabs.Items.OfType<TabItem>().Select(tab => tab.Header).SequenceEqual(new[] { "友邻列表", "寻路设置" }),
-            "the Friendly Daily list opens before its navigation settings");
+            tabs.Items.OfType<TabItem>().Select(tab => tab.Header).SequenceEqual(new[] { "友邻列表", "高级设置" }),
+            "the Friendly Daily list opens before its advanced settings");
         var list = FindVisual<ItemsControl>(window,
             control => AutomationProperties.GetAutomationId(control) == "FriendlyDailyNeighbors")
             ?? throw new InvalidOperationException("The Friendly Daily list was not rendered.");
@@ -72,6 +72,11 @@ internal static partial class Program
             ?? throw new InvalidOperationException("The neighbor picker was not rendered.");
         Check(PumpUntil(() => picker.IsLoaded, 1500), "the added neighbor row is loaded before editing");
         var steps = Descendants(row).OfType<CheckBox>().ToArray();
+        var chatSettings = FindVisual<ToggleButton>(row,
+            button => AutomationProperties.GetAutomationId(button) == "FriendlyDailyChatSettings")
+            ?? throw new InvalidOperationException("The chat settings gear was not rendered.");
+        var chatPopup = FindVisual<Popup>(row, popup => ReferenceEquals(popup.PlacementTarget, chatSettings))
+            ?? throw new InvalidOperationException("The chat settings popup was not rendered.");
         var giftPage = FindVisual<ComboBox>(row, box => AutomationProperties.GetName(box) == "礼物页数")
             ?? throw new InvalidOperationException("The gift page selector was not rendered.");
         var capture = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "截取礼物截图")
@@ -96,11 +101,13 @@ internal static partial class Program
         Check(steps.Select(step => step.Content).SequenceEqual(new[] { "闲聊", "礼物", "好运猜石" }) &&
             steps[2].Visibility == Visibility.Visible &&
             NeighborGapFits() && chatGiftGap is >= 20 and <= 28 &&
+            Right(steps[0]) <= Left(chatSettings) && Right(chatSettings) <= Left(steps[1]) &&
             (Right(steps[1]) < Left(giftPage) || Top(giftPage) >= Top(steps[1]) + steps[1].ActualHeight - 1) &&
             Right(giftPage) < Left(capture) &&
             Right(capture) <= Left(clear) && Right(clear) <= Left(steps[2]) &&
             RemoveAtRowEnd(),
             $"compact gift controls fit (chat/gift gap {chatGiftGap}, gift right {Right(steps[1])}, " +
+            $"chat right {Right(steps[0])}, gear {Left(chatSettings)}-{Right(chatSettings)}, gift left {Left(steps[1])}, " +
             $"page {Left(giftPage)}-{Right(giftPage)}, capture {Left(capture)}-{Right(capture)}, " +
             $"clear {Left(clear)}-{Right(clear)}, special {Left(steps[2])}-{Right(steps[2])}, " +
             $"remove {Left(remove)}-{Right(remove)}, viewport {pageScroll.ViewportWidth})");
@@ -120,6 +127,22 @@ internal static partial class Program
         }
         window.Width = window.MinWidth;
         window.UpdateLayout();
+
+        chatSettings.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        Check(PumpUntil(() => chatPopup.IsOpen, 1000), "the gear opens the chat settings popup");
+        var chatCount = FindVisual<IntegerBox>(chatPopup.Child,
+            input => AutomationProperties.GetAutomationId(input) == "FriendlyDailyChatCount")
+            ?? throw new InvalidOperationException("The chat count input was not rendered.");
+        Check(chatCount.Value == 1 && chatCount.Minimum == 1, "chat count defaults to one and is positive");
+        chatCount.Text = "3";
+        Check(viewModel.Session.FriendlyDailyNeighbors is [{ Chat: false, ChatCount: 3 }, { ChatCount: 1 }],
+            "editing chat count affects only the selected row without enabling chat");
+        chatCount.Text = "abc";
+        Check(chatCount.HasInputError && viewModel.Session.FriendlyDailyNeighbors[0].ChatCount == 3,
+            "invalid input does not overwrite the saved chat count");
+        chatCount.Text = "3";
+        chatSettings.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+        Check(!chatPopup.IsOpen, "the gear can close the chat settings popup");
 
         Check(giftPage.Items.OfType<FriendlyDailyRow.GiftPageChoice>().Select(choice => choice.Label)
             .SequenceEqual(new[] { "消耗品", "种植及材料", "生物" }) &&
@@ -197,8 +220,18 @@ internal static partial class Program
             box => AutomationProperties.GetAutomationId(box) == "FriendlyDailyMouseSpeed");
         var down = FindVisual<IntegerBox>(tabs,
             box => AutomationProperties.GetAutomationId(box) == "FriendlyDailyInitialDown");
+        var review = FindVisual<ToggleSwitch>(tabs,
+            toggle => AutomationProperties.GetAutomationId(toggle) == "FriendlyDailyReviewSwitch")
+            ?? throw new InvalidOperationException("The Friendly Daily review switch was not rendered.");
         Check(speed is { IsEnabled: true } && down is { IsEnabled: true } && add.Visibility == Visibility.Collapsed,
             "the settings tab has both inputs without exposing the list-only add button");
+        Check(review.IsEnabled && review.IsChecked == true && Top(review) + review.ActualHeight <= Top(speed!),
+            "the review switch is enabled, on by default, and above the inputs");
+        review.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+        Check(!viewModel.Session.FriendlyDailyReviewEnabled && !viewModel.Session.FriendlyDailyNavigate,
+            "the review switch turns off independently of navigation");
+        review.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        Check(viewModel.Session.FriendlyDailyReviewEnabled, "the review switch can be turned back on");
         speed!.SetCurrentValue(IntegerBox.ValueProperty, 1150);
         down!.SetCurrentValue(IntegerBox.ValueProperty, 310);
         Check(viewModel.Session.FriendlyDailyNavigation == new FriendlyDailyNavigationOptions(1150, 310),

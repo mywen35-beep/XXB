@@ -52,11 +52,33 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="模块运行" Style="{StaticResource SectionTitle}"
                                            VerticalAlignment="Center" Margin="0,0,12,0" />
-                                <controls:ToggleSwitch Grid.Column="1" Style="{StaticResource Switch}"
-                                                       Content="运行时保持游戏在前台"
-                                                       VerticalAlignment="Center"
-                                                       IsChecked="{Binding KeepGameForeground, Mode=TwoWay}"
-                                                       AutomationProperties.AutomationId="KeepGameForeground" />
+                                <StackPanel Grid.Column="1">
+                                    <controls:ToggleSwitch Style="{StaticResource Switch}"
+                                                           Content="运行时保持游戏在前台"
+                                                           IsChecked="{Binding KeepGameForeground, Mode=TwoWay}"
+                                                           AutomationProperties.AutomationId="KeepGameForeground" />
+                                    <Label Content="停止全部模块热键" Target="{Binding ElementName=EditStopAllHotkeyButton}"
+                                           Padding="0" Margin="0,10,0,5" />
+                                    <Button x:Name="EditStopAllHotkeyButton" Content="{Binding StopAllHotkeyLabel}"
+                                            HorizontalAlignment="Left" MinWidth="90"
+                                            Command="{Binding EditStopAllHotkey}" ToolTip="修改停止全部模块热键"
+                                            AutomationProperties.AutomationId="EditStopAllHotkey"
+                                            AutomationProperties.Name="修改停止全部模块热键"
+                                            AutomationProperties.HelpText="{Binding StopAllHotkeyError}" />
+                                    <TextBlock Text="{Binding StopAllHotkeyError}" TextWrapping="Wrap" Margin="0,5,0,0"
+                                               AutomationProperties.LiveSetting="Polite">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Supporting}">
+                                                <Setter Property="Foreground" Value="{DynamicResource Error}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding StopAllHotkeyError}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </StackPanel>
                             </Grid>
                         </Border>
                         <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,14">

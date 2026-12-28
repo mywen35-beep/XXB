@@ -33,6 +33,15 @@ internal sealed partial class WorkbenchViewModel
             FriendlyDaily.Refresh();
     }
 
+    internal void SetFriendlyDailyReviewEnabled(bool enabled)
+    {
+        if (!FriendlyDaily.CanEditFriendlyDaily || session.FriendlyDailyReviewEnabled == enabled)
+            return;
+        EditFriendlyDaily(() => session.SetFriendlyDailyReviewEnabled(enabled));
+        if (session.FriendlyDailyReviewEnabled != enabled)
+            FriendlyDaily.Refresh();
+    }
+
     internal void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions value)
     {
         if (!FriendlyDaily.CanEditFriendlyDaily || session.FriendlyDailyNavigation == value)
@@ -187,6 +196,11 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
     }
     public string[] Choices { get; private set; } = [];
     public bool Chat { get => entry.Chat; set => Replace(entry with { Chat = value }); }
+    public int ChatCount
+    {
+        get => entry.ChatCount;
+        set { if (value > 0) Replace(entry with { ChatCount = value }); }
+    }
     public bool Gift { get => entry.Gift; set => Replace(entry with { Gift = value }); }
     public string? SpecialLabel => entry.SpecialLabel;
     public bool HasSpecial => SpecialLabel is not null;

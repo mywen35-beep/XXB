@@ -13,7 +13,8 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
     internal void RecordReview(string name, FriendlyDailyChecks checks)
     {
         var (chat, gift) = results.GetValueOrDefault(name);
-        results[name] = (checks.Chat ? Outcome.Reviewed : chat, checks.Gift ? Outcome.Reviewed : gift);
+        var reviewedChat = checks.Chat && !Neighbors.Any(neighbor => neighbor.Name == name && neighbor.RepeatsChat);
+        results[name] = (reviewedChat ? Outcome.Reviewed : chat, checks.Gift ? Outcome.Reviewed : gift);
     }
 
     internal void RecordChat(string name, bool fallback = false)

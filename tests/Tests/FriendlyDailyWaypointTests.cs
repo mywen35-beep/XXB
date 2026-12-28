@@ -99,6 +99,7 @@ public sealed class FriendlyDailyWaypointTests
     [Test]
     public void NavigationParametersAreClamped()
     {
+        Assert.That(new FriendlyDailyNavigationOptions().MouseSpeed, Is.EqualTo(3000));
         Assert.That(new FriendlyDailyNavigationOptions(0, -5).Normalize(),
             Is.EqualTo(new FriendlyDailyNavigationOptions(100, 0)));
         Assert.That(new FriendlyDailyNavigationOptions(9999, 9999).Normalize(),
@@ -170,7 +171,7 @@ public sealed class FriendlyDailyWaypointTests
     }
 
     [Test]
-    public async Task StartsWalkingAfterHoldingShiftForOneHundredMillisecondsWhileStillSteering()
+    public async Task StartsWalkingOneHundredMillisecondsAfterReleasingTheShiftTap()
     {
         var marker = MakeFrame(960, 540, (1080, 124, 42, true));
         long sequence = 0;
@@ -205,10 +206,10 @@ public sealed class FriendlyDailyWaypointTests
         var sent = keys.ToArray();
         Assert.That(sent.Select(entry => (entry.Key, entry.Down)), Is.EqualTo(new[]
         {
-            (FriendlyDailyWaypointKey.Shift, true), (FriendlyDailyWaypointKey.Forward, true),
-            (FriendlyDailyWaypointKey.Forward, false), (FriendlyDailyWaypointKey.Shift, false)
+            (FriendlyDailyWaypointKey.Shift, true), (FriendlyDailyWaypointKey.Shift, false),
+            (FriendlyDailyWaypointKey.Forward, true), (FriendlyDailyWaypointKey.Forward, false)
         }));
-        Assert.That(Stopwatch.GetElapsedTime(sent[0].Time, sent[1].Time),
+        Assert.That(Stopwatch.GetElapsedTime(sent[1].Time, sent[2].Time),
             Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(100)));
     }
 
@@ -268,7 +269,7 @@ public sealed class FriendlyDailyWaypointTests
     [TestCase("lost marker")]
     [TestCase("lost focus")]
     [TestCase("cancel")]
-    public async Task ReleasesShiftWithoutPressingForwardWhenTheLeadIsInterrupted(string interruption)
+    public async Task DoesNotPressForwardWhenTheShiftTapOrLeadIsInterrupted(string interruption)
     {
         CapturedFrame? template = MakeFrame(960, 540, (960, 124, 42, true));
         var replacement = interruption switch
@@ -315,9 +316,12 @@ public sealed class FriendlyDailyWaypointTests
         Assert.That(keys, Is.EqualTo(new[] { (FriendlyDailyWaypointKey.Shift, true), (FriendlyDailyWaypointKey.Shift, false) }));
     }
 
-    [Test]
-    public async Task InitialDownSendsTheExactDistanceInSmallStepsBeforeHorizontalAlignment()
+    [TestCase(900, 48, 6)]
+    [TestCase(1800, 25, 12)]
+    [TestCase(3000, 15, 20)]
+    public async Task InitialDownSendsTheExactDistanceInSmoothStepsAtTheConfiguredSpeed(int speed, int steps, int maxStep)
     {
+        const int distance = 200;
         var template = MakeFrame(960, 540, (960, 124, 42, true));
         long sequence = 0;
         var moves = new List<(int X, int Y)>();
@@ -337,7 +341,7 @@ public sealed class FriendlyDailyWaypointTests
                 return true;
             });
 
-        var tracking = alignment.RunAsync(new(900, 120), timeout.Token, log: message =>
+        var tracking = alignment.RunAsync(new(speed, distance), timeout.Token, log: message =>
         {
             if (message.Contains("已对准", StringComparison.Ordinal))
                 centered.TrySetResult();
@@ -354,9 +358,10 @@ public sealed class FriendlyDailyWaypointTests
             catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
         }
         Assert.That(rejected, Is.True);
-        Assert.That(moves.Count, Is.GreaterThan(10));
-        Assert.That(moves.Sum(move => move.Y), Is.EqualTo(120));
-        Assert.That(moves.All(move => move is { X: 0, Y: > 0 and < 12 }), Is.True);
+        Assert.That(moves, Has.Count.EqualTo(steps));
+        Assert.That(moves.Sum(move => move.Y), Is.EqualTo(distance));
+        Assert.That(moves.All(move => move.X == 0 && move.Y > 0 && move.Y <= maxStep), Is.True);
+        Assert.That(moves[steps / 2].Y, Is.GreaterThan(Math.Max(moves[0].Y, moves[^1].Y)));
     }
 
     [Test]

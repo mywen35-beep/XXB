@@ -15,6 +15,7 @@ public partial class MainWindow
     private const uint NoRepeat = 0x4000;
     private readonly Dictionary<ModuleRow, List<HotkeyRegistration>> moduleHotkeys = [];
     private readonly Dictionary<Guid, List<HotkeyRegistration>> houseFamilyHotkeys = [];
+    private HotkeyRegistration? stopAllHotkey;
     private HwndSource? hotkeySource;
     private int nextHotkeyId;
     private ModuleHotkeyDialog? hotkeyDialog;
@@ -37,6 +38,53 @@ public partial class MainWindow
         hotkeyDialog = dialog;
         try { dialog.ShowDialog(); }
         finally { hotkeyDialog = null; }
+    }
+
+    private void OnStopAllHotkeyEditRequested(object? sender, EventArgs e)
+    {
+        if (DataContext is not WorkbenchViewModel viewModel)
+            return;
+
+        var dialog = new ModuleHotkeyDialog("停止全部模块", viewModel.Session.StopAllHotkey, ChangeStopAllHotkey, "热键")
+        {
+            Owner = this
+        };
+        hotkeyDialog = dialog;
+        try { dialog.ShowDialog(); }
+        finally { hotkeyDialog = null; }
+    }
+
+    internal string? ChangeStopAllHotkey(ModuleHotkey hotkey)
+    {
+        if (hotkeySource is not { } source || DataContext is not WorkbenchViewModel viewModel)
+            return "无法设置热键。";
+        if (stopAllHotkey is { } current && current.Hotkey == hotkey)
+            return null;
+        if (!hotkey.IsSupported())
+            return "无法使用此热键。";
+        if (viewModel.Modules.Any(module => module.Hotkey is { } existing &&
+                GetRegisteredHotkeys(module, existing).Contains(hotkey)))
+            return "此热键已分配给另一个模块。";
+        if (viewModel.HouseFamilyEntries.Any(entry => entry.Hotkey == hotkey))
+            return "此热键已分配给传送自动化。";
+        if (TryRegister(source.Handle, hotkey) is not { } replacement)
+            return "此热键不可用或已被占用。";
+
+        try
+        {
+            viewModel.Session.SetStopAllHotkey(hotkey);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UnregisterHotkeys(source.Handle, replacement);
+            return "无法保存热键设置。";
+        }
+
+        if (stopAllHotkey is { } old)
+            UnregisterHotKey(source.Handle, old.Id);
+        stopAllHotkey = replacement[0];
+        viewModel.RefreshStopAllHotkey(null);
+        return null;
     }
 
     internal void EditHouseFamilyHotkey(Guid entryId)
@@ -69,6 +117,8 @@ public partial class MainWindow
             return "传送项目已不存在。";
         if (!hotkey.IsSupported())
             return "无法使用此热键。";
+        if (hotkey == viewModel.Session.StopAllHotkey)
+            return "此热键已分配给停止全部模块。";
         if (moduleHotkeys.Keys.Any(module => module.Hotkey is { } existing &&
                 GetRegisteredHotkeys(module, existing).Contains(hotkey)))
             return "此热键已分配给另一个模块。";
@@ -127,6 +177,8 @@ public partial class MainWindow
                 return "无法使用此热键。";
             if (viewModel.Modules.Any(other => other != module && other.Hotkey == value))
                 return "此热键已分配给另一个模块。";
+            if (GetRegisteredHotkeys(module, value).Contains(viewModel.Session.StopAllHotkey))
+                return "此热键已分配给停止全部模块。";
             if (GetRegisteredHotkeys(module, value)
                 .Any(candidate => viewModel.HouseFamilyEntries.Any(entry => entry.Hotkey == candidate)))
                 return "此热键已分配给传送自动化。";
@@ -178,6 +230,8 @@ public partial class MainWindow
         foreach (var entry in viewModel.HouseFamilyEntries)
             viewModel.SetHouseFamilyHotkeyError(entry.Id, null);
         RefreshHouseFamilyHotkeys(viewModel);
+        if (ChangeStopAllHotkey(viewModel.Session.StopAllHotkey) is { } stopError)
+            viewModel.RefreshStopAllHotkey(stopError);
     }
 
     internal void RefreshHouseFamilyHotkeys(WorkbenchViewModel viewModel)
@@ -208,6 +262,12 @@ public partial class MainWindow
                 current.Any(registration => registration.Hotkey == hotkey))
             {
                 viewModel.SetHouseFamilyHotkeyError(entry.Id, null);
+                continue;
+            }
+
+            if (stopAllHotkey?.Hotkey == hotkey)
+            {
+                viewModel.SetHouseFamilyHotkeyError(entry.Id, "此热键已分配给停止全部模块。");
                 continue;
             }
 
@@ -252,7 +312,8 @@ public partial class MainWindow
             {
                 nextHotkeyId = nextHotkeyId % 0xBFFF + 1;
             }
-            while (moduleHotkeys.Values.SelectMany(entries => entries)
+            while (stopAllHotkey?.Id == nextHotkeyId ||
+                   moduleHotkeys.Values.SelectMany(entries => entries)
                        .Concat(houseFamilyHotkeys.Values.SelectMany(entries => entries))
                        .Any(entry => entry.Id == nextHotkeyId));
 
@@ -282,6 +343,15 @@ public partial class MainWindow
     {
         if (message != HotkeyMessage)
             return 0;
+
+        if (stopAllHotkey is { } stop && stop.Id == id)
+        {
+            handled = true;
+            if (DataContext is WorkbenchViewModel viewModel)
+                viewModel.Session.StopAllFromHotkey();
+            hotkeyDialog?.CaptureRegisteredHotkey(stop.Hotkey);
+            return 0;
+        }
 
         foreach (var (entryId, registrations) in houseFamilyHotkeys)
         {
@@ -327,11 +397,14 @@ public partial class MainWindow
     {
         if (hotkeySource is { } source)
         {
+            if (stopAllHotkey is { } stop)
+                UnregisterHotKey(source.Handle, stop.Id);
             foreach (var registration in moduleHotkeys.Values)
                 UnregisterHotkeys(source.Handle, registration);
             foreach (var registration in houseFamilyHotkeys.Values)
                 UnregisterHotkeys(source.Handle, registration);
         }
+        stopAllHotkey = null;
         moduleHotkeys.Clear();
         houseFamilyHotkeys.Clear();
     }

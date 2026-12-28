@@ -7,20 +7,21 @@ using XXB.Desktop.Views;
 namespace XXB.Desktop.Session;
 
 internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors, bool Navigate = false,
-    FriendlyDailyNavigationOptions? Navigation = null)
+    FriendlyDailyNavigationOptions? Navigation = null, bool ReviewEnabled = true)
 {
     internal static FriendlyDailyOptions Normalize(IEnumerable<FriendlyDailyNeighbor>? neighbors, bool navigate = false,
-        FriendlyDailyNavigationOptions? navigation = null) =>
+        FriendlyDailyNavigationOptions? navigation = null, bool reviewEnabled = true) =>
         new((neighbors ?? [])
             .Where(row => row is not null && HouseFamilyAutomationCatalog.FamilyNames.Contains(row.Name))
             .DistinctBy(row => row.Name, StringComparer.Ordinal)
             .Select(row => row with
             {
+                ChatCount = Math.Max(1, row.ChatCount),
                 Special = row.Special && row.SpecialLabel is not null,
                 GiftTemplateRef = row.GiftTemplateRef == Guid.Empty ? null : row.GiftTemplateRef,
                 GiftPage = row.GiftPage is { } page && Enum.IsDefined(page) ? page : null
             })
-            .ToArray(), navigate, (navigation ?? new()).Normalize());
+            .ToArray(), navigate, (navigation ?? new()).Normalize(), reviewEnabled);
 }
 
 internal sealed partial class WorkingSession
@@ -31,6 +32,7 @@ internal sealed partial class WorkingSession
     public IReadOnlyList<FriendlyDailyNeighbor> FriendlyDailyNeighbors => settings.FriendlyDaily?.Neighbors ?? [];
     public IReadOnlyList<string> FriendlyDailyCompletedNeighbors { get; private set; } = [];
     public bool FriendlyDailyNavigate => settings.FriendlyDaily?.Navigate ?? false;
+    public bool FriendlyDailyReviewEnabled => settings.FriendlyDaily?.ReviewEnabled ?? true;
     public FriendlyDailyNavigationOptions FriendlyDailyNavigation => settings.FriendlyDaily?.Navigation ?? new();
 
     public string? FriendlyDailyGiftPath(Guid? templateRef) => templateRef is { } id && id != Guid.Empty
@@ -49,6 +51,13 @@ internal sealed partial class WorkingSession
         EnsureFriendlyDailyEditable();
         if (FriendlyDailyNavigate != enabled)
             CommitFriendlyDailyNeighbors(FriendlyDailyNeighbors, enabled);
+    }
+
+    public void SetFriendlyDailyReviewEnabled(bool enabled)
+    {
+        EnsureFriendlyDailyEditable();
+        if (FriendlyDailyReviewEnabled != enabled)
+            CommitFriendlyDailyNeighbors(FriendlyDailyNeighbors, reviewEnabled: enabled);
     }
 
     public void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions navigation)
@@ -128,10 +137,10 @@ internal sealed partial class WorkingSession
     }
 
     private void CommitFriendlyDailyNeighbors(IEnumerable<FriendlyDailyNeighbor> neighbors, bool? navigate = null,
-        FriendlyDailyNavigationOptions? navigation = null)
+        FriendlyDailyNavigationOptions? navigation = null, bool? reviewEnabled = null)
     {
         var options = FriendlyDailyOptions.Normalize(neighbors, navigate ?? FriendlyDailyNavigate,
-            navigation ?? FriendlyDailyNavigation);
+            navigation ?? FriendlyDailyNavigation, reviewEnabled ?? FriendlyDailyReviewEnabled);
         var previous = FriendlyDailyNeighbors;
         var candidate = settings with { FriendlyDaily = options };
         store.Write(SettingsFile, candidate);
@@ -177,6 +186,7 @@ internal sealed partial class WorkingSession
     {
         var snapshot = runReport.Neighbors;
         var navigate = FriendlyDailyNavigate;
+        var reviewEnabled = FriendlyDailyReviewEnabled;
         var navigation = FriendlyDailyNavigation;
         var gifts = snapshot.Where(row => row.Gift).ToDictionary(row => row.Name,
             row => FriendlyDailyGiftPath(row.GiftTemplateRef)!);
@@ -213,10 +223,14 @@ internal sealed partial class WorkingSession
             var publishPhase = ((IProgress<string>)phase).Report;
             var writeLog = ((IProgress<string>)report).Report;
             var reviewNames = snapshot.Select(row => row.Name).ToArray();
-            using var reviewGame = new FriendlyDailyReviewGame(game, reviewNames, ct);
-            var review = new FriendlyDailyReviewWorker(reviewGame, publishPhase, writeLog,
-                resetLocation: navigate ? ResetLocationAsync : null);
-            var checks = await review.RunAsync(reviewNames, ct, runReport.RecordReview);
+            using var reviewGame = reviewEnabled || navigate
+                ? new FriendlyDailyReviewGame(game, reviewNames, navigate, reviewEnabled, ct)
+                : null;
+            var review = reviewGame is not null
+                ? new FriendlyDailyReviewWorker(reviewGame, publishPhase, writeLog,
+                    resetLocation: navigate ? ResetLocationAsync : null)
+                : null;
+            var checks = reviewEnabled ? await review!.RunAsync(reviewNames, ct, runReport.RecordReview) : null;
 
             using var worker = new FriendlyDailyWorker(game, publishPhase, writeLog,
                 neighborCompleted: ((IProgress<string>)progress).Report,
@@ -224,8 +238,10 @@ internal sealed partial class WorkingSession
                     ? new FriendlyDailyWaypointAlignment(() => SafeMode ? null : game.LatestFrame,
                         game.TryMoveCamera, game.TrySetWaypointKey)
                     : null,
-                selectWaypoint: navigate ? review.SetWaypointAsync : null,
-                runReport: runReport);
+                selectWaypoint: navigate ? review!.SetWaypointAsync : null,
+                runReport: runReport,
+                readPreludeRoute: navigate ? reviewGame!.ReadPreludeRoute : null,
+                resetAfterHouseVisit: navigate ? review!.ResetAfterHouseVisitAsync : null);
             return await worker.RunAsync(snapshot, ct, navigate, checks, navigation);
 
             async Task ResetLocationAsync(long afterSequence, CancellationToken token)

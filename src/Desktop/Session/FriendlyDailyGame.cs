@@ -147,6 +147,9 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         return found;
     }
 
+    internal static bool IsPromptNameEcho(FriendlyDailyText text, string name) =>
+        text.Text == name && PromptArea.Contains(text.Center.X, text.Center.Y);
+
     public string? ReadMapNeighborName(CapturedFrame frame, CancellationToken ct) =>
         dialogueOcr.Recognize(frame, MapNameArea, WhiteText, ct)
             .Where(result => result.Text.Length > 0)
@@ -222,6 +225,8 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         {
             FriendlyDailyWaypointKey.Shift => (ushort)0x2A,
             FriendlyDailyWaypointKey.Forward => (ushort)0x11,
+            FriendlyDailyWaypointKey.Left => (ushort)0x1E,
+            FriendlyDailyWaypointKey.Right => (ushort)0x20,
             _ => throw new ArgumentOutOfRangeException(nameof(key))
         };
         if (frame is null)
