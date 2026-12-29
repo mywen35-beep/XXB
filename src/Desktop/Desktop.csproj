@@ -16,6 +16,7 @@
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
     <InternalsVisibleTo Include="Tests" />
+    <EmbeddedResource Include="Assets/LakeSingleLinePreset.json" LogicalName="XXB.LakeSingleLinePreset.json" />
     <Resource Include="Assets/XXB.ico" />
     <Content Include="Assets/ReorderGrab.cur;Assets/ReorderGrabbing.cur"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

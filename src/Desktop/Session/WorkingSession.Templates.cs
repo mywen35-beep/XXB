@@ -37,7 +37,9 @@ internal sealed partial class WorkingSession
     /// <summary>拖动修正系数的上一个默认值（322/460），仅用于把仍是旧默认的配置与内置模板迁到 320/350。</summary>
     private const double PreviousDefaultMouseScaleX = 3.22;
     private const double PreviousDefaultMouseScaleY = 4.60;
-    internal const int BuiltinPresetVersion = 26;
+    private const int LegacyBuiltinMigrationVersion = 26;
+    private const int LakeSingleLinePresetVersion = 27;
+    internal const int BuiltinPresetVersion = LakeSingleLinePresetVersion;
     private const string ReelOnlyTemplateName = "仅识别拉线（后台）";
     private const string DefaultFishingTemplateName = ReelOnlyTemplateName;
 
@@ -48,7 +50,7 @@ internal sealed partial class WorkingSession
         if (savedTemplates is { } document)
             SetFishingTemplates(ReadFishingTemplates(document, out migrateTemplates));
         var version = ReadBuiltinVersion(settings.Templates);
-        if (version < BuiltinPresetVersion)
+        if (version < LegacyBuiltinMigrationVersion)
         {
             templates = MigrateBuiltinStaminaRegions(templates);
             templates = MigrateBuiltinBiteCaptureIntervals(templates);
@@ -134,7 +136,7 @@ internal sealed partial class WorkingSession
             Coastline = new(TargetX: 43, DockCooldown: 0, TurnSpeed: 1400, MinimumTurnSpeed: 900,
                 NoFishNudgeSeconds: 7, NoFishNudgePixels: 300)
         };
-        // 内置预设不绑定具体模型文件：留空由目录内容自动选择，换模型无需改代码。
+        // 旧版内置预设不绑定具体模型文件，留空由目录内容自动选择。
         var line = Settings.Default.Line;
         var presets = new List<FishingTemplateEntry>();
         if (version < 1)
@@ -150,6 +152,14 @@ internal sealed partial class WorkingSession
             var reelOnly = sea with { AutoPatrol = false, AutoFind = false, Cast = false };
             presets.Add(new(ReelOnlyTemplateName, null,
                 new(reelOnly, Settings.Default.Fish, line, true, KeepInferenceDevices: true)));
+        }
+        if (version < LakeSingleLinePresetVersion)
+        {
+            using var stream = typeof(WorkingSession).Assembly.GetManifestResourceStream("XXB.LakeSingleLinePreset.json")
+                ?? throw new InvalidDataException("缺少内置模板「湖钓_一条线」。");
+            var preset = JsonSerializer.Deserialize<FishingPreset>(stream)
+                ?? throw new InvalidDataException("内置模板「湖钓_一条线」无效。");
+            presets.Add(new("湖钓_一条线", null, preset with { KeepInferenceDevices = true }));
         }
         return presets.ToArray();
     }

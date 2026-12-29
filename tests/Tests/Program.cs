@@ -1113,7 +1113,7 @@ internal static partial class Program
                     options.ReelVision.TensionRegion == new WindowRegion(400, 300, 1131, 350) &&
                     session.Region == new WindowRegion(10, 20, 30, 40), "all old crops keep the same pixels");
                 Check(session.ReadFishingTemplate("自定义")?.Options.Find.PatrolRegion == templateRegion &&
-                    session.FishingTemplates.SequenceEqual(["自定义", "仅识别拉线（后台）"]),
+                    session.FishingTemplates.SequenceEqual(["自定义", "仅识别拉线（后台）", "湖钓_一条线"]),
                     "upgrade adds the new built-in without restoring deleted templates from the previous version");
                 var saved = store.Read<JsonElement>(path);
                 var find = saved.GetProperty("Fishing").GetProperty("Find");
@@ -2470,6 +2470,9 @@ internal static partial class Program
 
     private static void TestFishingTemplates()
     {
+        const string lakeSingleLine = "湖钓_一条线";
+        const string whiteLineModel = "baixian1213.20.onnx";
+        string[] builtinNames = ["海钓", "湖钓", "仅识别拉线（后台）", lakeSingleLine];
         var root = Path.Combine(AppContext.BaseDirectory, $"template-test-{Guid.NewGuid():N}");
         try
         {
@@ -2484,7 +2487,7 @@ internal static partial class Program
                     "month-card template similarity is 70");
                 Check(firstRun.FishingOptions.ReelVision.ImageSearch(FishingImageSlot.SeasonCard).Similarity == 70,
                     "season-card template similarity is 70");
-                Check(firstRun.FishingTemplates.SequenceEqual(["海钓", "湖钓", "仅识别拉线（后台）"]) &&
+                Check(firstRun.FishingTemplates.SequenceEqual(builtinNames) &&
                     vm.SelectedFishingTemplate == "仅识别拉线（后台）" &&
                     vm.Fishing.SelectedFishingTemplate == "仅识别拉线（后台）" &&
                     !firstRun.FishingOptions.AutoPatrol && !firstRun.FishingOptions.AutoFind &&
@@ -2496,7 +2499,7 @@ internal static partial class Program
                     firstRun.ReadFishingTemplate("仅识别拉线（后台）")!.Options.StaminaVision.Region == new WindowRegion(1528, 833, 27, 46) &&
                     firstRun.ReadFishingTemplate("湖钓")!.Options.CastMotion.DragSpeed == 1200 &&
                     firstRun.BackgroundReel && firstRun.PatrolMethod == PatrolMethod.Coastline &&
-                    firstRun.FishingOptions.Coastline.DockRight == 2.3 &&
+                    firstRun.FishingOptions.Coastline.DockRight == new CoastlineOptions().DockRight &&
                     firstRun.FishingOptions.ReelVision.SegmentPixels == 20,
                     "first launch preserves built-in template defaults");
                 Check(
@@ -2507,6 +2510,20 @@ internal static partial class Program
                 firstRun.SetRegion(new(10, 20, 120, 40));
                 firstRun.SetInference(InferenceTask.Detection, new(Backend.CPU, 53));
                 firstRun.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 57));
+                vm.SelectedFishingTemplate = lakeSingleLine;
+                var singleLine = firstRun.FishingOptions;
+                Check(vm.Fishing.SelectedFishingTemplate == lakeSingleLine && !firstRun.BackgroundReel &&
+                    singleLine.PatrolMethod == PatrolMethod.WhiteLine && singleLine.AutoPatrol &&
+                    singleLine.CastMotion is { DragSpeed: 1800, Arrival: 30, ClosedLoop: true } &&
+                    singleLine.WhiteLine is { FeetX: 960, FeetY: 680, ArcStart: 103, Arc: 112 } &&
+                    singleLine.Find.PatrolRegion == new WindowRegion(200, 150, 1720, 559) &&
+                    singleLine.ReelVision.TensionRegion == new WindowRegion(400, 300, 1380, 350),
+                    "the new built-in applies the saved single-line lake parameters");
+                Check(firstRun.GetInference(InferenceTask.Detection) == new InferenceOptions(Backend.CPU, 50) &&
+                    firstRun.GetInference(InferenceTask.LineSegmentation) ==
+                        new InferenceOptions(Backend.DirectML, 50, whiteLineModel) &&
+                    firstRun.Region == new WindowRegion(10, 20, 120, 40),
+                    "the new built-in preserves both inference backends and the OCR region");
                 vm.SelectedFishingTemplate = "湖钓";
                 Check(firstRun.PatrolMethod == PatrolMethod.WhiteLine && firstRun.FishingOptions.WhiteLine.OuterRadius == 531 &&
                     firstRun.GetInference(InferenceTask.Detection) == new InferenceOptions(Backend.CPU, 50) &&
@@ -2571,7 +2588,7 @@ internal static partial class Program
 
             var upgradeStore = new PortableStore(Path.Combine(root, "version-one"));
             using var versionOne = JsonDocument.Parse("""
-                {"Fish":{"Backend":0,"Threshold":53,"Model":"user-fish.onnx"},
+                {"Fish":{"Backend":0,"Threshold":53,"Model":"fish1215.09.onnx"},
                  "Fishing":{"AutoFind":false,"Cast":false},
                  "SelectedFishingTemplate":"湖钓",
                  "Templates":{"builtinPresetVersion":1,
@@ -2581,14 +2598,49 @@ internal static partial class Program
             using (var upgraded = new WorkingSession(upgradeStore))
             {
                 var saved = upgradeStore.Read<JsonElement>("config/settings.json");
-                Check(upgraded.FishingTemplates.SequenceEqual(["海钓", "湖钓", "仅识别拉线（后台）"]) &&
+                Check(upgraded.FishingTemplates.SequenceEqual(builtinNames) &&
                     upgraded.SelectedFishingTemplate == "湖钓" &&
                     upgraded.GetInference(InferenceTask.Detection) ==
-                        new InferenceOptions(Backend.CPU, 53, "user-fish.onnx") &&
+                        new InferenceOptions(Backend.CPU, 53, "fish1215.09.onnx") &&
                     !upgraded.FishingOptions.AutoFind && !upgraded.FishingOptions.Cast &&
                     saved.GetProperty("Templates").GetProperty("builtinPresetVersion").GetInt32() == WorkingSession.BuiltinPresetVersion,
                     "version-one upgrade adds the new preset without restoring settings or changing selection");
             }
+
+            var version26Store = new PortableStore(Path.Combine(root, "version-26"));
+            var version26Settings = JsonNode.Parse(priorSettings.GetRawText())!.AsObject();
+            var version26Templates = version26Settings["Templates"]!.AsObject();
+            var version26Entries = version26Templates["templates"]!.AsArray();
+            var savedLake = version26Entries.Single(item => item!["name"]!.GetValue<string>() == "湖钓")!;
+            savedLake["params"]!["csharpPreset"]!["Options"]!["Coastline"]!["DockRight"] = 2.75;
+            var savedSingleLine = version26Entries.Single(item => item!["name"]!.GetValue<string>() == lakeSingleLine)!;
+            version26Entries.Remove(savedSingleLine);
+            version26Templates["builtinPresetVersion"] = 26;
+            version26Store.Write("config/settings.json", version26Settings);
+            using (var upgraded = new WorkingSession(version26Store))
+            {
+                Check(upgraded.FishingTemplates.SequenceEqual(builtinNames) &&
+                    upgraded.SelectedFishingTemplate == "湖钓" &&
+                    upgraded.ReadFishingTemplate("湖钓")?.Options.Coastline.DockRight == 2.75 &&
+                    upgraded.GetInference(InferenceTask.Detection).Threshold == 58,
+                    "version-26 upgrade adds only the missing built-in without replaying old migrations");
+            }
+            savedSingleLine["params"]!["csharpPreset"]!["Options"]!["ForwardMilliseconds"] = 777;
+            version26Entries.Add(savedSingleLine);
+            version26Settings["SelectedFishingTemplate"] = lakeSingleLine;
+            version26Store.Write("config/settings.json", version26Settings);
+            using (var upgraded = new WorkingSession(version26Store))
+            {
+                Check(upgraded.FishingTemplates.SequenceEqual(builtinNames) &&
+                    upgraded.SelectedFishingTemplate == lakeSingleLine &&
+                    upgraded.ReadFishingTemplate(lakeSingleLine)?.Options.ForwardMilliseconds == 777 &&
+                    upgraded.GetInference(InferenceTask.Detection).Threshold == 58,
+                    "version-26 upgrade keeps a same-name saved preset and the existing selection and parameters");
+                upgraded.DeleteFishingTemplate(lakeSingleLine);
+            }
+            using (var reopenedVersion26 = new WorkingSession(version26Store))
+                Check(!reopenedVersion26.FishingTemplates.Contains(lakeSingleLine),
+                    "removing the new built-in does not restore it after restart");
 
             var store = new PortableStore(root);
             store.Write("config/settings.json", new
@@ -2604,7 +2656,7 @@ internal static partial class Program
             using (var session = new WorkingSession(store))
             {
                 var vm = new WorkbenchViewModel(session);
-                Check(session.FishingTemplates.SequenceEqual(["旧模板", "海钓", "湖钓", "仅识别拉线（后台）"]) &&
+                Check(session.FishingTemplates.SequenceEqual(new[] { "旧模板" }.Concat(builtinNames)) &&
                     session.ReadFishingTemplate("海钓")?.Detection.Threshold == 91, "upgrade preserves a same-name user preset");
                 Check(vm.SelectedFishingTemplate == "仅识别拉线（后台）" && vm.DetectionThreshold == 53 && !vm.AutoCast,
                     "upgrade selects a default comparison without applying it to existing settings");
@@ -2626,8 +2678,9 @@ internal static partial class Program
                 vm.SaveAsFishingTemplate.Execute(null);
                 Check(promptInitial == "" && vm.SelectedFishingTemplate == "新模板" &&
                     vm.TemplateDifferences.Count == 0, "save as prompts for a name and snapshots current settings");
-                session.SetInference(InferenceTask.LineSegmentation, new(Backend.DirectML, 73, "baixian_n_960.onnx"));
-                Check(vm.TemplateDifferences.Any(item => item.Name == "寻路 · 推理设备"), "line route is compared independently");
+                session.SetInference(InferenceTask.LineSegmentation, new(Backend.CPU, 73, whiteLineModel));
+                Check(vm.TemplateDifferences.Any(item => item.Name == "寻路 · 推理设备") &&
+                    vm.TemplateDifferences.All(item => item.Name != "找鱼 · 推理设备"), "line route is compared independently");
                 vm.SaveFishingTemplate.Execute(null);
                 Check(vm.TemplateSaveStatus == "模板已保存" && vm.TemplateDifferences.Count == 0,
                     "saving current settings directly updates the selected template and shows a success status");
@@ -2649,7 +2702,7 @@ internal static partial class Program
                     "duplicate save-as name is reported");
             }
             using var reopened = new WorkingSession(store);
-            Check(reopened.ReadFishingTemplate("改名后")?.Line == new InferenceOptions(Backend.DirectML, 73, "baixian_n_960.onnx"),
+            Check(reopened.ReadFishingTemplate("改名后")?.Line == new InferenceOptions(Backend.CPU, 73, whiteLineModel),
                 "overwritten template round-trips across restarts");
             var restoredVm = new WorkbenchViewModel(reopened);
             Check(restoredVm.SelectedFishingTemplate == "改名后", "the renamed selection persists");
@@ -2669,7 +2722,7 @@ internal static partial class Program
             };
             restoredVm.DeleteFishingTemplate.Execute(null);
             Check(deletePromptTemplate == "改名后" &&
-                reopened.FishingTemplates.SequenceEqual(["旧模板", "海钓", "湖钓", "仅识别拉线（后台）"]),
+                reopened.FishingTemplates.SequenceEqual(new[] { "旧模板" }.Concat(builtinNames)),
                 "confirmed delete removes only the selected template");
             Check(restoredVm.SelectedFishingTemplate == "仅识别拉线（后台）" &&
                 reopened.GetInference(InferenceTask.LineSegmentation).Threshold == 73,
@@ -2677,7 +2730,7 @@ internal static partial class Program
             reopened.DeleteFishingTemplate("湖钓");
             reopened.SetFishingOptions(reopened.FishingOptions with { AutoFind = false });
             using var afterDelete = new WorkingSession(store);
-            Check(afterDelete.FishingTemplates.SequenceEqual(["旧模板", "海钓", "仅识别拉线（后台）"]) &&
+            Check(afterDelete.FishingTemplates.SequenceEqual(["旧模板", "海钓", "仅识别拉线（后台）", lakeSingleLine]) &&
                 !afterDelete.FishingOptions.AutoFind,
                 "deleted built-in template stays deleted and the find switch persists");
             var document = store.Read<JsonElement>("config/settings.json");
