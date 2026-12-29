@@ -71,7 +71,8 @@ internal enum FriendlyDailyWaypointKey { Shift, Forward, Right, Left }
 internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest,
     Func<CapturedFrame, int, int, CancellationToken, bool> tryMove,
     Func<FriendlyDailyWaypointKey, CapturedFrame?, bool>? setKey = null,
-    TimeProvider? timeProvider = null, Func<bool>? chooseLeftSidestep = null)
+    TimeProvider? timeProvider = null, Func<bool>? chooseLeftSidestep = null,
+    Func<bool>? chooseForwardPause = null)
 {
     private const int StepMilliseconds = 8;
     private const int InitialDownReferenceSpeed = 900;
@@ -79,6 +80,7 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
     private const int SidestepDelaySeconds = 10;
     private const int SidestepHoldSeconds = 3;
     private const int SidestepRestSeconds = 2;
+    private const int SidestepsBeforeForwardPause = 5;
     internal static readonly TimeSpan FrameLifetime = TimeSpan.FromMilliseconds(180);
     private static readonly TimeSpan ShiftTapDuration = TimeSpan.FromMilliseconds(35);
     private static readonly TimeSpan StartShiftDelay = TimeSpan.FromMilliseconds(300);
@@ -86,10 +88,13 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
     private readonly object forwardGate = new();
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly Func<bool> chooseLeft = chooseLeftSidestep ?? (static () => Random.Shared.Next(2) == 0);
+    private readonly Func<bool> pauseForward = chooseForwardPause ?? (static () => Random.Shared.Next(2) == 0);
     private long? forwardStartedAt;
     private long sidestepReadyAt;
     private long? sidestepReleaseAt;
+    private int sidestepCount;
     private bool forwardHeld;
+    private bool forwardPausedForSidestep;
     private FriendlyDailyWaypointKey? sidestepHeldKey;
     private bool releasePending;
     private bool shiftReleasePending;
@@ -99,6 +104,8 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
         lock (forwardGate)
         {
             sidestepReleaseAt = null;
+            sidestepCount = 0;
+            forwardPausedForSidestep = false;
             ReleaseSidestep();
             if (forwardHeld && setKey!(FriendlyDailyWaypointKey.Forward, null))
                 forwardHeld = false;
@@ -116,6 +123,7 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
         {
             sidestepReadyAt = SidestepDeadline(SidestepDelaySeconds);
             sidestepReleaseAt = null;
+            sidestepCount = 0;
             ReleaseSidestep();
         }
     }
@@ -134,13 +142,21 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
                 sidestepReadyAt = SidestepDeadline(SidestepRestSeconds);
             }
         }
-        else if (now >= sidestepReadyAt)
+        else if (forwardHeld && now >= sidestepReadyAt)
         {
             var key = chooseLeft() ? FriendlyDailyWaypointKey.Left : FriendlyDailyWaypointKey.Right;
             if (setKey!(key, frame))
             {
                 sidestepHeldKey = key;
                 sidestepReleaseAt = SidestepDeadline(SidestepHoldSeconds);
+                if (sidestepCount < SidestepsBeforeForwardPause)
+                    sidestepCount++;
+                else if (pauseForward() && setKey(FriendlyDailyWaypointKey.Forward, null))
+                {
+                    forwardHeld = false;
+                    forwardPausedForSidestep = true;
+                    forwardStartedAt = null;
+                }
             }
         }
     }
@@ -154,8 +170,7 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
 
     private long SidestepDeadline(int seconds) => clock.GetTimestamp() + seconds * clock.TimestampFrequency;
 
-    // Both callers hold the navigation input gate for the entire tap.
-    internal async Task<bool> TapShiftAsync(CapturedFrame frame, CancellationToken ct)
+    private async Task<bool> TapShiftAsync(CapturedFrame frame, CancellationToken ct)
     {
         if (setKey is null)
             return false;
@@ -188,7 +203,7 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
         {
             if (releasePending || shiftReleasePending)
                 return false;
-            if (!forwardHeld)
+            if (!forwardHeld && !forwardPausedForSidestep)
             {
                 if (!setKey(FriendlyDailyWaypointKey.Forward, frame))
                     return false;
@@ -198,6 +213,15 @@ internal sealed class FriendlyDailyWaypointAlignment(Func<CapturedFrame?> latest
                 return true;
             }
             UpdateSidestep(frame);
+            if (forwardPausedForSidestep)
+            {
+                if (!sidestepHeldKey.HasValue && setKey(FriendlyDailyWaypointKey.Forward, frame))
+                {
+                    forwardHeld = true;
+                    forwardPausedForSidestep = false;
+                }
+                return true;
+            }
             if (forwardStartedAt is not { } started || Stopwatch.GetElapsedTime(started) < StartShiftDelay)
                 return true;
         }

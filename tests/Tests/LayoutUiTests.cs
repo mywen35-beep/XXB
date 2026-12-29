@@ -94,19 +94,19 @@ internal static partial class Program
         var specialHeader = Header("专属");
         var clear = FindVisual<Button>(row, button => AutomationProperties.GetName(button) == "清除礼物截图")
             ?? throw new InvalidOperationException("The Clear Gift button was not rendered.");
-        var chatGiftGap = Left(steps[1]) - Right(steps[0]);
+        double ChatGiftGap() => Left(steps[1]) - Right(chatSettings);
         bool NeighborGapFits() => Left(steps[0]) - Right(picker) is >= 16 and <= 20;
         bool RemoveAtRowEnd() => Right(steps[2]) <= Left(remove) &&
             Math.Abs(Right(remove) - Right(row)) <= 1 && Right(remove) <= pageScroll.ViewportWidth + 1;
         Check(steps.Select(step => step.Content).SequenceEqual(new[] { "闲聊", "礼物", "好运猜石" }) &&
             steps[2].Visibility == Visibility.Visible &&
-            NeighborGapFits() && chatGiftGap is >= 20 and <= 28 &&
-            Right(steps[0]) <= Left(chatSettings) && Right(chatSettings) <= Left(steps[1]) &&
+            NeighborGapFits() && ChatGiftGap() is >= 26 and <= 30 &&
+            Right(steps[0]) <= Left(chatSettings) && Math.Abs(Top(steps[0]) - Top(steps[1])) <= 1 &&
             (Right(steps[1]) < Left(giftPage) || Top(giftPage) >= Top(steps[1]) + steps[1].ActualHeight - 1) &&
             Right(giftPage) < Left(capture) &&
             Right(capture) <= Left(clear) && Right(clear) <= Left(steps[2]) &&
             RemoveAtRowEnd(),
-            $"compact gift controls fit (chat/gift gap {chatGiftGap}, gift right {Right(steps[1])}, " +
+            $"compact gift controls fit (gear/gift gap {ChatGiftGap()}, gift right {Right(steps[1])}, " +
             $"chat right {Right(steps[0])}, gear {Left(chatSettings)}-{Right(chatSettings)}, gift left {Left(steps[1])}, " +
             $"page {Left(giftPage)}-{Right(giftPage)}, capture {Left(capture)}-{Right(capture)}, " +
             $"clear {Left(clear)}-{Right(clear)}, special {Left(steps[2])}-{Right(steps[2])}, " +
@@ -122,8 +122,9 @@ internal static partial class Program
             var specialGap = Left(steps[2]) - Right(clear);
             Check(HeadersAlign() && NeighborGapFits() && RemoveAtRowEnd() &&
                 Right(steps[1]) < Left(giftPage) && Math.Abs(Top(giftPage) - Top(steps[1])) <= 1 &&
-                specialGap is >= 16 and <= 34,
-                $"the columns are spaced and remove stays at the row end at width {width} (special gap {specialGap})");
+                Math.Abs(ChatGiftGap() - specialGap) <= 2,
+                $"the gaps match and remove stays at the row end at width {width} " +
+                $"(gear/gift gap {ChatGiftGap()}, clear/special gap {specialGap})");
         }
         window.Width = window.MinWidth;
         window.UpdateLayout();

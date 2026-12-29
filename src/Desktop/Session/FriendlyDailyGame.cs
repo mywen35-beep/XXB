@@ -17,6 +17,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private const ushort ScanM = 0x32;
     private static readonly WindowRegion TextArea = WindowRegion.FromEdges(1320, 100, 1660, 700);
     private static readonly WindowRegion PromptArea = WindowRegion.FromEdges(1327, 640, 1515, 700);
+    private static readonly WindowRegion TrafficQuizAnswerArea = WindowRegion.FromEdges(1330, 430, 1785, 760);
     private static readonly WindowRegion HeartArea = WindowRegion.FromEdges(1200, 400, 1287, 600);
     private static readonly WindowRegion MapNameArea = WindowRegion.FromEdges(1600, 510, 1800, 566);
     private static readonly WindowRegion MapUnavailableArea = WindowRegion.FromEdges(777, 248, 1137, 300);
@@ -57,7 +58,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
 
     public FriendlyDailyGame(Func<CapturedFrame?> latest, Func<bool> safeMode,
         IReadOnlyDictionary<string, byte[]> giftTemplates, bool navigate, CancellationToken ct,
-        WindowRegion? dialogueRegion = null, bool enableSpecial = false, bool enableStoneGuess = false)
+        WindowRegion? dialogueRegion = null, bool enableDollExchange = false, bool enableStoneGuess = false)
     {
         this.latest = latest;
         this.safeMode = safeMode;
@@ -74,7 +75,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             giftListClose = Own(CreateGiftListCloseSearch(friendlyAssets));
             if (navigate)
                 navigationSpace = Own(CreateNavigationSpaceSearch(friendlyAssets));
-            if (enableSpecial || enableStoneGuess)
+            if (enableDollExchange || enableStoneGuess)
             {
                 dollExchangeClose = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.DollExchangeClose));
                 specialResourceMissing = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.DollCardMissing));
@@ -161,12 +162,22 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         if (results.Count == 0)
             return [];
         using var image = prompt ? null : FishingVision.NativeImage(frame);
+        return MapText(frame, results, cleanDialogue: !prompt, image, ct);
+    }
+
+    public IReadOnlyList<FriendlyDailyText> ReadTrafficQuizAnswers(CapturedFrame frame, CancellationToken ct) =>
+        MapText(frame, dialogueOcr.Recognize(frame, TrafficQuizAnswerArea, WhiteText, ct),
+            cleanDialogue: true, image: null, ct);
+
+    private static IReadOnlyList<FriendlyDailyText> MapText(CapturedFrame frame, IReadOnlyList<HsvOcrResult> results,
+        bool cleanDialogue, Mat? image, CancellationToken ct)
+    {
         var found = new List<FriendlyDailyText>();
         foreach (var result in results)
         {
             ct.ThrowIfCancellationRequested();
             var rect = result.Bounds;
-            var text = prompt ? result.Text : CleanDialogueText(result.Text);
+            var text = cleanDialogue ? CleanDialogueText(result.Text) : result.Text;
             if (string.IsNullOrWhiteSpace(text) ||
                 (image is not null && !HasDarkBackground(image, rect)) ||
                 !CaptureCoordinateMapper.TryMapFramePointToReference(frame,

@@ -3,7 +3,7 @@
                     xmlns:sys="clr-namespace:System;assembly=mscorlib"
                     xmlns:controls="clr-namespace:XXB.Desktop.Controls">
     <GridLength x:Key="FriendlyDailyNeighborColumn">96</GridLength>
-    <sys:Double x:Key="FriendlyDailyStepsMaxWidth">362</sys:Double>
+    <sys:Double x:Key="FriendlyDailyStepsMaxWidth">389</sys:Double>
     <GridLength x:Key="FriendlyDailySpecialColumn">96</GridLength>
     <GridLength x:Key="FriendlyDailyRemoveColumn">36</GridLength>
     <Thickness x:Key="FriendlyDailyStepsInset">18,0,4,0</Thickness>
@@ -93,7 +93,7 @@
                                                       VerticalAlignment="Center" />
                                             <ToggleButton x:Name="ChatSettings" Content="&#xE713;"
                                                           Style="{StaticResource CaptionToggle}" Width="22" Height="26"
-                                                          Margin="1,0" VerticalAlignment="Center"
+                                                          Margin="1,0,27,0" VerticalAlignment="Center"
                                                           ToolTip="闲聊设置" AutomationProperties.Name="闲聊设置"
                                                           AutomationProperties.AutomationId="FriendlyDailyChatSettings" />
                                             <Popup x:Name="ChatSettingsPopup" Placement="Bottom"

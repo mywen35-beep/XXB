@@ -54,12 +54,13 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         results[name] = result;
     }
 
-    internal static string SpecialStatus(FriendlyDailySpecialOutcome outcome, bool stoneGuess) => outcome switch
+    internal static string SpecialStatus(FriendlyDailySpecialOutcome outcome, FriendlyDailyNeighbor neighbor) => outcome switch
     {
         FriendlyDailySpecialOutcome.Completed => "本次完成",
-        FriendlyDailySpecialOutcome.FallbackChat => stoneGuess ? "未见猜石选项，已闲聊兜底" : "未见兑换选项，已闲聊兜底",
-        FriendlyDailySpecialOutcome.NotEnoughResources => stoneGuess ? "石头不足" : "兑换卡不足",
-        FriendlyDailySpecialOutcome.Unconfirmed => stoneGuess ? "石头状态未确认" : "兑换卡状态未确认",
+        FriendlyDailySpecialOutcome.FallbackChat when neighbor.IsTrafficQuiz => "未见问答选项，已闲聊兜底",
+        FriendlyDailySpecialOutcome.FallbackChat => neighbor.IsStoneGuess ? "未见猜石选项，已闲聊兜底" : "未见兑换选项，已闲聊兜底",
+        FriendlyDailySpecialOutcome.NotEnoughResources => neighbor.IsStoneGuess ? "石头不足" : "兑换卡不足",
+        FriendlyDailySpecialOutcome.Unconfirmed => neighbor.IsStoneGuess ? "石头状态未确认" : "兑换卡状态未确认",
         _ => "未完成"
     };
 
@@ -75,7 +76,7 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
                 null => "关闭 · 无专属",
                 var label when !neighbor.Special => $"{label}\n关闭 · 未执行",
                 var label when !neighbor.SupportsSpecial => $"{label}\n开启 · 未实现",
-                var label => $"{label}\n开启 · {SpecialStatus(specialOutcome, neighbor.IsStoneGuess)}"
+                var label => $"{label}\n开启 · {SpecialStatus(specialOutcome, neighbor)}"
             };
             return new FriendlyDailyResultRow(neighbor.Name, chatStatus,
                 Format(neighbor.Gift, gift), special);

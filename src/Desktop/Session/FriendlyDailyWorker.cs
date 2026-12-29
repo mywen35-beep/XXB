@@ -9,8 +9,10 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
     int ChatCount = 1)
 {
     public bool HasImplementedStep => Chat || Gift || (Special && SupportsSpecial);
+    internal bool IsDollExchange => Name == "绵朵莉";
     internal bool IsStoneGuess => Name == "热贝尔";
-    internal bool SupportsSpecial => IsStoneGuess || Name == "绵朵莉";
+    internal bool IsTrafficQuiz => Name == "哈佩诺";
+    internal bool SupportsSpecial => IsDollExchange || IsStoneGuess || IsTrafficQuiz;
     internal bool RepeatsChat => Chat && ChatCount > 1;
     internal string? SpecialLabel => Name switch
     {
@@ -38,6 +40,7 @@ internal interface IFriendlyDailyGame
 {
     CapturedFrame? LatestFrame { get; }
     IReadOnlyList<FriendlyDailyText> ReadText(CapturedFrame frame, bool prompt, CancellationToken ct);
+    IReadOnlyList<FriendlyDailyText> ReadTrafficQuizAnswers(CapturedFrame frame, CancellationToken ct);
     FriendlyDailyPoint? Find(CapturedFrame frame, FriendlyDailyImage image, string neighbor,
         CancellationToken ct);
     Task<bool> ActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point,
@@ -65,6 +68,7 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan SpecialResourceCheck { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan SpecialClickInterval { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan StoneRevealDelay { get; init; } = TimeSpan.FromSeconds(7);
+    public TimeSpan TrafficQuizConfirmDelay { get; init; } = TimeSpan.FromMilliseconds(700);
     public TimeSpan FramePoll { get; init; } = TimeSpan.FromMilliseconds(25);
 }
 
@@ -76,11 +80,12 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     Func<CapturedFrame, CancellationToken, FriendlyDailyPreludeRoute>? readPreludeRoute = null,
     Func<string, CancellationToken, Task>? resetAfterHouseVisit = null) : IDisposable
 {
-    private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess }
+    private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz }
+
+    private static readonly string[] TrafficQuizKeywords = ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向"];
 
     private readonly FriendlyDailyTiming timing = timing ?? new();
     private readonly SemaphoreSlim inputGate = new(1);
-    private readonly Queue<long> pendingJumpShifts = new();
     private long notBefore;
     private long waypointNotBefore = long.MaxValue;
     private long selectedWaypointAt = long.MaxValue;
@@ -263,7 +268,6 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     }
                     else if (pressed && ++misses >= 2)
                         pressed = false;
-                    await TryTapJumpShiftAsync(frame, readyAt);
                 }
             }
             await Task.Delay(timing.FramePoll, ct);
@@ -283,27 +287,9 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     !await game.ActAsync(frame, FriendlyDailyAction.Space, default, ct))
                     return false;
 
-                pendingJumpShifts.Enqueue(After(TimeSpan.FromSeconds(1.5)));
                 waypoint!.OnNavigationJump();
                 log("寻路：识别到空格提示，已按空格");
                 return true;
-            }
-            finally { inputGate.Release(); }
-        }
-
-        async Task TryTapJumpShiftAsync(CapturedFrame frame, long readyAt)
-        {
-            if (!inputGate.Wait(0))
-                return;
-            try
-            {
-                if (!pendingJumpShifts.TryPeek(out var due) ||
-                    frame.CapturedContentTimestamp < due || !IsCurrent(frame, readyAt))
-                    return;
-
-                pendingJumpShifts.Dequeue();
-                var tapped = await waypoint!.TapShiftAsync(frame, ct);
-                log(tapped ? "寻路：跳跃后已短按 Shift" : "寻路：跳跃后未能短按 Shift");
             }
             finally { inputGate.Release(); }
         }
@@ -515,14 +501,25 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         {
             var step = neighbor.SpecialLabel!;
             var stoneGuess = neighbor.IsStoneGuess;
+            var choice = neighbor.IsTrafficQuiz ? MenuChoice.TrafficQuiz :
+                stoneGuess ? MenuChoice.StoneGuess : MenuChoice.DollExchange;
             await PreludeAsync(name, step, Timeout.InfiniteTimeSpan, timing.PromptRepeat,
                 alreadyInteracted: fromPrompt && !neighbor.Chat && !neighbor.Gift, ct);
             FriendlyDailySpecialOutcome outcome;
-            if (await ChooseMenuAsync(name, stoneGuess ? MenuChoice.StoneGuess : MenuChoice.DollExchange, ct))
+            if (await ChooseMenuAsync(name, choice, ct))
             {
-                outcome = await RunSpecialActivityAsync(name, step, stoneGuess, ct);
-                if (!stoneGuess && outcome == FriendlyDailySpecialOutcome.Completed)
+                if (choice == MenuChoice.TrafficQuiz)
+                {
+                    await SelectTrafficQuizAnswerAsync(name, step, ct);
                     await DialogueAsync(name, step, ct);
+                    outcome = FriendlyDailySpecialOutcome.Completed;
+                }
+                else
+                {
+                    outcome = await RunSpecialActivityAsync(name, step, stoneGuess, ct);
+                    if (!stoneGuess && outcome == FriendlyDailySpecialOutcome.Completed)
+                        await DialogueAsync(name, step, ct);
+                }
             }
             else
             {
@@ -531,7 +528,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 outcome = FriendlyDailySpecialOutcome.FallbackChat;
             }
             runReport?.RecordSpecial(name, outcome);
-            log($"{name}：{step} · {FriendlyDailyRunReport.SpecialStatus(outcome, stoneGuess)}");
+            log($"{name}：{step} · {FriendlyDailyRunReport.SpecialStatus(outcome, neighbor)}");
         }
         ct.ThrowIfCancellationRequested();
         neighborCompleted?.Invoke(name);
@@ -708,6 +705,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             MenuChoice.Gift => ("送礼", "「聊」或「礼」"),
             MenuChoice.DollExchange => ("玩偶兑换", "「聊」、「换」或「玩偶」"),
             MenuChoice.StoneGuess => ("好运猜石", "「聊」、「石」或「好运」"),
+            MenuChoice.TrafficQuiz => ("交通问答", "「聊」、「交通」或「问答」"),
             _ => ("闲聊", "「聊」")
         };
         return WithinAsync(timing.OpenDialogue, $"{name}：未找到互动菜单的{options}", async token =>
@@ -729,6 +727,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                         item.Text.Contains("玩偶", StringComparison.Ordinal))),
                     MenuChoice.StoneGuess => First(text.Where(item => item.Text.Contains('石') ||
                         item.Text.Contains("好运", StringComparison.Ordinal))),
+                    MenuChoice.TrafficQuiz => First(text.Where(item => item.Text.Contains("交通", StringComparison.Ordinal) ||
+                        item.Text.Contains("问答", StringComparison.Ordinal))),
                     _ => null
                 };
                 if (preferred is { } selected)
@@ -758,6 +758,29 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 }
             }
         }, ct);
+    }
+
+    private async Task SelectTrafficQuizAnswerAsync(string name, string step, CancellationToken ct)
+    {
+        phase($"{name}：搜索{step}答案");
+        using var keys = BeginKeys(name, ct);
+        while (true)
+        {
+            var scan = await keys.NextAsync(ct);
+            var answers = game.ReadTrafficQuizAnswers(scan.Frame, ct)
+                .Where(item => TrafficQuizKeywords.Any(keyword => item.Text.Contains(keyword, StringComparison.Ordinal)))
+                .ToArray();
+            if (answers.Length > 0)
+            {
+                var answer = answers[Random.Shared.Next(answers.Length)];
+                if (await TryActAsync(scan.Frame, FriendlyDailyAction.Click, answer.Center, ct))
+                    break;
+            }
+            else if (scan.SpaceVisible)
+                await scan.SendAsync(FriendlyDailyAction.Space, ct);
+        }
+
+        await ClickAfterIntervalAsync(name, step, keys, new(1560, 830), timing.TrafficQuizConfirmDelay, ct);
     }
 
     private async Task<FriendlyDailySpecialOutcome> RunSpecialActivityAsync(string name, string step,
@@ -831,33 +854,34 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         if (stoneGuess)
         {
             phase($"{name}：猜石开石");
-            await ClickAfterIntervalAsync(new(770, 615));
+            await ClickAfterIntervalAsync(name, step, keys, new(770, 615), timing.SpecialClickInterval, ct);
             await OpenStoneResultAsync(name, step, keys, ct);
         }
         else
         {
             phase($"{name}：兑换玩偶");
-            await ClickAfterIntervalAsync(new(250, 250));
-            await ClickAfterIntervalAsync(new(1738, 1000));
+            await ClickAfterIntervalAsync(name, step, keys, new(250, 250), timing.SpecialClickInterval, ct);
+            await ClickAfterIntervalAsync(name, step, keys, new(1738, 1000), timing.SpecialClickInterval, ct);
         }
         return FriendlyDailySpecialOutcome.Completed;
+    }
 
-        Task ClickAfterIntervalAsync(FriendlyDailyPoint point)
+    private Task ClickAfterIntervalAsync(string name, string step, KeyWindow keys, FriendlyDailyPoint point,
+        TimeSpan interval, CancellationToken ct)
+    {
+        var readyAt = After(interval);
+        return WithinAsync(timing.InputWait, $"{name}：无法在目标窗口执行{step}", async token =>
         {
-            var readyAt = After(timing.SpecialClickInterval);
-            return WithinAsync(timing.InputWait, $"{name}：无法在目标窗口执行{step}", async token =>
+            while (true)
             {
-                while (true)
-                {
-                    var scan = await keys.NextAsync(token);
-                    if (scan.Frame.CapturedContentTimestamp >= readyAt &&
-                        await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, token))
-                        return true;
-                    if (scan.SpaceVisible)
-                        await scan.SendAsync(FriendlyDailyAction.Space, token);
-                }
-            }, ct);
-        }
+                var scan = await keys.NextAsync(token);
+                if (scan.Frame.CapturedContentTimestamp >= readyAt &&
+                    await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, token))
+                    return true;
+                if (scan.SpaceVisible)
+                    await scan.SendAsync(FriendlyDailyAction.Space, token);
+            }
+        }, ct);
     }
 
     private async Task OpenStoneResultAsync(string name, string step, KeyWindow keys, CancellationToken ct)
@@ -1020,8 +1044,6 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     Volatile.Write(ref waypointNotBefore, resumeAt);
                 return false;
             }
-            if (action == FriendlyDailyAction.Interact)
-                pendingJumpShifts.Clear();
             // Repeated prelude taps invalidate older frames without stalling the visual loop.
             Volatile.Write(ref notBefore, After(settle ? timing.Settle : TimeSpan.Zero));
             return true;
@@ -1035,7 +1057,6 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         try
         {
             Volatile.Write(ref waypointNotBefore, long.MaxValue);
-            pendingJumpShifts.Clear();
             if (waypoint?.StopWalking() == false)
                 throw new InvalidOperationException("友邻寻路：无法松开导航按键，已停止切换追踪点。");
         }
