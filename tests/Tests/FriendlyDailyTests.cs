@@ -128,7 +128,7 @@ public sealed class FriendlyDailyTests
         FriendlyDailyNeighbor[] neighbors =
         [
             new("热贝尔", Chat: true, Gift: true),
-            new("多杰郎", Special: true),
+            new("蛮蛮", Special: true),
             new("云果", Chat: true)
         ];
         var report = new FriendlyDailyRunReport(neighbors);
@@ -141,7 +141,7 @@ public sealed class FriendlyDailyTests
         {
             Assert.That(summary, Is.EqualTo("已处理 2 位友邻，跳过 1 位"));
             Assert.That(logs.Where(message => message.Contains("尚未实现的")),
-                Is.EqualTo(new[] { "多杰郎：已跳过尚未实现的「买帽子」" }));
+                Is.EqualTo(new[] { "蛮蛮：已跳过尚未实现的「切磋」" }));
             Assert.That(game.Inputs.Where(x => x.Action == FriendlyDailyAction.Interact).Select(x => x.Name),
                 Is.EqualTo(new[] { "热贝尔", "热贝尔", "云果" }));
             Assert.That(game.Inputs.Where(x => x.At == Scene.Prelude && x.Action == FriendlyDailyAction.Click)
@@ -163,7 +163,7 @@ public sealed class FriendlyDailyTests
             Assert.That(report.GetRows(), Is.EqualTo(new FriendlyDailyResultRow[]
             {
                 new("热贝尔", "开启 · 本次完成", "开启 · 未见送礼选项", "好运猜石\n关闭 · 未执行"),
-                new("多杰郎", "关闭 · 未执行", "关闭 · 未执行", "买帽子\n开启 · 未实现"),
+                new("蛮蛮", "关闭 · 未执行", "关闭 · 未执行", "切磋\n开启 · 未实现"),
                 new("云果", "开启 · 本次完成", "关闭 · 未执行", "关闭 · 无专属")
             }));
         });
@@ -1821,6 +1821,64 @@ public sealed class FriendlyDailyTests
         Assert.That(report.GetRows().Single().Special, Does.Contain("未完成"));
     }
 
+    [TestCase("想买一顶", true)]
+    [TestCase("看看帽子", true)]
+    [TestCase("换玩偶", false)]
+    public async Task HatPurchaseUsesSharedPreludeAndCompletesAfterDialogueOrFallsBack(string menuText, bool matches)
+    {
+        const string name = "多杰郎";
+        FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
+        var report = new FriendlyDailyRunReport(neighbors);
+        var completed = new List<string>();
+        var game = new Game([name])
+        {
+            SpecialMenuText = menuText,
+            SpecialMenuOpensDialogue = true,
+            DialogueSpacesRequired = 2
+        };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast, completed.Add, runReport: report);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await worker.RunAsync(neighbors, stop.Token);
+
+        Assert.That(completed, Is.EqualTo(new[] { name }));
+        Assert.That(game.Inputs.Count(x => x.Action == FriendlyDailyAction.Interact), Is.EqualTo(1));
+        Assert.That(game.Inputs.Single(x => x.At == Scene.Heart && x.Action == FriendlyDailyAction.Click).Point,
+            Is.EqualTo(new FriendlyDailyPoint(1400, 500)));
+        Assert.That(game.Inputs.Single(x => x.At == Scene.Menu && x.Action == FriendlyDailyAction.Click).Point,
+            Is.EqualTo(new FriendlyDailyPoint(1420, matches ? 260 : 200)));
+        Assert.That(game.Inputs.Where(x => x.At == Scene.Dialogue).Select(x => x.Action),
+            Is.EqualTo(new[] { FriendlyDailyAction.Space, FriendlyDailyAction.Space, FriendlyDailyAction.Click }));
+        Assert.That(report.GetRows().Single(), Is.EqualTo(new FriendlyDailyResultRow(name,
+            matches ? "关闭 · 未执行" : "关闭 · 兜底完成", "关闭 · 未执行",
+            matches ? "买帽子\n开启 · 本次完成" : "买帽子\n开启 · 未见买帽子选项，已闲聊兜底")));
+    }
+
+    [Test]
+    public void HatPurchaseDoesNotCompleteWhenTheDialogueStaysOpen()
+    {
+        const string name = "多杰郎";
+        FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
+        var report = new FriendlyDailyRunReport(neighbors);
+        var completed = new List<string>();
+        var game = new Game([name])
+        {
+            SpecialMenuText = "买帽子",
+            SpecialMenuOpensDialogue = true,
+            DialogueNeverCloses = true
+        };
+        var timing = Fast with { FinishDialogue = TimeSpan.FromMilliseconds(150) };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, timing, completed.Add, runReport: report);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var error = Assert.ThrowsAsync<TimeoutException>(() => worker.RunAsync(neighbors, stop.Token));
+
+        Assert.That(error!.Message, Is.EqualTo($"{name}：买帽子对话未结束"));
+        Assert.That(game.Inputs.Any(x => x is { At: Scene.Dialogue, Action: FriendlyDailyAction.Click }), Is.True);
+        Assert.That(completed, Is.Empty);
+        Assert.That(report.GetRows().Single().Special, Is.EqualTo("买帽子\n开启 · 未完成"));
+    }
+
     [TestCase("探")]
     [TestCase("制定探险计划")]
     [TestCase("问答")]
@@ -2193,7 +2251,7 @@ public sealed class FriendlyDailyTests
         Assert.That(options.Neighbors.Select(row => row.Name), Is.EqualTo(names));
         Assert.That(options.Neighbors.Select(row => row.SpecialLabel), Is.EqualTo(new[]
         {
-            "好运猜石", "探险", null, null, null, "买帽子", "交通问答", null, "对决", "玩偶兑换"
+            "好运猜石", "探险", null, null, null, "买帽子", "交通问答", null, "切磋", "玩偶兑换"
         }));
         Assert.That(options.Neighbors.Where(row => row.Special).Select(row => row.Name),
             Is.EqualTo(new[] { "热贝尔", "萨飞里", "多杰郎", "哈佩诺", "蛮蛮", "绵朵莉" }));
@@ -2414,6 +2472,7 @@ public sealed class FriendlyDailyTests
         private Scene scene;
         public bool GiftMenu { get; init; }
         public string? SpecialMenuText { get; init; }
+        public bool SpecialMenuOpensDialogue { get; init; }
         public Func<int, IReadOnlyList<FriendlyDailyText>>? TrafficQuizAnswers { get; init; }
         public Func<int, bool>? IsExpeditionScreenshotVisible { get; init; }
         public Func<CapturedFrame, bool>? IsDollCardMissing { get; init; }
@@ -2693,7 +2752,7 @@ public sealed class FriendlyDailyTests
                         Scene.TrafficQuizIntro,
                     (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 260 && IsExpeditionScreenshotVisible is not null =>
                         Scene.ExpeditionIntro,
-                    (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 260 => Scene.DollIntro,
+                    (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 260 && !SpecialMenuOpensDialogue => Scene.DollIntro,
                     (Scene.Menu, FriendlyDailyAction.Click) => Scene.Dialogue,
                     (Scene.DollIntro, FriendlyDailyAction.Space) => Scene.DollExchange,
                     (Scene.DollExchange, FriendlyDailyAction.Click) when point.X == 1832 => CompleteDialogue(),

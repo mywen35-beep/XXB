@@ -257,7 +257,7 @@ internal static partial class Program
             var first = Guid.NewGuid();
             var second = Guid.NewGuid();
             session.SetFriendlyDailyNeighbors([
-                new("萨飞里", ExpeditionScreenshots: new(first, second, null)), new("热贝尔")
+                new("萨飞里", ExpeditionScreenshots: new(first, second, null)), new("蛮蛮", Special: true)
             ]);
             var workbench = new WorkbenchViewModel(session);
             var content = new ContentPresenter
@@ -283,6 +283,13 @@ internal static partial class Program
                     gears[0].TranslatePoint(new Point(), content).X &&
                     right <= remove.TranslatePoint(new Point(), content).X,
                     $"the expedition gear fits between the checkbox and remove button at width {width}");
+
+                var sparring = FindVisual<CheckBox>(content, item => Equals(item.Content, "切磋（未实装）"))!;
+                var sparringText = FindVisual<TextBlock>(sparring, text => text.Text == "切磋（未实装）")!;
+                var sparringColumn = (FrameworkElement)VisualTreeHelper.GetParent(sparring);
+                Check(sparring.IsChecked == true && sparringText.ActualHeight > sparringText.FontSize * 1.5 &&
+                    sparring.ActualWidth <= sparringColumn.ActualWidth + 1,
+                    $"the unimplemented sparring label wraps inside its column at width {width}");
 
                 var popup = FindVisual<Popup>(content, value => ReferenceEquals(value.PlacementTarget, gears[0]))!;
                 var panel = (FrameworkElement)popup.Child;

@@ -165,7 +165,13 @@
                                                 VerticalAlignment="Center">
                                         <CheckBox Content="{Binding SpecialLabel}" IsChecked="{Binding Special}"
                                                   Visibility="{Binding HasSpecial, Converter={StaticResource VisibleWhen}}"
-                                                  VerticalAlignment="Center" ToolTip="{Binding SpecialToolTip}" />
+                                                  VerticalAlignment="Center" ToolTip="{Binding SpecialToolTip}">
+                                            <CheckBox.ContentTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" MaxWidth="58" TextWrapping="Wrap" />
+                                                </DataTemplate>
+                                            </CheckBox.ContentTemplate>
+                                        </CheckBox>
                                         <ToggleButton x:Name="ExpeditionSettings" Content="&#xE713;"
                                                       Style="{StaticResource CaptionToggle}" Width="22" Height="26"
                                                       Margin="1,0,0,0" VerticalAlignment="Center"

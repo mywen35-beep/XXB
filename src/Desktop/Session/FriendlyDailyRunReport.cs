@@ -61,6 +61,7 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         FriendlyDailySpecialOutcome.Completed => "本次完成",
         FriendlyDailySpecialOutcome.FallbackChat when neighbor.IsTrafficQuiz => "未见问答选项，已闲聊兜底",
         FriendlyDailySpecialOutcome.FallbackChat when neighbor.IsExpedition => "未见探险选项，已闲聊兜底",
+        FriendlyDailySpecialOutcome.FallbackChat when neighbor.IsHatPurchase => "未见买帽子选项，已闲聊兜底",
         FriendlyDailySpecialOutcome.FallbackChat => neighbor.IsStoneGuess ? "未见猜石选项，已闲聊兜底" : "未见兑换选项，已闲聊兜底",
         FriendlyDailySpecialOutcome.NotEnoughResources => neighbor.IsStoneGuess ? "石头不足" : "兑换卡不足",
         FriendlyDailySpecialOutcome.Unconfirmed => neighbor.IsStoneGuess ? "石头状态未确认" : "兑换卡状态未确认",

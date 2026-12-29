@@ -13,7 +13,8 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
     internal bool IsStoneGuess => Name == "热贝尔";
     internal bool IsTrafficQuiz => Name == "哈佩诺";
     internal bool IsExpedition => Name == "萨飞里";
-    internal bool SupportsSpecial => IsDollExchange || IsStoneGuess || IsTrafficQuiz || IsExpedition;
+    internal bool IsHatPurchase => Name == "多杰郎";
+    internal bool SupportsSpecial => IsDollExchange || IsStoneGuess || IsTrafficQuiz || IsExpedition || IsHatPurchase;
     internal bool RepeatsChat => Chat && ChatCount > 1;
     internal string? SpecialLabel => Name switch
     {
@@ -22,7 +23,7 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
         "绵朵莉" => "玩偶兑换",
         "萨飞里" => "探险",
         "多杰郎" => "买帽子",
-        "蛮蛮" => "对决",
+        "蛮蛮" => "切磋",
         _ => null
     };
 }
@@ -110,7 +111,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     Func<CapturedFrame, CancellationToken, FriendlyDailyPreludeRoute>? readPreludeRoute = null,
     Func<string, CancellationToken, Task>? resetAfterHouseVisit = null) : IDisposable
 {
-    private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz, Expedition }
+    private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz, Expedition, HatPurchase }
 
     private static readonly string[] TrafficQuizKeywords = ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向"];
 
@@ -533,6 +534,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             var stoneGuess = neighbor.IsStoneGuess;
             var choice = neighbor.IsExpedition ? MenuChoice.Expedition :
                 neighbor.IsTrafficQuiz ? MenuChoice.TrafficQuiz :
+                neighbor.IsHatPurchase ? MenuChoice.HatPurchase :
                 stoneGuess ? MenuChoice.StoneGuess : MenuChoice.DollExchange;
             await PreludeAsync(name, step, Timeout.InfiniteTimeSpan, timing.PromptRepeat,
                 alreadyInteracted: fromPrompt && !neighbor.Chat && !neighbor.Gift, ct);
@@ -552,6 +554,11 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     await DialogueAsync(name, step, ct);
                     outcome = failedScreenshot.HasValue ? FriendlyDailySpecialOutcome.ExpeditionScreenshotTimeout :
                         FriendlyDailySpecialOutcome.Completed;
+                }
+                else if (choice == MenuChoice.HatPurchase)
+                {
+                    await DialogueAsync(name, step, ct);
+                    outcome = FriendlyDailySpecialOutcome.Completed;
                 }
                 else
                 {
@@ -746,6 +753,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             MenuChoice.StoneGuess => ("好运猜石", "「聊」、「石」或「好运」"),
             MenuChoice.TrafficQuiz => ("交通问答", "「聊」、「交通」或「问答」"),
             MenuChoice.Expedition => ("探险", "「聊」或「探」"),
+            MenuChoice.HatPurchase => ("买帽子", "「聊」、「买」或「帽子」"),
             _ => ("闲聊", "「聊」")
         };
         return WithinAsync(timing.OpenDialogue, $"{name}：未找到互动菜单的{options}", async token =>
@@ -770,6 +778,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     MenuChoice.TrafficQuiz => First(text.Where(item => item.Text.Contains("交通", StringComparison.Ordinal) ||
                         item.Text.Contains("问答", StringComparison.Ordinal))),
                     MenuChoice.Expedition => First(text.Where(item => item.Text.Contains('探'))),
+                    MenuChoice.HatPurchase => First(text.Where(item => item.Text.Contains('买') ||
+                        item.Text.Contains("帽子", StringComparison.Ordinal))),
                     _ => null
                 };
                 if (preferred is { } selected)

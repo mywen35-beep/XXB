@@ -219,8 +219,15 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
         set { if (value > 0) Replace(entry with { ChatCount = value }); }
     }
     public bool Gift { get => entry.Gift; set => Replace(entry with { Gift = value }); }
-    public string? SpecialLabel => entry.SpecialLabel;
-    public bool HasSpecial => SpecialLabel is not null;
+    public string? SpecialLabel
+    {
+        get
+        {
+            var label = entry.SpecialLabel;
+            return label is not null && !entry.SupportsSpecial ? $"{label}（未实装）" : label;
+        }
+    }
+    public bool HasSpecial => entry.SpecialLabel is not null;
     public bool HasExpeditionSettings => entry.IsExpedition;
     public IReadOnlyList<ExpeditionScreenshotSlot> ExpeditionSlots { get; }
     public string? SpecialToolTip => entry.SupportsSpecial ? SpecialLabel : "尚未实现，本轮跳过";
