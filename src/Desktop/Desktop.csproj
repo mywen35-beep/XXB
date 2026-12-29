@@ -17,6 +17,8 @@
     <Using Remove="System.Windows.Forms" />
     <InternalsVisibleTo Include="Tests" />
     <Resource Include="Assets/XXB.ico" />
+    <Content Include="Assets/ReorderGrab.cur;Assets/ReorderGrabbing.cur"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Resource Include="Assets/FishingTutorial.png" />
     <Resource Include="Assets/FishingLakeTutorial.png" />
     <Resource Include="Assets/WoodExample.png" />

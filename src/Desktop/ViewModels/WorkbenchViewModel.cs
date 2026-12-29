@@ -46,6 +46,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     private string page = "Run";
     private int debugTab;
     private ModuleRow? selectedModule;
+    private readonly ObservableCollection<ModuleRow> visibleModules;
     private string? catalogError;
     private long? recognitionStartedTimestamp;
     private TimeSpan? recognitionAccumulatedDuration;
@@ -119,7 +120,11 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         Dance = new ModuleRow(this, session, ModuleId.Dance, "跳舞", "\uE8D6");
         FriendlyDaily = new ModuleRow(this, session, ModuleId.FriendlyDaily, "友邻日常", "\uEB51");
         Modules = [Fishing, Recognition, Wood, Cooking, Dance, FriendlyDaily];
-        VisibleModules = Modules;
+        var savedModules = session.RunModuleOrder
+            .Select(id => Modules.FirstOrDefault(module => module.Id.ToString() == id))
+            .OfType<ModuleRow>();
+        visibleModules = new ObservableCollection<ModuleRow>(savedModules.Union(Modules));
+        VisibleModules = new ReadOnlyObservableCollection<ModuleRow>(visibleModules);
         InitializeWoodControls();
         SelectedModule = Fishing;
         runtimeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -721,7 +726,18 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public ModuleRow FriendlyDaily { get; }
     public IReadOnlyList<ModuleRow> Modules { get; }
     /// <summary>运行页左侧显示的模块。</summary>
-    public IReadOnlyList<ModuleRow> VisibleModules { get; }
+    public ReadOnlyObservableCollection<ModuleRow> VisibleModules { get; }
+
+    internal void MoveVisibleModule(ModuleRow module, int target)
+    {
+        var source = visibleModules.IndexOf(module);
+        if (source < 0 || target == source || target < 0 || target >= visibleModules.Count)
+            return;
+
+        visibleModules.Move(source, target);
+        session.SetRunModuleOrder(visibleModules.Select(row => row.Id.ToString()).ToArray());
+    }
+
     public ModuleRow? SelectedModule
     {
         get => selectedModule;

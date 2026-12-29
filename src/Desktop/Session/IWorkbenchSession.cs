@@ -184,6 +184,8 @@ internal interface IWorkbenchSession
     /// <summary>清空「本次运行」与「本进程累计」计数；历史总量不受影响。</summary>
     void ClearRecognitionCounts() { }
     ModuleState GetModule(ModuleId module);
+    IReadOnlyList<string> RunModuleOrder => [];
+    void SetRunModuleOrder(IReadOnlyList<string> order) { }
     ModuleHotkey? GetModuleHotkey(ModuleId module);
     void SetModuleHotkey(ModuleId module, ModuleHotkey? hotkey);
     ModuleHotkey StopAllHotkey => ModuleHotkey.StopAllDefault;

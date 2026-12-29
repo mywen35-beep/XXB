@@ -320,7 +320,7 @@ internal sealed partial class WorkbenchViewModel
         runningStatusOverlayView.HouseFamilyTransferCommand = StartHouseFamilyAutomationForEntry;
         runningStatusOverlayInteractiveView.HouseFamilyTransferCommand = StartHouseFamilyAutomationForEntry;
         runningStatusOverlayInteractiveView.HoverStateChanged = runningStatusOverlayView.SetHoverState;
-        idleRunningStatusOverlay = new RunningStatusOverlayIdleState(VisibleModules, session.HouseFamilyEntries);
+        idleRunningStatusOverlay = new RunningStatusOverlayIdleState(Modules, session.HouseFamilyEntries);
         houseFamilyRunningOverlay = new HouseFamilyRunningOverlayState();
         runningStatusOverlayTimer.Tick += OnRunningStatusOverlayTick;
         danceTimelineOverlayTimer.Tick += OnDanceTimelineOverlayTick;

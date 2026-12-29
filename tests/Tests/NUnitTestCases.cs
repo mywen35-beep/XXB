@@ -40,6 +40,7 @@ internal enum NUnitTestCase
     StopAllHotkey,
     Logs,
     LayoutUi,
+    RunPageScrolling,
     FishingRunSwitches,
     FriendlyDailyPage,
     FriendlyDailyOverlay,
@@ -170,6 +171,9 @@ internal static partial class Program
             case NUnitTestCase.LayoutUi:
                 TestLayoutUi();
                 break;
+            case NUnitTestCase.RunPageScrolling:
+                RunPreviewWorkbenchTest(TestRunPageScrolling);
+                break;
             case NUnitTestCase.FishingRunSwitches:
                 TestFishingRunSwitches();
                 break;
@@ -264,6 +268,10 @@ public sealed class NUnitTestCases
     [Test]
     [Category("UI")]
     public void WoodCalibrationPage_loads_inside_wood_tabs() => Run(NUnitTestCase.WoodCalibrationPage);
+
+    [Test]
+    [Category("UI")]
+    public void RunPage_scrolls_over_compact_modules_and_matches_report_scrollbar() => Run(NUnitTestCase.RunPageScrolling);
 
     [Test]
     [Category("Unit")]

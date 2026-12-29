@@ -761,6 +761,17 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         Log(LogLevel.Normal, "窗口", $"已选择{target.Name}");
     }
 
+    public IReadOnlyList<string> RunModuleOrder => settings.RunModuleOrder ?? [];
+
+    public void SetRunModuleOrder(IReadOnlyList<string> order)
+    {
+        if (RunModuleOrder.SequenceEqual(order))
+            return;
+
+        settings = settings with { RunModuleOrder = order.ToArray() };
+        SaveSettings();
+    }
+
     public ModuleHotkey? GetModuleHotkey(ModuleId module) => module switch
     {
         ModuleId.Fishing => settings.FishingHotkey,
@@ -1656,7 +1667,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         FriendlyDailyOptions? FriendlyDaily = null,
         ModuleHotkey? FriendlyDailyHotkey = null,
         bool KeepGameForeground = false,
-        ModuleHotkey? StopAllHotkey = null)
+        ModuleHotkey? StopAllHotkey = null,
+        string[]? RunModuleOrder = null)
     {
         public static Settings Default { get; } = new(null, false, DefaultOcrRegion,
             new(Backend.DirectML, 50), new(Backend.DirectML, 50));

@@ -10,6 +10,7 @@ build output and publish output.
 | OpenCvSharp4.Windows, including its Windows runtime dependencies | 4.13.0.20261107; Copyright 2008-2026 OpenCvSharp contributors | Apache-2.0 |
 | Microsoft.ML.OnnxRuntime.DirectML | 1.24.4 | MIT; see `third-party/ONNX-Runtime-LICENSE.txt` |
 | Microsoft.AI.DirectML | 1.15.4 | Microsoft DirectML license terms; see `third-party/DirectML-LICENSE.txt` |
+| Mozilla Firefox drag cursors | `grab.cur` and `grabbing.cur`, distributed as `ReorderGrab.cur` and `ReorderGrabbing.cur` | [MPL-2.0](https://www.mozilla.org/MPL/2.0/) |
 
 The ONNX Runtime package's bundled third-party notices are in
 `third-party/ONNX-Runtime-ThirdPartyNotices.txt`. DirectML's code license and
@@ -25,3 +26,4 @@ Upstream project references:
 - OpenCvSharp: <https://github.com/shimat/opencvsharp>
 - ONNX Runtime: <https://github.com/microsoft/onnxruntime>
 - DirectML: <https://aka.ms/DirectML>
+- [Mozilla Firefox cursor sources](https://github.com/mozilla/gecko-dev/tree/5836a062726f715fda621338a17b51aff30d0a8c/widget/windows/res)

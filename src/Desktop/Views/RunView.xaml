@@ -72,9 +72,18 @@
                 </StackPanel>
                 <Border Grid.Column="1" Grid.RowSpan="2" Width="1" Background="{DynamicResource Line}" />
                 <Border Grid.Row="1" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
-                    <ListBox ItemsSource="{Binding VisibleModules}" SelectedItem="{Binding SelectedModule, Mode=TwoWay}"
-                             AutomationProperties.Name="模块清单" Background="Transparent" BorderThickness="0" Padding="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                    <controls:ModuleReorderListBox ItemsSource="{Binding VisibleModules}"
+                                                   SelectedItem="{Binding SelectedModule, Mode=TwoWay}"
+                                                   AutomationProperties.Name="模块清单">
+                        <ListBox.Template>
+                            <ControlTemplate TargetType="ListBox">
+                                <!-- The surrounding page owns scrolling. -->
+                                <ItemsPresenter />
+                            </ControlTemplate>
+                        </ListBox.Template>
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate><StackPanel /></ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -86,7 +95,47 @@
                                             <Border x:Name="Row" Background="Transparent" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
                                                 <DockPanel>
                                                     <Border x:Name="Indicator" Width="3" Background="Transparent" />
-                                                    <ContentPresenter Margin="7,8,10,8" />
+                                                    <Thumb x:Name="ReorderGrip" Width="20" Height="28" VerticalAlignment="Center"
+                                                           Focusable="False" ToolTip="拖动调整顺序"
+                                                           AutomationProperties.AutomationId="ModuleReorderGrip"
+                                                           AutomationProperties.Name="拖动调整顺序">
+                                                        <Thumb.Style>
+                                                            <Style TargetType="Thumb">
+                                                                <Setter Property="Cursor" Value="{x:Static controls:ModuleReorderListBox.GrabCursor}" />
+                                                                <Style.Triggers>
+                                                                    <Trigger Property="IsDragging" Value="True">
+                                                                        <Setter Property="Cursor" Value="{x:Static controls:ModuleReorderListBox.GrabbingCursor}" />
+                                                                    </Trigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Thumb.Style>
+                                                        <Thumb.Template>
+                                                            <ControlTemplate TargetType="Thumb">
+                                                                <Border x:Name="GripSurface" Background="Transparent" CornerRadius="4">
+                                                                    <Path x:Name="GripDots" Fill="{DynamicResource Muted}"
+                                                                          HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                        <Path.Data>
+                                                                            <GeometryGroup>
+                                                                                <EllipseGeometry Center="2,2" RadiusX="1.25" RadiusY="1.25" />
+                                                                                <EllipseGeometry Center="7,2" RadiusX="1.25" RadiusY="1.25" />
+                                                                                <EllipseGeometry Center="2,7" RadiusX="1.25" RadiusY="1.25" />
+                                                                                <EllipseGeometry Center="7,7" RadiusX="1.25" RadiusY="1.25" />
+                                                                                <EllipseGeometry Center="2,12" RadiusX="1.25" RadiusY="1.25" />
+                                                                                <EllipseGeometry Center="7,12" RadiusX="1.25" RadiusY="1.25" />
+                                                                            </GeometryGroup>
+                                                                        </Path.Data>
+                                                                    </Path>
+                                                                </Border>
+                                                                <ControlTemplate.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                        <Setter TargetName="GripSurface" Property="Background" Value="{DynamicResource Rail}" />
+                                                                        <Setter TargetName="GripDots" Property="Fill" Value="{DynamicResource Accent}" />
+                                                                    </Trigger>
+                                                                </ControlTemplate.Triggers>
+                                                            </ControlTemplate>
+                                                        </Thumb.Template>
+                                                    </Thumb>
+                                                    <ContentPresenter Margin="2,5,10,5" />
                                                 </DockPanel>
                                             </Border>
                                             <ControlTemplate.Triggers>
@@ -97,6 +146,16 @@
                                                     <Setter TargetName="Row" Property="Background" Value="{DynamicResource Soft}" />
                                                     <Setter TargetName="Indicator" Property="Background" Value="{DynamicResource Accent}" />
                                                 </Trigger>
+                                                <Trigger Property="controls:ModuleReorderListBox.IsLifted" Value="True">
+                                                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource Paper}" />
+                                                    <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                                    <Setter TargetName="Row" Property="Effect">
+                                                        <Setter.Value>
+                                                            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.24" />
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                    <Setter TargetName="Indicator" Property="Background" Value="{DynamicResource Accent}" />
+                                                </Trigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
                                     </Setter.Value>
@@ -105,7 +164,7 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                    <DockPanel MinHeight="52">
+                                    <DockPanel MinHeight="44">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
                                             <Button Command="{Binding Toggle}" Style="{StaticResource ModuleButton}"
                                                     AutomationProperties.Name="{Binding ToggleAutomationName}">
@@ -132,7 +191,7 @@
                                     </DockPanel>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
-                    </ListBox>
+                    </controls:ModuleReorderListBox>
                 </Border>
                 <Border Grid.Column="2" Grid.Row="1" BorderBrush="{DynamicResource Line}"
                         BorderThickness="0,1,0,0" Padding="0,10,0,0" MinHeight="178" VerticalAlignment="Top"
