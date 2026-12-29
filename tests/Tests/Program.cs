@@ -220,6 +220,41 @@ internal static partial class Program
         Console.WriteLine("PASS OCR voting, correction, rearm, cumulative counts");
     }
 
+    private static void TestShimmerScreenshotFilenames()
+    {
+        var dataDirectory = Path.Combine(AppContext.BaseDirectory, $"shimmer-filenames-{Guid.NewGuid():N}");
+        var directory = Path.Combine(dataDirectory, "shimmer-catches");
+        var localTime = new DateTime(2026, 12, 29, 18, 30, 45, 678, DateTimeKind.Local);
+        byte[] firstPng = [1, 2, 3];
+        byte[] otherPng = [4, 5, 6];
+        string Save(string? fishName, byte[] png) => WorkingSession.SaveShimmerScreenshot(
+            dataDirectory, fishName, localTime, png);
+
+        try
+        {
+            var first = Save("鲑鱼", firstPng);
+            Check(first == Path.Combine(directory, "20261229-183045_鲑鱼.png"),
+                "shimmer name uses local time to the second and the fish name");
+            var duplicates = Enumerable.Range(0, 3).AsParallel().Select(_ => Save("鲑鱼", otherPng)).ToHashSet();
+            Check(duplicates.SetEquals(Enumerable.Range(2, 3)
+                    .Select(number => Path.Combine(directory, $"20261229-183045_鲑鱼_{number}.png"))) &&
+                File.ReadAllBytes(first).SequenceEqual(firstPng),
+                "duplicate names take the next suffix without overwriting the first capture");
+            Check(Save("鲈鱼", otherPng) == Path.Combine(directory, "20261229-183045_鲈鱼.png"),
+                "different fish do not share suffixes");
+            Check(Save(null, otherPng) == Path.Combine(directory, "20261229-183045_未识别鱼种.png"),
+                "missing fish name has a readable fallback");
+            Check(Save("鲑/鱼:甲?", otherPng) == Path.Combine(directory, "20261229-183045_鲑_鱼_甲_.png"),
+                "invalid filename characters are replaced");
+            Console.WriteLine("PASS local shimmer screenshot names, safe fish names and non-overwriting suffixes");
+        }
+        finally
+        {
+            if (Directory.Exists(dataDirectory))
+                Directory.Delete(dataDirectory, recursive: true);
+        }
+    }
+
     private static void TestFishing()
     {
         var fishingLog = new WorkingSession.FishingRunLog();

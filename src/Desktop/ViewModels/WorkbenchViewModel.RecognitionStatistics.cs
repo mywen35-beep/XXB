@@ -53,6 +53,7 @@ internal sealed partial class WorkbenchViewModel
 
     public UiCommand SelectRecognitionCardFilter { get; private set; } = null!;
     public UiCommand OpenShimmerScreenshot { get; private set; } = null!;
+    public UiCommand OpenShimmerScreenshotFolder { get; private set; } = null!;
 
     public bool RecognitionRunScopeSelected
     {
@@ -98,7 +99,22 @@ internal sealed partial class WorkbenchViewModel
             }
         });
         OpenShimmerScreenshot = new UiCommand(OpenRecognitionShimmerScreenshot);
+        OpenShimmerScreenshotFolder = new UiCommand(_ => OpenRecognitionShimmerScreenshotFolder());
         RefreshRecognitionCardData();
+    }
+
+    private void OpenRecognitionShimmerScreenshotFolder()
+    {
+        try
+        {
+            var directory = Directory.CreateDirectory(
+                Path.Combine(session.DataDirectory, WorkingSession.ShimmerScreenshotFolderName)).FullName;
+            Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception error)
+        {
+            ShowShimmerScreenshotError($"无法打开焕彩截图文件夹：{error.Message}");
+        }
     }
 
     private void OpenRecognitionShimmerScreenshot(object? parameter)
@@ -122,12 +138,16 @@ internal sealed partial class WorkbenchViewModel
         }
         catch (Exception error)
         {
-            var message = $"无法打开焕彩截图：{error.Message}";
-            if (Application.Current?.MainWindow is { } owner)
-                MessageBox.Show(owner, message, "焕彩截图", MessageBoxButton.OK, MessageBoxImage.Error);
-            else
-                MessageBox.Show(message, "焕彩截图", MessageBoxButton.OK, MessageBoxImage.Error);
+            ShowShimmerScreenshotError($"无法打开焕彩截图：{error.Message}");
         }
+    }
+
+    private static void ShowShimmerScreenshotError(string message)
+    {
+        if (Application.Current?.MainWindow is { } owner)
+            MessageBox.Show(owner, message, "焕彩截图", MessageBoxButton.OK, MessageBoxImage.Error);
+        else
+            MessageBox.Show(message, "焕彩截图", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     private void SetRecognitionCardScope(bool cumulative)

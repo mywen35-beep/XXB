@@ -527,8 +527,11 @@
                     <Button Content="清空" Command="{Binding ClearRecognition}" VerticalAlignment="Center" Margin="0,0,10,0"
                             ToolTip="清空「本次运行」与「本进程累计」统计，不可撤销"
                             AutomationProperties.AutomationId="ClearRecognition" />
-                    <Button Content="导出" Command="{Binding ExportRecognition}" VerticalAlignment="Center"
+                    <Button Content="导出" Command="{Binding ExportRecognition}" VerticalAlignment="Center" Margin="0,0,10,0"
                             AutomationProperties.AutomationId="ExportRecognition" />
+                    <Button Content="焕彩截图" Command="{Binding OpenShimmerScreenshotFolder}" VerticalAlignment="Center"
+                            ToolTip="打开焕彩截图文件夹"
+                            AutomationProperties.AutomationId="OpenShimmerScreenshotFolder" />
                 </StackPanel>
                 <Grid Grid.Column="2" DataContext="{Binding OcrRegion}" VerticalAlignment="Center"
                       IsEnabled="{Binding CanEdit}" AutomationProperties.AutomationId="RegionSummaryRow">

@@ -55,7 +55,8 @@ internal enum NUnitTestCase
     NvidiaGpuCompatibility,
     FishingDetectionLoop,
     Cooking,
-    WoodCalibrationPage
+    WoodCalibrationPage,
+    ShimmerScreenshotFilenames
 }
 
 internal static partial class Program
@@ -66,6 +67,9 @@ internal static partial class Program
         {
             case NUnitTestCase.Recognition:
                 TestRecognition();
+                break;
+            case NUnitTestCase.ShimmerScreenshotFilenames:
+                TestShimmerScreenshotFilenames();
                 break;
             case NUnitTestCase.Fishing:
                 TestFishing();
@@ -256,6 +260,11 @@ public sealed class NUnitTestCases
     [Test]
     [Category("Unit")]
     public void RecognitionHistory_tracks_votes_and_corrected_catches() => Run(NUnitTestCase.Recognition);
+
+    [Test]
+    [Category("Unit")]
+    public void Shimmer_screenshots_use_local_time_and_fish_names_without_overwriting() =>
+        Run(NUnitTestCase.ShimmerScreenshotFilenames);
 
     [Test]
     [Category("Unit")]

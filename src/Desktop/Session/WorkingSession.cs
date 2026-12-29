@@ -28,6 +28,7 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private const int DefaultDanceKeyReleaseMilliseconds = 20;
     private const string CountsFile = "stats/creatures.json";
     private const string CatalogFile = "config/creature-catalog.json";
+    internal const string ShimmerScreenshotFolderName = "shimmer-catches";
     private readonly PrintWindowCapture windows = new();
     private readonly SharedCapture capture;
     private readonly PortableStore store;
@@ -1275,11 +1276,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         Interlocked.Increment(ref recognitionRunShimmerCount);
         try
         {
-            var relativePath = Path.Combine("shimmer-catches",
-                $"{DateTime.UtcNow:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.png");
-            var fullPath = Path.GetFullPath(relativePath, store.DataDirectory);
-            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-            File.WriteAllBytes(fullPath, FishingVision.EncodeScreenshot(frame));
+            var fullPath = SaveShimmerScreenshot(store.DataDirectory, fishName, DateTime.Now,
+                FishingVision.EncodeScreenshot(frame));
 
             var updated = new Dictionary<string, string>(
                 Volatile.Read(ref shimmerScreenshotPaths), StringComparer.Ordinal)
@@ -1303,6 +1301,38 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
         finally
         {
             PostToUi(Notify);
+        }
+    }
+
+    internal static string SaveShimmerScreenshot(string dataDirectory, string? fishName, DateTime localTime,
+        ReadOnlySpan<byte> png)
+    {
+        var safeFishName = (fishName ?? string.Empty).Trim();
+        foreach (var invalid in Path.GetInvalidFileNameChars())
+            safeFishName = safeFishName.Replace(invalid, '_');
+        safeFishName = safeFishName.TrimEnd(' ', '.');
+        if (safeFishName.Length == 0)
+            safeFishName = "未识别鱼种";
+
+        var directory = Directory.CreateDirectory(Path.Combine(dataDirectory, ShimmerScreenshotFolderName)).FullName;
+        var stem = FormattableString.Invariant($"{localTime:yyyyMMdd-HHmmss}_{safeFishName}");
+        for (var number = 1; ; number++)
+        {
+            var fileName = number == 1 ? $"{stem}.png" : FormattableString.Invariant($"{stem}_{number}.png");
+            var path = Path.Combine(directory, fileName);
+            FileStream output;
+            try
+            {
+                output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                continue;
+            }
+
+            using (output)
+                output.Write(png);
+            return path;
         }
     }
 
