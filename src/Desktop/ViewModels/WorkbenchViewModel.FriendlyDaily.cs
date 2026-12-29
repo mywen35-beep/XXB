@@ -4,6 +4,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using XXB.Core.Abstractions;
 using XXB.Desktop.Session;
 using XXB.Desktop.Views;
 
@@ -105,9 +106,19 @@ internal sealed partial class WorkbenchViewModel
         });
     }
 
-    internal string? GiftPath(Guid? template) => session.FriendlyDailyGiftPath(template);
+    internal string? FriendlyDailyScreenshotPath(Guid? template) => session.FriendlyDailyScreenshotPath(template);
 
-    internal async Task PickFriendlyDailyGiftAsync(string name)
+    internal Task PickFriendlyDailyGiftAsync(string name) =>
+        PickFriendlyDailyScreenshotAsync($"{name}的礼物截图", FriendlyDailyGame.GiftArea,
+            () => session.CaptureFriendlyDailyGiftAsync(name), png => session.SaveFriendlyDailyGift(name, png));
+
+    internal Task PickFriendlyDailyExpeditionAsync(string name, int slot) =>
+        PickFriendlyDailyScreenshotAsync($"{name}的探险截图 {slot}", FriendlyDailyGame.ExpeditionScreenshotArea,
+            () => session.CaptureFriendlyDailyExpeditionAsync(name, slot),
+            png => session.SaveFriendlyDailyExpedition(name, slot, png));
+
+    private async Task PickFriendlyDailyScreenshotAsync(string label, WindowRegion area,
+        Func<Task<CapturedFrame>> capture, Action<byte[]> save)
     {
         if (!FriendlyDaily.CanEditFriendlyDaily)
             return;
@@ -117,15 +128,15 @@ internal sealed partial class WorkbenchViewModel
         try
         {
             var target = session.Target;
-            var frame = await session.CaptureFriendlyDailyGiftAsync(name);
-            var dialog = new FriendlyDailyGiftPicker(name, frame);
+            var frame = await capture();
+            var dialog = new FriendlyDailyScreenshotPicker(label, frame, area);
             if (Application.Current.Windows.OfType<Window>().FirstOrDefault(window => window.IsActive) is { } owner)
                 dialog.Owner = owner;
             if (dialog.ShowDialog() == true && dialog.Png is { } png)
             {
                 if (session.Target != target)
                     throw new InvalidOperationException("目标窗口已变更，截图未保存。");
-                session.SaveFriendlyDailyGift(name, png);
+                save(png);
             }
         }
         catch (Exception error) when (IsFriendlyDailyEditError(error)) { ShowFriendlyDailyError(error); }
@@ -172,6 +183,12 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
         Capture = new UiCommand(async _ => await owner.PickFriendlyDailyGiftAsync(Name), () => GiftPage.HasValue);
         Clear = new UiCommand(_ => Replace(this.entry with { GiftTemplateRef = null }));
         Remove = new UiCommand(_ => owner.UpdateFriendlyDaily(this, this.entry, null));
+        ExpeditionSlots = Enumerable.Range(1, FriendlyDailyExpeditionScreenshots.Count)
+            .Select(slot => new ExpeditionScreenshotSlot(slot, owner,
+                new UiCommand(async _ => await owner.PickFriendlyDailyExpeditionAsync(Name, slot)),
+                new UiCommand(_ => Replace(this.entry with
+                    { ExpeditionScreenshots = this.entry.ExpeditionScreenshots.With(slot, null) }))))
+            .ToArray();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -188,7 +205,7 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
                 // Let WPF finish committing the selection before saving can refresh the list.
                 renameOperation = null;
                 if (value != Name && Choices.Contains(value))
-                    Replace(entry with { Name = value, GiftTemplateRef = null, GiftPage = null });
+                    Replace(entry with { Name = value, GiftTemplateRef = null, GiftPage = null, ExpeditionScreenshots = default });
                 else
                     PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
             }, DispatcherPriority.DataBind);
@@ -204,6 +221,8 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
     public bool Gift { get => entry.Gift; set => Replace(entry with { Gift = value }); }
     public string? SpecialLabel => entry.SpecialLabel;
     public bool HasSpecial => SpecialLabel is not null;
+    public bool HasExpeditionSettings => entry.IsExpedition;
+    public IReadOnlyList<ExpeditionScreenshotSlot> ExpeditionSlots { get; }
     public string? SpecialToolTip => entry.SupportsSpecial ? SpecialLabel : "尚未实现，本轮跳过";
     public bool Special { get => entry.Special && HasSpecial; set => Replace(entry with { Special = value && HasSpecial }); }
     public IReadOnlyList<GiftPageChoice> GiftPageChoices => giftPageChoices;
@@ -240,25 +259,55 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
         if (displayedTemplate != value.GiftTemplateRef)
         {
             displayedTemplate = value.GiftTemplateRef;
-            Thumbnail = null;
-            if (owner.GiftPath(displayedTemplate) is { } path)
-            {
-                try
-                {
-                    using var stream = File.OpenRead(path);
-                    var bitmap = new BitmapImage();
-                    bitmap.BeginInit();
-                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                    bitmap.DecodePixelWidth = 96;
-                    bitmap.StreamSource = stream;
-                    bitmap.EndInit();
-                    bitmap.Freeze();
-                    Thumbnail = bitmap;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
-                                              NotSupportedException or ArgumentException or InvalidOperationException) { }
-            }
+            Thumbnail = ReadThumbnail(owner.FriendlyDailyScreenshotPath(displayedTemplate));
         }
+        foreach (var slot in ExpeditionSlots)
+            slot.Refresh(value.ExpeditionScreenshots.Get(slot.Number));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+    }
+
+    private static BitmapSource? ReadThumbnail(string? path)
+    {
+        if (path is null)
+            return null;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.DecodePixelWidth = 96;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                                      NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    public sealed class ExpeditionScreenshotSlot(int number, WorkbenchViewModel owner, UiCommand capture, UiCommand clear)
+        : INotifyPropertyChanged
+    {
+        private Guid? displayedScreenshot;
+        internal int Number { get; } = number;
+        public string Label => $"截图 {Number}";
+        public bool HasScreenshot => displayedScreenshot.HasValue;
+        public BitmapSource? Thumbnail { get; private set; }
+        public UiCommand Capture { get; } = capture;
+        public UiCommand Clear { get; } = clear;
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        internal void Refresh(Guid? screenshot)
+        {
+            if (screenshot == displayedScreenshot)
+                return;
+            displayedScreenshot = screenshot;
+            Thumbnail = ReadThumbnail(owner.FriendlyDailyScreenshotPath(screenshot));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+        }
     }
 }

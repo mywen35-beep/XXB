@@ -247,6 +247,72 @@ internal static partial class Program
             "the Run page keeps the module toggle without duplicating its configuration list");
     }
 
+    private static void TestFriendlyDailyExpeditionSettings()
+    {
+        var app = new App();
+        app.InitializeComponent();
+        try
+        {
+            var session = new PreviewSession();
+            var first = Guid.NewGuid();
+            var second = Guid.NewGuid();
+            session.SetFriendlyDailyNeighbors([
+                new("萨飞里", ExpeditionScreenshots: new(first, second, null)), new("热贝尔")
+            ]);
+            var workbench = new WorkbenchViewModel(session);
+            var content = new ContentPresenter
+            {
+                Content = workbench.FriendlyDaily,
+                ContentTemplate = (DataTemplate)app.FindResource("FriendlyDailyList")
+            };
+            foreach (var width in new[] { 500, 850 })
+            {
+                content.Measure(new Size(width, 400));
+                content.Arrange(new Rect(0, 0, width, content.DesiredSize.Height));
+                content.UpdateLayout();
+                var gears = Descendants(content).OfType<ToggleButton>()
+                    .Where(button => AutomationProperties.GetAutomationId(button) == "FriendlyDailyExpeditionSettings").ToArray();
+                Check(gears.Length == 2 && gears[0].Visibility == Visibility.Visible && gears[1].Visibility == Visibility.Collapsed,
+                    $"the expedition gear appears only for Safiri, even when the activity is unchecked " +
+                    $"({string.Join(", ", gears.Select(gear => gear.Visibility))})");
+                var remove = FindVisual<Button>(content, button => button.DataContext == gears[0].DataContext &&
+                    AutomationProperties.GetName(button) == "移除此友邻")!;
+                var check = FindVisual<CheckBox>(content, item => Equals(item.Content, "探险"))!;
+                var right = gears[0].TranslatePoint(new Point(gears[0].ActualWidth, 0), content).X;
+                Check(check.TranslatePoint(new Point(check.ActualWidth, 0), content).X <=
+                    gears[0].TranslatePoint(new Point(), content).X &&
+                    right <= remove.TranslatePoint(new Point(), content).X,
+                    $"the expedition gear fits between the checkbox and remove button at width {width}");
+
+                var popup = FindVisual<Popup>(content, value => ReferenceEquals(value.PlacementTarget, gears[0]))!;
+                var panel = (FrameworkElement)popup.Child;
+                panel.Measure(new Size(300, 250));
+                panel.Arrange(new Rect(panel.DesiredSize));
+                var slots = FindVisual<ItemsControl>(panel, control =>
+                    AutomationProperties.GetAutomationId(control) == "FriendlyDailyExpeditionSlots")!;
+                Check(slots.Items.OfType<FriendlyDailyRow.ExpeditionScreenshotSlot>().Select(slot => slot.Label)
+                    .SequenceEqual(new[] { "截图 1", "截图 2", "截图 3" }), "the popup has three ordered screenshot slots");
+                var capture = Descendants(slots).OfType<Button>().Where(button =>
+                    AutomationProperties.GetName(button).StartsWith("截取或替换", StringComparison.Ordinal)).ToArray();
+                var clear = Descendants(slots).OfType<Button>().Where(button =>
+                    AutomationProperties.GetName(button).StartsWith("清除", StringComparison.Ordinal)).ToArray();
+                Check(capture.Length == 3 && capture.All(button => button.IsEnabled) &&
+                    clear.Select(button => button.IsEnabled).SequenceEqual(new[] { true, true, false }),
+                    "each slot has its own capture and clear buttons, enabled independently of the gift page");
+                if (width == 850)
+                {
+                    clear[0].Command.Execute(null);
+                    Check(session.FriendlyDailyNeighbors[0].ExpeditionScreenshots == new FriendlyDailyExpeditionScreenshots(null, second, null),
+                        "clearing the first slot preserves the second");
+                }
+            }
+        }
+        finally
+        {
+            app.Shutdown();
+        }
+    }
+
     private static void TestFriendlyDailyOverlay()
     {
         var app = new App();

@@ -128,7 +128,7 @@ public sealed class FriendlyDailyTests
         FriendlyDailyNeighbor[] neighbors =
         [
             new("热贝尔", Chat: true, Gift: true),
-            new("萨飞里", Special: true),
+            new("多杰郎", Special: true),
             new("云果", Chat: true)
         ];
         var report = new FriendlyDailyRunReport(neighbors);
@@ -141,7 +141,7 @@ public sealed class FriendlyDailyTests
         {
             Assert.That(summary, Is.EqualTo("已处理 2 位友邻，跳过 1 位"));
             Assert.That(logs.Where(message => message.Contains("尚未实现的")),
-                Is.EqualTo(new[] { "萨飞里：已跳过尚未实现的「探险」" }));
+                Is.EqualTo(new[] { "多杰郎：已跳过尚未实现的「买帽子」" }));
             Assert.That(game.Inputs.Where(x => x.Action == FriendlyDailyAction.Interact).Select(x => x.Name),
                 Is.EqualTo(new[] { "热贝尔", "热贝尔", "云果" }));
             Assert.That(game.Inputs.Where(x => x.At == Scene.Prelude && x.Action == FriendlyDailyAction.Click)
@@ -163,7 +163,7 @@ public sealed class FriendlyDailyTests
             Assert.That(report.GetRows(), Is.EqualTo(new FriendlyDailyResultRow[]
             {
                 new("热贝尔", "开启 · 本次完成", "开启 · 未见送礼选项", "好运猜石\n关闭 · 未执行"),
-                new("萨飞里", "关闭 · 未执行", "关闭 · 未执行", "探险\n开启 · 未实现"),
+                new("多杰郎", "关闭 · 未执行", "关闭 · 未执行", "买帽子\n开启 · 未实现"),
                 new("云果", "开启 · 本次完成", "关闭 · 未执行", "关闭 · 无专属")
             }));
         });
@@ -1821,6 +1821,145 @@ public sealed class FriendlyDailyTests
         Assert.That(report.GetRows().Single().Special, Does.Contain("未完成"));
     }
 
+    [TestCase("探")]
+    [TestCase("制定探险计划")]
+    [TestCase("问答")]
+    public async Task ExpeditionUsesSharedPreludeAndConfirmsEachScreenshotBeforeSubmitting(string menuText)
+    {
+        const string name = "萨飞里";
+        FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
+        var visits = new int[3];
+        var game = new Game([name])
+        {
+            SpecialMenuText = menuText,
+            IsExpeditionScreenshotVisible = slot => ++visits[slot - 1] != 2,
+            DialogueSpacesRequired = 2
+        };
+        var report = new FriendlyDailyRunReport(neighbors);
+        var completed = new List<string>();
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast, completed.Add, runReport: report);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+
+        await worker.RunAsync(neighbors, stop.Token);
+
+        var inputs = game.Inputs.ToArray();
+        Assert.That(inputs.Count(x => x.Action == FriendlyDailyAction.Interact), Is.EqualTo(1));
+        Assert.That(inputs.Single(x => x.At == Scene.Heart && x.Action == FriendlyDailyAction.Click).Point,
+            Is.EqualTo(new FriendlyDailyPoint(1400, 500)));
+        Assert.That(completed, Is.EqualTo(new[] { name }));
+        Assert.That(inputs.Where(x => x.At == Scene.Dialogue).Select(x => x.Action),
+            Is.EqualTo(new[] { FriendlyDailyAction.Space, FriendlyDailyAction.Space, FriendlyDailyAction.Click }));
+        var menu = inputs.Single(x => x.At == Scene.Menu);
+        if (menuText == "问答")
+        {
+            Assert.That(menu.Point, Is.EqualTo(new FriendlyDailyPoint(1420, 200)));
+            Assert.That(game.ExpeditionSearches, Is.Empty);
+            Assert.That(report.GetRows().Single().Special, Does.Contain("未见探险选项，已闲聊兜底"));
+            return;
+        }
+
+        Assert.That(menu.Point, Is.EqualTo(new FriendlyDailyPoint(1420, 260)));
+        Assert.That(inputs.Any(x => x is { At: Scene.ExpeditionIntro, Action: FriendlyDailyAction.Space }), Is.True);
+        var expedition = inputs.Where(x => x.At == Scene.Expedition).ToArray();
+        var clicks = expedition.Where(x => x.Action == FriendlyDailyAction.Click).ToArray();
+        Assert.That(clicks.Select(x => x.Point), Is.EqualTo(Enumerable.Range(1, 3).SelectMany(slot =>
+            new FriendlyDailyPoint[] { Game.ExpeditionPoint(slot), new(780, 610), new(1140, 825) }).Append(new(1700, 980))));
+        Assert.That(expedition.Where(x => x.Action == FriendlyDailyAction.Scroll).Select(x => x.Point),
+            Is.EqualTo(Enumerable.Repeat(new FriendlyDailyPoint(300, 540), 3)));
+        for (var i = 1; i < clicks.Length; i++)
+            Assert.That(Stopwatch.GetElapsedTime(clicks[i - 1].Time, clicks[i].Time),
+                Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+        foreach (var slot in Enumerable.Range(1, 3))
+        {
+            var reads = game.ExpeditionSearches.Where(x => x.Slot == slot).ToArray();
+            Assert.That(reads.Take(3).Select(x => x.Visible), Is.EqualTo(new[] { true, false, true }));
+            Assert.That(Stopwatch.GetElapsedTime(reads[2].FrameTime, clicks[(slot - 1) * 3].Time),
+                Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(500)));
+            if (slot > 1)
+                Assert.That(Stopwatch.GetElapsedTime(clicks[(slot - 1) * 3 - 1].Time, reads[0].FrameTime),
+                    Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+        }
+        Assert.That(report.GetRows().Single().Special, Does.Contain("本次完成"));
+    }
+
+    [TestCase(1, false)]
+    [TestCase(2, false)]
+    [TestCase(3, false)]
+    [TestCase(2, true)]
+    [TestCase(0, true)]
+    public async Task ExpeditionTimeoutClosesCurrentPanelAndWaitsForDialogue(int missingSlot, bool dialogueStaysOpen)
+    {
+        const string name = "萨飞里";
+        FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
+        var game = new Game([name])
+        {
+            SpecialMenuText = "探险",
+            IsExpeditionScreenshotVisible = slot => slot != missingSlot,
+            DialogueNeverCloses = dialogueStaysOpen
+        };
+        var timing = Fast with
+        {
+            ExpeditionScreenshotSearch = TimeSpan.FromMilliseconds(220),
+            ExpeditionScreenshotConfirmation = TimeSpan.Zero,
+            SpecialClickInterval = TimeSpan.Zero,
+            FinishDialogue = TimeSpan.FromMilliseconds(230)
+        };
+        var report = new FriendlyDailyRunReport(neighbors);
+        var completed = new List<string>();
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, timing, completed.Add, runReport: report);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+
+        if (dialogueStaysOpen)
+        {
+            var error = Assert.ThrowsAsync<TimeoutException>(() => worker.RunAsync(neighbors, stop.Token));
+            Assert.That(error!.Message, Is.EqualTo($"{name}：探险对话未结束"));
+            Assert.That(completed, Is.Empty);
+            Assert.That(report.GetRows().Single().Special, Does.Contain("未完成"));
+        }
+        else
+        {
+            await worker.RunAsync(neighbors, stop.Token);
+            Assert.That(completed, Is.EqualTo(new[] { name }));
+            Assert.That(report.GetRows().Single().Special, Does.Contain($"探险失败：截图 {missingSlot}"));
+        }
+
+        var inputs = game.Inputs.ToArray();
+        var clicks = inputs.Where(x => x.At == Scene.Expedition && x.Action == FriendlyDailyAction.Click).ToArray();
+        var successfulSlots = missingSlot == 0 ? 3 : missingSlot - 1;
+        Assert.That(clicks, Has.Length.EqualTo(successfulSlots * 3 + 1));
+        Assert.That(clicks[^1].Point, Is.EqualTo(missingSlot == 0 ? new FriendlyDailyPoint(1700, 980) : new(1842, 45)));
+        Assert.That(inputs.Any(x => x.At == Scene.Dialogue && x.Time > clicks[^1].Time), Is.True);
+        Assert.That(game.ExpeditionSearches.Select(x => x.Slot).Distinct(),
+            Is.EqualTo(Enumerable.Range(1, Math.Max(successfulSlots, missingSlot))));
+        if (missingSlot != 0)
+            Assert.That(inputs.Any(x => x is { At: Scene.Expedition, Action: FriendlyDailyAction.Scroll } &&
+                x.Point == new FriendlyDailyPoint(300, 540)), Is.True);
+    }
+
+    [Test]
+    public void ExpeditionScreenshotSearchUsesTheMappedLeftRegion()
+    {
+        using var marker = Cv2.ImRead(Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily", "心瓶.png"));
+        Assert.That(marker.Empty(), Is.False);
+        Cv2.ImEncode(".png", marker, out var png);
+        using var search = FriendlyDailyGame.CreateScreenshotSearch(png);
+        const int offsetX = 10;
+        const int offsetY = 20;
+        using var image = new Mat(1080 + offsetY, 1920 + offsetX, MatType.CV_8UC3, new Scalar(155, 125, 95));
+        var frame = new CapturedFrame(1, image.Width, image.Height, ReadOnlyMemory<byte>.Empty)
+        {
+            ClientAreaInFrame = new(offsetX, offsetY, 1920, 1080)
+        };
+        using var outside = new Mat(image, new Rect(offsetX + 620, offsetY + 100, marker.Width, marker.Height));
+        marker.CopyTo(outside);
+        Assert.That(search.Find(image, FriendlyDailyGame.ExpeditionScreenshotArea, frame), Is.Null);
+        using var inside = new Mat(image, new Rect(offsetX + 310, offsetY + 810, marker.Width, marker.Height));
+        marker.CopyTo(inside);
+        var hit = search.Find(image, FriendlyDailyGame.ExpeditionScreenshotArea, frame);
+        Assert.That(hit.HasValue, Is.True);
+        Assert.That((hit!.Value.X, hit.Value.Y), Is.EqualTo((offsetX + 310, offsetY + 810)));
+    }
+
     [TestCase("doll-exchange-close")]
     [TestCase("doll-card-missing")]
     [TestCase("stone-missing")]
@@ -2117,8 +2256,8 @@ public sealed class FriendlyDailyTests
                     session.FriendlyDailyNeighbors[0] with { Name = "萨飞里" },
                     session.FriendlyDailyNeighbors[1]
                 ]);
-                Assert.That(File.Exists(session.FriendlyDailyGiftPath(original)), Is.False);
-                Assert.That(File.Exists(session.FriendlyDailyGiftPath(other)), Is.True);
+                Assert.That(File.Exists(session.FriendlyDailyScreenshotPath(original)), Is.False);
+                Assert.That(File.Exists(session.FriendlyDailyScreenshotPath(other)), Is.True);
             }
             using (var restored = new WorkingSession(store))
             {
@@ -2132,6 +2271,60 @@ public sealed class FriendlyDailyTests
                 Assert.That(restored.FriendlyDailyNeighbors[1].GiftPage, Is.EqualTo(FriendlyDailyGiftPage.Creatures));
                 Assert.That(restored.FriendlyDailyNeighbors.Select(row => row.ChatCount), Is.EqualTo(new[] { 4, 1 }));
             }
+        }
+        finally
+        {
+            if (Directory.Exists(root) && Path.GetFileName(root).StartsWith("friendly-daily-test-", StringComparison.Ordinal))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    [Apartment(ApartmentState.STA)]
+    public void ExpeditionScreenshotsPersistIndependentlyAndRequireAllThree()
+    {
+        var root = Path.Combine(TestContext.CurrentContext.TestDirectory, $"friendly-daily-test-{Guid.NewGuid():N}");
+        try
+        {
+            var store = new PortableStore(root);
+            var png = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily", "心瓶.png"));
+            FriendlyDailyExpeditionScreenshots saved;
+            using (var session = new WorkingSession(store))
+            {
+                session.SetSafeMode(false);
+                session.SetFriendlyDailyNeighbors([new("萨飞里", Special: true), new("云果")]);
+                Assert.That(session.FriendlyDailyNeighbors[0].ExpeditionScreenshots, Is.EqualTo(default(FriendlyDailyExpeditionScreenshots)));
+                Assert.That(() => session.SaveFriendlyDailyExpedition("云果", 1, png), Throws.InvalidOperationException);
+                for (var slot = 1; slot <= 3; slot++)
+                {
+                    session.SetModuleRunning(ModuleId.FriendlyDaily, true);
+                    var module = session.GetModule(ModuleId.FriendlyDaily);
+                    Assert.That(module.IsRunning, Is.False);
+                    Assert.That(module.Phase, Does.StartWith($"萨飞里：请先设置探险截图 {slot}"));
+                    session.SaveFriendlyDailyExpedition("萨飞里", slot, png);
+                }
+                var old = session.FriendlyDailyNeighbors[0].ExpeditionScreenshots;
+                session.SaveFriendlyDailyExpedition("萨飞里", 2, png);
+                saved = session.FriendlyDailyNeighbors[0].ExpeditionScreenshots;
+                Assert.That(saved, Is.EqualTo(old with { Second = saved.Second }));
+                Assert.That(saved.Second, Is.Not.EqualTo(old.Second));
+                Assert.That(File.Exists(session.FriendlyDailyScreenshotPath(old.Second)), Is.False);
+                Assert.That(session.FriendlyDailyNeighbors[0].GiftTemplateRef, Is.Null);
+            }
+            using var restored = new WorkingSession(store);
+            var row = restored.FriendlyDailyNeighbors[0];
+            Assert.That(row.ExpeditionScreenshots, Is.EqualTo(saved));
+            Assert.That(Enumerable.Range(1, 3).Select(slot =>
+                File.Exists(restored.FriendlyDailyScreenshotPath(saved.Get(slot)))), Is.All.True);
+            restored.SetFriendlyDailyNeighbors([row with { ExpeditionScreenshots = saved.With(1, null) },
+                restored.FriendlyDailyNeighbors[1]]);
+            Assert.That(File.Exists(restored.FriendlyDailyScreenshotPath(saved.First)), Is.False);
+            Assert.That(File.Exists(restored.FriendlyDailyScreenshotPath(saved.Second)), Is.True);
+            restored.SetFriendlyDailyNeighbors([restored.FriendlyDailyNeighbors[0] with { Name = "热贝尔" },
+                restored.FriendlyDailyNeighbors[1]]);
+            Assert.That(restored.FriendlyDailyNeighbors[0].ExpeditionScreenshots, Is.EqualTo(default(FriendlyDailyExpeditionScreenshots)));
+            Assert.That(File.Exists(restored.FriendlyDailyScreenshotPath(saved.Second)), Is.False);
+            Assert.That(File.Exists(restored.FriendlyDailyScreenshotPath(saved.Third)), Is.False);
         }
         finally
         {
@@ -2190,7 +2383,7 @@ public sealed class FriendlyDailyTests
     {
         Prompt, Reopen, PreludeTransition, Prelude, Heart, Menu, Dialogue, GiftIntro, GiftPage, Gift, Submit, Acknowledge,
         AfterPrelude, LingeringPreludePrompt, UnrecognizedPrelude, ReturnedPreludePrompt, DollIntro, DollExchange,
-        StoneResult, StoneReveal, TrafficQuizIntro, TrafficQuiz
+        StoneResult, StoneReveal, TrafficQuizIntro, TrafficQuiz, ExpeditionIntro, Expedition
     }
     private readonly record struct Input(Scene At, string Name, FriendlyDailyAction Action, FriendlyDailyPoint Point, long Time);
 
@@ -2213,6 +2406,8 @@ public sealed class FriendlyDailyTests
         private int dialogueSpaces;
         private int stoneResultClicks;
         private int stoneRevealClicks;
+        private int expeditionSlot = 1;
+        private int expeditionCloseSearches;
         private bool rejectedStoneResultClick;
         private int houseEntryPresses;
         private bool preludeRetryRejected;
@@ -2220,6 +2415,7 @@ public sealed class FriendlyDailyTests
         public bool GiftMenu { get; init; }
         public string? SpecialMenuText { get; init; }
         public Func<int, IReadOnlyList<FriendlyDailyText>>? TrafficQuizAnswers { get; init; }
+        public Func<int, bool>? IsExpeditionScreenshotVisible { get; init; }
         public Func<CapturedFrame, bool>? IsDollCardMissing { get; init; }
         public Func<bool>? IsStoneMissing { get; init; }
         public bool RejectSecondStoneResultClickOnce { get; init; }
@@ -2266,6 +2462,7 @@ public sealed class FriendlyDailyTests
         public ConcurrentQueue<long> StoneMissingSearches { get; } = [];
         public int StoneResultSearches { get; private set; }
         public int TrafficQuizReads { get; private set; }
+        public ConcurrentQueue<(int Slot, long FrameTime, bool Visible)> ExpeditionSearches { get; } = [];
 
         public CapturedFrame LatestFrame
         {
@@ -2361,7 +2558,8 @@ public sealed class FriendlyDailyTests
                     {
                         Scene.Dialogue => !DialogueNeverOpens && ++dialogueChecks >= DialogueOpeningChecks,
                         Scene.Reopen or Scene.PreludeTransition or Scene.LingeringPreludePrompt or
-                            Scene.UnrecognizedPrelude or Scene.GiftIntro or Scene.DollIntro or Scene.TrafficQuizIntro => true,
+                            Scene.UnrecognizedPrelude or Scene.GiftIntro or Scene.DollIntro or Scene.TrafficQuizIntro or
+                            Scene.ExpeditionIntro => true,
                         Scene.Menu => !HideMenuSpaceMarker && menuSpaces < MenuSpacesRequired,
                         _ => false
                     });
@@ -2377,7 +2575,11 @@ public sealed class FriendlyDailyTests
                 if (image == FriendlyDailyImage.NavigationSpace)
                     return IsNavigationSpaceVisible?.Invoke(frame) == true ? new(1840, 757) : null;
                 if (image == FriendlyDailyImage.DollExchangeClose)
+                {
+                    if ((Scene)frame.Width == Scene.Expedition)
+                        return ++expeditionCloseSearches == 1 ? new(1832, 35) : new(1842, 45);
                     return (Scene)frame.Width == Scene.DollExchange ? new(1832, 35) : null;
+                }
                 if (image == FriendlyDailyImage.DollCardMissing)
                 {
                     DollCardSearches.Enqueue(frame.CapturedContentTimestamp);
@@ -2408,6 +2610,20 @@ public sealed class FriendlyDailyTests
             return (Scene)frame.Width == Scene.TrafficQuiz && TrafficQuizAnswers is { } answers
                 ? answers(++TrafficQuizReads) : [];
         }
+
+        public FriendlyDailyPoint? FindExpeditionScreenshot(CapturedFrame frame, int slot, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (gate)
+            {
+                var visible = (Scene)frame.Width == Scene.Expedition && expeditionSlot == slot &&
+                    IsExpeditionScreenshotVisible?.Invoke(slot) == true;
+                ExpeditionSearches.Enqueue((slot, frame.CapturedContentTimestamp, visible));
+                return visible ? ExpeditionPoint(slot) : null;
+            }
+        }
+
+        internal static FriendlyDailyPoint ExpeditionPoint(int slot) => new(260, 200 * slot);
 
         public Task<bool> ActAsync(CapturedFrame frame, FriendlyDailyAction action, FriendlyDailyPoint point,
             CancellationToken ct)
@@ -2447,6 +2663,8 @@ public sealed class FriendlyDailyTests
                     menuSpaces++;
                 if (scene == Scene.Dialogue && action == FriendlyDailyAction.Space)
                     dialogueSpaces++;
+                if (scene == Scene.Expedition && action == FriendlyDailyAction.Click && point == new FriendlyDailyPoint(1140, 825))
+                    expeditionSlot++;
                 scene = (scene, action) switch
                 {
                     (Scene.Reopen, FriendlyDailyAction.Space) when ++reopenSpaces == ReopenSpacesRequired => Scene.Prompt,
@@ -2473,6 +2691,8 @@ public sealed class FriendlyDailyTests
                         GiftListSpacesRequired == 0 ? Scene.GiftPage : Scene.GiftIntro,
                     (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 260 && TrafficQuizAnswers is not null =>
                         Scene.TrafficQuizIntro,
+                    (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 260 && IsExpeditionScreenshotVisible is not null =>
+                        Scene.ExpeditionIntro,
                     (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 260 => Scene.DollIntro,
                     (Scene.Menu, FriendlyDailyAction.Click) => Scene.Dialogue,
                     (Scene.DollIntro, FriendlyDailyAction.Space) => Scene.DollExchange,
@@ -2485,6 +2705,9 @@ public sealed class FriendlyDailyTests
                         ++stoneRevealClicks == 2 => Scene.Dialogue,
                     (Scene.TrafficQuizIntro, FriendlyDailyAction.Space) => Scene.TrafficQuiz,
                     (Scene.TrafficQuiz, FriendlyDailyAction.Click) when point == new FriendlyDailyPoint(1560, 830) => Scene.Dialogue,
+                    (Scene.ExpeditionIntro, FriendlyDailyAction.Space) => Scene.Expedition,
+                    (Scene.Expedition, FriendlyDailyAction.Click) when point == new FriendlyDailyPoint(1700, 980) ||
+                        point == new FriendlyDailyPoint(1842, 45) => Scene.Dialogue,
                     (Scene.GiftIntro, FriendlyDailyAction.Space) when ++spaces >= GiftListSpacesRequired => Scene.GiftPage,
                     (Scene.GiftPage, FriendlyDailyAction.Click) when ++pageClicks == 2 => Scene.Gift,
                     (Scene.Gift, FriendlyDailyAction.Click) => Scene.Submit,

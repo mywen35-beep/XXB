@@ -23,6 +23,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private static readonly WindowRegion MapUnavailableArea = WindowRegion.FromEdges(777, 248, 1137, 300);
     internal static readonly WindowRegion GiftListArea = WindowRegion.FromEdges(1800, 10, 1870, 80);
     internal static readonly WindowRegion GiftArea = WindowRegion.FromEdges(1325, 77, 1780, 970);
+    internal static readonly WindowRegion ExpeditionScreenshotArea = WindowRegion.FromEdges(0, 0, 600, 1080);
     internal static readonly WindowRegion NavigationSpaceArea = WindowRegion.FromEdges(1800, 737, 1880, 777);
     internal static readonly WindowRegion DollExchangeCloseArea = WindowRegion.FromEdges(1770, 0, 1885, 108);
     internal static readonly WindowRegion DollCardMissingArea = WindowRegion.FromEdges(90, 200, 311, 306);
@@ -53,12 +54,14 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private readonly FishingImageSearch? dollExchangeClose;
     private readonly FishingImageSearch? specialResourceMissing;
     private readonly FishingImageSearch? stoneResult;
+    private readonly FishingImageSearch[]? expeditionScreenshots;
     private readonly Dictionary<string, FishingImageSearch> gifts = new(StringComparer.Ordinal);
     private (nint Window, uint Process)? target;
 
     public FriendlyDailyGame(Func<CapturedFrame?> latest, Func<bool> safeMode,
         IReadOnlyDictionary<string, byte[]> giftTemplates, bool navigate, CancellationToken ct,
-        WindowRegion? dialogueRegion = null, bool enableDollExchange = false, bool enableStoneGuess = false)
+        WindowRegion? dialogueRegion = null, bool enableDollExchange = false, bool enableStoneGuess = false,
+        IReadOnlyList<byte[]>? expeditionTemplates = null)
     {
         this.latest = latest;
         this.safeMode = safeMode;
@@ -75,16 +78,24 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             giftListClose = Own(CreateGiftListCloseSearch(friendlyAssets));
             if (navigate)
                 navigationSpace = Own(CreateNavigationSpaceSearch(friendlyAssets));
-            if (enableDollExchange || enableStoneGuess)
-            {
+            if (enableDollExchange || enableStoneGuess || expeditionTemplates is not null)
                 dollExchangeClose = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.DollExchangeClose));
+            if (enableDollExchange || enableStoneGuess)
                 specialResourceMissing = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.DollCardMissing));
-            }
             if (enableStoneGuess)
                 stoneResult = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.StoneResult));
+            if (expeditionTemplates is not null)
+                expeditionScreenshots = expeditionTemplates.Select((image, index) =>
+                {
+                    try { return Own(CreateScreenshotSearch(image)); }
+                    catch (Exception error) when (error is InvalidDataException or OpenCVException)
+                    {
+                        throw new InvalidDataException($"萨飞里：探险截图 {index + 1} 无法匹配，请重新截图。", error);
+                    }
+                }).ToArray();
             foreach (var (name, image) in giftTemplates)
             {
-                try { gifts.Add(name, Own(CreateGiftSearch(image))); }
+                try { gifts.Add(name, Own(CreateScreenshotSearch(image))); }
                 catch (Exception error) when (error is InvalidDataException or OpenCVException)
                 {
                     throw new InvalidDataException($"{name}：礼物截图无法匹配，请重新截图。", error);
@@ -108,7 +119,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         }
     }
 
-    private static FishingImageSearch CreateGiftSearch(byte[] image) =>
+    internal static FishingImageSearch CreateScreenshotSearch(byte[] image) =>
         new(image, new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 95, MaximumScalePercent = 105 },
             useAlpha: false);
 
@@ -256,10 +267,21 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             FriendlyDailyImage.Gift => gifts[neighbor].Find(native, GiftArea, frame, ct),
             _ => throw new ArgumentOutOfRangeException(nameof(image))
         };
-        return hit is { } match && CaptureCoordinateMapper.TryMapFramePointToReference(frame,
+        return MapHit(frame, hit);
+    }
+
+    public FriendlyDailyPoint? FindExpeditionScreenshot(CapturedFrame frame, int slot, CancellationToken ct)
+    {
+        if (expeditionScreenshots is null)
+            return null;
+        using var native = FishingVision.NativeImage(frame);
+        return MapHit(frame, expeditionScreenshots[slot - 1].Find(native, ExpeditionScreenshotArea, frame, ct));
+    }
+
+    private static FriendlyDailyPoint? MapHit(CapturedFrame frame, ImageSearchHit? hit) =>
+        hit is { } match && CaptureCoordinateMapper.TryMapFramePointToReference(frame,
             match.X + match.Width / 2d, match.Y + match.Height / 2d, out var x, out var y)
             ? new(x, y) : null;
-    }
 
     internal bool TryMoveCamera(CapturedFrame frame, int x, int y, CancellationToken ct)
         => CurrentWaypointInputFrame(frame, ct) is { } live && FishingInput.TryMove(live, x, y, safeMode());

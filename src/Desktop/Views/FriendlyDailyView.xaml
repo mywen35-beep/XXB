@@ -160,10 +160,62 @@
                                                     ToolTip="清除礼物截图" AutomationProperties.Name="清除礼物截图" />
                                         </StackPanel>
                                     </WrapPanel>
-                                    <CheckBox Grid.Column="2" Content="{Binding SpecialLabel}" IsChecked="{Binding Special}"
-                                              Visibility="{Binding HasSpecial, Converter={StaticResource VisibleWhen}}"
-                                              Margin="{StaticResource FriendlyDailySpecialInset}"
-                                              HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{Binding SpecialToolTip}" />
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                                Margin="{StaticResource FriendlyDailySpecialInset}"
+                                                VerticalAlignment="Center">
+                                        <CheckBox Content="{Binding SpecialLabel}" IsChecked="{Binding Special}"
+                                                  Visibility="{Binding HasSpecial, Converter={StaticResource VisibleWhen}}"
+                                                  VerticalAlignment="Center" ToolTip="{Binding SpecialToolTip}" />
+                                        <ToggleButton x:Name="ExpeditionSettings" Content="&#xE713;"
+                                                      Style="{StaticResource CaptionToggle}" Width="22" Height="26"
+                                                      Margin="1,0,0,0" VerticalAlignment="Center"
+                                                      Visibility="{Binding HasExpeditionSettings, Converter={StaticResource VisibleWhen}}"
+                                                      ToolTip="探险截图设置" AutomationProperties.Name="探险截图设置"
+                                                      AutomationProperties.AutomationId="FriendlyDailyExpeditionSettings" />
+                                        <Popup x:Name="ExpeditionSettingsPopup" Placement="Bottom"
+                                               PlacementTarget="{Binding ElementName=ExpeditionSettings}"
+                                               IsOpen="{Binding IsChecked, ElementName=ExpeditionSettings, Mode=TwoWay}"
+                                               DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
+                                               StaysOpen="False" AllowsTransparency="True">
+                                            <Border Background="{DynamicResource Paper}" BorderBrush="{DynamicResource Line}"
+                                                    BorderThickness="1" CornerRadius="4" Padding="10,6"
+                                                    IsEnabled="{Binding PlacementTarget.IsEnabled, ElementName=ExpeditionSettingsPopup}">
+                                                <ItemsControl ItemsSource="{Binding ExpeditionSlots}"
+                                                              AutomationProperties.AutomationId="FriendlyDailyExpeditionSlots">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <StackPanel Orientation="Horizontal" Margin="0,2">
+                                                                <TextBlock Text="{Binding Label}" Width="48" VerticalAlignment="Center" />
+                                                                <Button Width="42" Style="{StaticResource RegionIconButton}"
+                                                                        Command="{Binding Capture}" ToolTip="截取或替换截图"
+                                                                        AutomationProperties.Name="{Binding Label, StringFormat='截取或替换{0}'}">
+                                                                    <Grid Width="34" Height="24">
+                                                                        <TextBlock Text="&#xE722;" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                            <TextBlock.Style>
+                                                                                <Style TargetType="TextBlock">
+                                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                                    <Style.Triggers>
+                                                                                        <DataTrigger Binding="{Binding Thumbnail}" Value="{x:Null}">
+                                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                                        </DataTrigger>
+                                                                                    </Style.Triggers>
+                                                                                </Style>
+                                                                            </TextBlock.Style>
+                                                                        </TextBlock>
+                                                                        <Image Source="{Binding Thumbnail}" Stretch="Uniform"
+                                                                               AutomationProperties.Name="{Binding Label}" />
+                                                                    </Grid>
+                                                                </Button>
+                                                                <Button Content="&#xE894;" Style="{StaticResource RegionIconButton}"
+                                                                        Command="{Binding Clear}" IsEnabled="{Binding HasScreenshot}"
+                                                                        ToolTip="清除截图" AutomationProperties.Name="{Binding Label, StringFormat='清除{0}'}" />
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </Border>
+                                        </Popup>
+                                    </StackPanel>
                                 </Grid>
                                 <Button Grid.Column="1" Content="&#xE74D;" Style="{StaticResource RegionIconButton}"
                                         Command="{Binding Remove}" ToolTip="移除此友邻"

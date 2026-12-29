@@ -10,18 +10,20 @@ using XXB.Desktop.Session;
 
 namespace XXB.Desktop.Views;
 
-internal sealed class FriendlyDailyGiftPicker : Window
+internal sealed class FriendlyDailyScreenshotPicker : Window
 {
     private readonly BitmapSource source;
     private readonly Canvas canvas;
     private readonly Rectangle outline;
     private readonly FrameBounds limit;
+    private readonly string label;
     private Point? start;
 
-    public FriendlyDailyGiftPicker(string name, CapturedFrame frame)
+    public FriendlyDailyScreenshotPicker(string label, CapturedFrame frame, WindowRegion searchArea)
     {
+        this.label = label;
         if (!CaptureCoordinateMapper.TryGetClientArea(frame, out var area) ||
-            !CaptureCoordinateMapper.TryMapReferenceRegionToFrame(frame, FriendlyDailyGame.GiftArea,
+            !CaptureCoordinateMapper.TryMapReferenceRegionToFrame(frame, searchArea,
                 frame.Width, frame.Height, out limit))
             throw new InvalidOperationException("无法定位截图中的游戏客户区。");
 
@@ -30,7 +32,7 @@ internal sealed class FriendlyDailyGiftPicker : Window
         source = new CroppedBitmap(bitmap, new Int32Rect(area.X, area.Y, area.Width, area.Height));
         source.Freeze();
 
-        Title = $"框选{name}的礼物截图";
+        Title = $"框选{label}";
         Width = Math.Min(1080, SystemParameters.WorkArea.Width);
         Height = Math.Min(680, SystemParameters.WorkArea.Height);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -85,7 +87,7 @@ internal sealed class FriendlyDailyGiftPicker : Window
         var height = (int)Math.Ceiling(rect.Bottom) - top;
         if (rect.Width < 8 || rect.Height < 8 || width > limit.Width || height > limit.Height)
         {
-            Title = "框选尺寸无效，请重新框选礼物";
+            Title = $"框选尺寸无效，请重新框选{label}";
             return;
         }
 

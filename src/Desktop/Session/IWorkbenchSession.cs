@@ -117,10 +117,13 @@ internal interface IWorkbenchSession
     void SetFriendlyDailyNavigate(bool enabled) { }
     void SetFriendlyDailyReviewEnabled(bool enabled) { }
     void SetFriendlyDailyNavigation(FriendlyDailyNavigationOptions navigation) { }
-    string? FriendlyDailyGiftPath(Guid? templateRef) => null;
+    string? FriendlyDailyScreenshotPath(Guid? templateRef) => null;
     Task<CapturedFrame> CaptureFriendlyDailyGiftAsync(string name) =>
         Task.FromException<CapturedFrame>(new InvalidOperationException("当前会话无法截取礼物。"));
     void SaveFriendlyDailyGift(string name, byte[] png) { }
+    Task<CapturedFrame> CaptureFriendlyDailyExpeditionAsync(string name, int slot) =>
+        Task.FromException<CapturedFrame>(new InvalidOperationException("当前会话无法截取探险截图。"));
+    void SaveFriendlyDailyExpedition(string name, int slot, byte[] png) { }
     bool CanSelectHouseFamily => !HouseFamilyAutomationRunning;
     bool CanDeleteHouseFamilyEntry => false;
     bool CanStartHouseFamilyAutomation => false;

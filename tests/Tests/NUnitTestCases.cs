@@ -56,7 +56,8 @@ internal enum NUnitTestCase
     FishingDetectionLoop,
     Cooking,
     WoodCalibrationPage,
-    ShimmerScreenshotFilenames
+    ShimmerScreenshotFilenames,
+    FriendlyDailyExpeditionSettings
 }
 
 internal static partial class Program
@@ -183,6 +184,9 @@ internal static partial class Program
                 break;
             case NUnitTestCase.FriendlyDailyPage:
                 RunPreviewWorkbenchTest(TestFriendlyDailyPage);
+                break;
+            case NUnitTestCase.FriendlyDailyExpeditionSettings:
+                TestFriendlyDailyExpeditionSettings();
                 break;
             case NUnitTestCase.FriendlyDailyOverlay:
                 TestFriendlyDailyOverlay();
@@ -427,6 +431,11 @@ public sealed class NUnitTestCases
     [Category("UI")]
     public void FriendlyDailyPage_hosts_per_neighbor_controls_outside_the_Run_page() =>
         Run(NUnitTestCase.FriendlyDailyPage);
+
+    [Test]
+    [Category("UI")]
+    public void FriendlyDailyExpeditionSettings_fit_and_show_three_independent_slots() =>
+        Run(NUnitTestCase.FriendlyDailyExpeditionSettings);
 
     [Test]
     [Category("UI")]

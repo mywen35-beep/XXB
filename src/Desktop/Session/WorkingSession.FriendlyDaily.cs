@@ -19,7 +19,9 @@ internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors, b
                 ChatCount = Math.Max(1, row.ChatCount),
                 Special = row.Special && row.SpecialLabel is not null,
                 GiftTemplateRef = row.GiftTemplateRef == Guid.Empty ? null : row.GiftTemplateRef,
-                GiftPage = row.GiftPage is { } page && Enum.IsDefined(page) ? page : null
+                GiftPage = row.GiftPage is { } page && Enum.IsDefined(page) ? page : null,
+                ExpeditionScreenshots = row.IsExpedition
+                    ? row.ExpeditionScreenshots.Keep((_, id) => id != Guid.Empty) : default
             })
             .ToArray(), navigate, (navigation ?? new()).Normalize(), reviewEnabled);
 }
@@ -35,15 +37,23 @@ internal sealed partial class WorkingSession
     public bool FriendlyDailyReviewEnabled => settings.FriendlyDaily?.ReviewEnabled ?? true;
     public FriendlyDailyNavigationOptions FriendlyDailyNavigation => settings.FriendlyDaily?.Navigation ?? new();
 
-    public string? FriendlyDailyGiftPath(Guid? templateRef) => templateRef is { } id && id != Guid.Empty
+    public string? FriendlyDailyScreenshotPath(Guid? templateRef) => templateRef is { } id && id != Guid.Empty
         ? Path.Combine(store.DataDirectory, "friendly-daily", $"{id:N}.png") : null;
 
     public void SetFriendlyDailyNeighbors(IReadOnlyList<FriendlyDailyNeighbor> neighbors)
     {
         EnsureFriendlyDailyEditable();
-        var previous = FriendlyDailyNeighbors.ToDictionary(row => row.Name, row => row.GiftTemplateRef);
-        CommitFriendlyDailyNeighbors(neighbors.Select(row => row.GiftTemplateRef.HasValue &&
-            previous.GetValueOrDefault(row.Name) != row.GiftTemplateRef ? row with { GiftTemplateRef = null } : row));
+        var previous = FriendlyDailyNeighbors.ToDictionary(row => row.Name, StringComparer.Ordinal);
+        CommitFriendlyDailyNeighbors(neighbors.Select(row =>
+        {
+            var old = previous.GetValueOrDefault(row.Name);
+            return row with
+            {
+                GiftTemplateRef = old?.GiftTemplateRef == row.GiftTemplateRef ? row.GiftTemplateRef : null,
+                ExpeditionScreenshots = old is null ? default :
+                    row.ExpeditionScreenshots.Keep((slot, id) => old.ExpeditionScreenshots.Get(slot) == id)
+            };
+        }));
     }
 
     public void SetFriendlyDailyNavigate(bool enabled)
@@ -72,20 +82,34 @@ internal sealed partial class WorkingSession
     {
         EnsureFriendlyDailyEditable();
         EnsureFriendlyDailyGiftPageSelected(name);
+        SaveFriendlyDailyScreenshot(name, png, (row, id) => row with { GiftTemplateRef = id });
+    }
+
+    public void SaveFriendlyDailyExpedition(string name, int slot, byte[] png)
+    {
+        EnsureFriendlyDailyEditable();
+        EnsureFriendlyDailyExpeditionSlot(name, slot);
+        SaveFriendlyDailyScreenshot(name, png, (row, id) =>
+            row with { ExpeditionScreenshots = row.ExpeditionScreenshots.With(slot, id) });
+    }
+
+    private void SaveFriendlyDailyScreenshot(string name, byte[] png,
+        Func<FriendlyDailyNeighbor, Guid, FriendlyDailyNeighbor> setScreenshot)
+    {
         var id = Guid.NewGuid();
-        var path = FriendlyDailyGiftPath(id)!;
+        var path = FriendlyDailyScreenshotPath(id)!;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllBytes(path, png);
             CommitFriendlyDailyNeighbors(FriendlyDailyNeighbors.Select(row =>
-                row.Name == name ? row with { GiftTemplateRef = id } : row));
+                row.Name == name ? setScreenshot(row, id) : row));
         }
         catch
         {
             // Only remove the candidate if the settings never committed it.
-            if (!FriendlyDailyNeighbors.Any(row => row.GiftTemplateRef == id))
-                TryDeleteFriendlyDailyGift(id);
+            if (!ScreenshotRefs(FriendlyDailyNeighbors).Contains(id))
+                TryDeleteFriendlyDailyScreenshot(id);
             throw;
         }
     }
@@ -94,6 +118,18 @@ internal sealed partial class WorkingSession
     {
         EnsureFriendlyDailyEditable();
         EnsureFriendlyDailyGiftPageSelected(name);
+        return await CaptureFriendlyDailyScreenshotAsync();
+    }
+
+    public async Task<CapturedFrame> CaptureFriendlyDailyExpeditionAsync(string name, int slot)
+    {
+        EnsureFriendlyDailyEditable();
+        EnsureFriendlyDailyExpeditionSlot(name, slot);
+        return await CaptureFriendlyDailyScreenshotAsync();
+    }
+
+    private async Task<CapturedFrame> CaptureFriendlyDailyScreenshotAsync()
+    {
         if (friendlyDailyCapturePending || CalibrationRunning || PitCalibrationRunning ||
             HouseFamilyAutomationRunning || running.Keys.Any(module => module != ModuleId.Recognition))
             throw new InvalidOperationException("请先停止其他操作模块再截图。");
@@ -136,6 +172,14 @@ internal sealed partial class WorkingSession
             throw new InvalidOperationException($"{name}：请先选择礼物页数。");
     }
 
+    private void EnsureFriendlyDailyExpeditionSlot(string name, int slot)
+    {
+        if (slot is < 1 or > FriendlyDailyExpeditionScreenshots.Count)
+            throw new ArgumentOutOfRangeException(nameof(slot));
+        if (!FriendlyDailyNeighbors.Any(row => row.Name == name && row.IsExpedition))
+            throw new InvalidOperationException("只有萨飞里可以设置探险截图。");
+    }
+
     private void CommitFriendlyDailyNeighbors(IEnumerable<FriendlyDailyNeighbor> neighbors, bool? navigate = null,
         FriendlyDailyNavigationOptions? navigation = null, bool? reviewEnabled = null)
     {
@@ -145,21 +189,24 @@ internal sealed partial class WorkingSession
         var candidate = settings with { FriendlyDaily = options };
         store.Write(SettingsFile, candidate);
         settings = candidate;
-        var retained = options.Neighbors.Select(row => row.GiftTemplateRef).ToHashSet();
-        foreach (var removed in previous.Select(row => row.GiftTemplateRef).Distinct())
-            if (removed.HasValue && !retained.Contains(removed))
-                TryDeleteFriendlyDailyGift(removed.Value);
+        foreach (var removed in ScreenshotRefs(previous).Except(ScreenshotRefs(options.Neighbors)))
+            TryDeleteFriendlyDailyScreenshot(removed);
         Notify();
     }
 
-    private void TryDeleteFriendlyDailyGift(Guid id)
+    private static IEnumerable<Guid> ScreenshotRefs(IEnumerable<FriendlyDailyNeighbor> neighbors) =>
+        neighbors.SelectMany(row => new[]
+            { row.GiftTemplateRef, row.ExpeditionScreenshots.First, row.ExpeditionScreenshots.Second, row.ExpeditionScreenshots.Third })
+            .OfType<Guid>();
+
+    private void TryDeleteFriendlyDailyScreenshot(Guid id)
     {
-        if (FriendlyDailyGiftPath(id) is not { } path)
+        if (FriendlyDailyScreenshotPath(id) is not { } path)
             return;
         try { File.Delete(path); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Log(LogLevel.Warning, FriendlyDailyLabel, $"清理旧礼物截图失败：{error.Message}");
+            Log(LogLevel.Warning, FriendlyDailyLabel, $"清理旧友邻截图失败：{error.Message}");
         }
     }
 
@@ -171,15 +218,23 @@ internal sealed partial class WorkingSession
             running.Keys.Any(module => module != ModuleId.Recognition))
             return "请先停止其他操作模块";
         if (friendlyDailyCapturePending)
-            return "请先完成礼物截图";
+            return "请先完成友邻截图";
         if (!FriendlyDailyNeighbors.Any(row => row.HasImplementedStep))
             return "请为至少一位友邻勾选闲聊、礼物或已支持的专属";
         var missingPage = FriendlyDailyNeighbors.FirstOrDefault(row => row.Gift && row.GiftPage is null);
         if (missingPage is not null)
             return $"{missingPage.Name}：请先选择礼物页数";
         var missing = FriendlyDailyNeighbors.FirstOrDefault(row =>
-            row.Gift && !File.Exists(FriendlyDailyGiftPath(row.GiftTemplateRef)));
-        return missing is null ? null : $"{missing.Name}：请先设置礼物截图";
+            row.Gift && !File.Exists(FriendlyDailyScreenshotPath(row.GiftTemplateRef)));
+        if (missing is not null)
+            return $"{missing.Name}：请先设置礼物截图";
+        if (FriendlyDailyNeighbors.FirstOrDefault(row => row.Special && row.IsExpedition) is { } expedition)
+        {
+            for (var slot = 1; slot <= FriendlyDailyExpeditionScreenshots.Count; slot++)
+                if (!File.Exists(FriendlyDailyScreenshotPath(expedition.ExpeditionScreenshots.Get(slot))))
+                    return $"{expedition.Name}：请先设置探险截图 {slot}";
+        }
+        return null;
     }
 
     private Task<string> RunFriendlyDailyAsync(FriendlyDailyRunReport runReport, CancellationToken ct)
@@ -190,7 +245,8 @@ internal sealed partial class WorkingSession
         var navigation = FriendlyDailyNavigation;
         var dialogueRegion = FishingOptions.ReelVision.NewCatchDialogueRegion;
         var gifts = snapshot.Where(row => row.Gift).ToDictionary(row => row.Name,
-            row => FriendlyDailyGiftPath(row.GiftTemplateRef)!);
+            row => FriendlyDailyScreenshotPath(row.GiftTemplateRef)!);
+        var expedition = snapshot.FirstOrDefault(row => row.Special && row.IsExpedition);
         var phase = new Progress<string>(value =>
         {
             if (!ct.IsCancellationRequested && IsModuleActive(ModuleId.FriendlyDaily))
@@ -208,13 +264,13 @@ internal sealed partial class WorkingSession
         {
             var bytes = new Dictionary<string, byte[]>();
             foreach (var (name, path) in gifts)
+                bytes.Add(name, ReadScreenshot(path, $"{name}：礼物截图"));
+            byte[][]? expeditionTemplates = null;
+            if (expedition is not null)
             {
-                ct.ThrowIfCancellationRequested();
-                try { bytes.Add(name, File.ReadAllBytes(path)); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    throw new InvalidOperationException($"{name}：礼物截图无法读取，请重新截图。", error);
-                }
+                expeditionTemplates = Enumerable.Range(1, FriendlyDailyExpeditionScreenshots.Count)
+                    .Select(slot => ReadScreenshot(FriendlyDailyScreenshotPath(expedition.ExpeditionScreenshots.Get(slot))!,
+                        $"{expedition.Name}：探险截图 {slot}")).ToArray();
             }
             using var game = new FriendlyDailyGame(() =>
             {
@@ -222,7 +278,8 @@ internal sealed partial class WorkingSession
                 return result.IsFallback ? null : result.Frame;
             }, () => SafeMode, bytes, navigate, ct, dialogueRegion,
                 enableDollExchange: snapshot.Any(row => row.Special && row.IsDollExchange),
-                enableStoneGuess: snapshot.Any(row => row.Special && row.IsStoneGuess));
+                enableStoneGuess: snapshot.Any(row => row.Special && row.IsStoneGuess),
+                expeditionTemplates: expeditionTemplates);
             var publishPhase = ((IProgress<string>)phase).Report;
             var writeLog = ((IProgress<string>)report).Report;
             var reviewNames = snapshot.Select(row => row.Name).ToArray();
@@ -246,6 +303,16 @@ internal sealed partial class WorkingSession
                 readPreludeRoute: navigate ? reviewGame!.ReadPreludeRoute : null,
                 resetAfterHouseVisit: navigate ? review!.ResetAfterHouseVisitAsync : null);
             return await worker.RunAsync(snapshot, ct, navigate, checks, navigation);
+
+            byte[] ReadScreenshot(string path, string label)
+            {
+                ct.ThrowIfCancellationRequested();
+                try { return File.ReadAllBytes(path); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    throw new InvalidOperationException($"{label}无法读取，请重新截图。", error);
+                }
+            }
 
             async Task ResetLocationAsync(long afterSequence, CancellationToken token)
             {
