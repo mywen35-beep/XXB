@@ -267,7 +267,7 @@ internal sealed class MonthCardWorker : IDisposable
             return false;
 
         wait(200);
-        return click(1400, 800);
+        return click(1800, 800);
     }
 
     private bool SendEscapeAndClick()

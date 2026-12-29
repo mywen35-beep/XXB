@@ -947,7 +947,7 @@ public sealed class FishingBehaviorTests
 
         Assert.That(result, Is.EqualTo(escapeSent && clickSent));
         Assert.That(events, Is.EqualTo(escapeSent
-            ? new[] { "escape", "wait:200", "click:1400,800" }
+            ? new[] { "escape", "wait:200", "click:1800,800" }
             : new[] { "escape" }));
     }
 
