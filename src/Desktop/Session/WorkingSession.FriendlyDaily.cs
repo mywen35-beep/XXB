@@ -173,7 +173,7 @@ internal sealed partial class WorkingSession
         if (friendlyDailyCapturePending)
             return "请先完成礼物截图";
         if (!FriendlyDailyNeighbors.Any(row => row.HasImplementedStep))
-            return "请为至少一位友邻勾选闲聊或礼物";
+            return "请为至少一位友邻勾选闲聊、礼物或已支持的专属";
         var missingPage = FriendlyDailyNeighbors.FirstOrDefault(row => row.Gift && row.GiftPage is null);
         if (missingPage is not null)
             return $"{missingPage.Name}：请先选择礼物页数";
@@ -220,7 +220,8 @@ internal sealed partial class WorkingSession
             {
                 var result = capture.Latest;
                 return result.IsFallback ? null : result.Frame;
-            }, () => SafeMode, bytes, navigate, ct, dialogueRegion);
+            }, () => SafeMode, bytes, navigate, ct, dialogueRegion,
+                enableDollExchange: snapshot.Any(row => row.Special && row.SupportsSpecial));
             var publishPhase = ((IProgress<string>)phase).Report;
             var writeLog = ((IProgress<string>)report).Report;
             var reviewNames = snapshot.Select(row => row.Name).ToArray();

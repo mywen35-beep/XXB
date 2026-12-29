@@ -163,7 +163,7 @@
                                     <CheckBox Grid.Column="2" Content="{Binding SpecialLabel}" IsChecked="{Binding Special}"
                                               Visibility="{Binding HasSpecial, Converter={StaticResource VisibleWhen}}"
                                               Margin="{StaticResource FriendlyDailySpecialInset}"
-                                              HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="尚未实现，本轮跳过" />
+                                              HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{Binding SpecialToolTip}" />
                                 </Grid>
                                 <Button Grid.Column="1" Content="&#xE74D;" Style="{StaticResource RegionIconButton}"
                                         Command="{Binding Remove}" ToolTip="移除此友邻"

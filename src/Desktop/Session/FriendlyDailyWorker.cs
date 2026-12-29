@@ -8,7 +8,8 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
     bool Gift = false, bool Special = false, Guid? GiftTemplateRef = null, FriendlyDailyGiftPage? GiftPage = null,
     int ChatCount = 1)
 {
-    public bool HasImplementedStep => Chat || Gift;
+    public bool HasImplementedStep => Chat || Gift || (Special && SupportsSpecial);
+    internal bool SupportsSpecial => Name == "绵朵莉";
     internal bool RepeatsChat => Chat && ChatCount > 1;
     internal string? SpecialLabel => Name switch
     {
@@ -23,7 +24,7 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
 }
 
 internal enum FriendlyDailyGiftPage { Consumables = 1, PlantingMaterials = 2, Creatures = 3 }
-internal enum FriendlyDailyImage { Heart, Dialogue, Gift, GiftListClose, NavigationSpace }
+internal enum FriendlyDailyImage { Heart, Dialogue, Gift, GiftListClose, NavigationSpace, DollExchangeClose, DollCardMissing }
 internal enum FriendlyDailyAction { Interact, Space, Click, Scroll, Escape, Map, DragLeft, DragRight, ClickAtCursor }
 internal enum FriendlyDailyPreludeRoute { Interact, ResumeWaypoint, ResetWaypoint }
 internal readonly record struct FriendlyDailyPoint(double X, double Y);
@@ -57,6 +58,8 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan GiftPageSettle { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan GiftConfirmation { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan GiftFallbackConfirmation { get; init; } = TimeSpan.FromMilliseconds(300);
+    public TimeSpan DollCardCheck { get; init; } = TimeSpan.FromMilliseconds(500);
+    public TimeSpan DollExchangeClickInterval { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan FramePoll { get; init; } = TimeSpan.FromMilliseconds(25);
 }
 
@@ -68,6 +71,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     Func<CapturedFrame, CancellationToken, FriendlyDailyPreludeRoute>? readPreludeRoute = null,
     Func<string, CancellationToken, Task>? resetAfterHouseVisit = null) : IDisposable
 {
+    private enum MenuChoice { Chat, Gift, DollExchange }
+
     private readonly FriendlyDailyTiming timing = timing ?? new();
     private readonly SemaphoreSlim inputGate = new(1);
     private readonly Queue<long> pendingJumpShifts = new();
@@ -128,7 +133,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         FriendlyDailyNavigationOptions? navigation = null)
     {
         ct.ThrowIfCancellationRequested();
-        foreach (var neighbor in neighbors.Where(row => row.Special))
+        foreach (var neighbor in neighbors.Where(row => row.Special && !row.SupportsSpecial))
             if (neighbor.SpecialLabel is { } label)
                 log($"{neighbor.Name}：已跳过尚未实现的「{label}」");
 
@@ -439,7 +444,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 ct.ThrowIfCancellationRequested();
                 await PreludeAsync(name, ChatStep(), Timeout.InfiniteTimeSpan, timing.PromptRepeat,
                     alreadyInteracted: fromPrompt && chatClicks == 0, ct);
-                await ChooseMenuAsync(name, gift: false, ct, onChatClicked: () =>
+                await ChooseMenuAsync(name, MenuChoice.Chat, ct, onChatClicked: () =>
                 {
                     chatClicks++;
                     runReport?.RecordChatClicks(name, chatClicks);
@@ -459,7 +464,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             var skipFallbackChat = chatVerified || neighbor.RepeatsChat;
             await PreludeAsync(name, "送礼", timing.GiftPreludeTimeout, timing.AdvanceSpaceInterval,
                 alreadyInteracted: fromPrompt && !neighbor.Chat, ct);
-            if (await ChooseMenuAsync(name, gift: true, ct, skipFallbackChat))
+            if (await ChooseMenuAsync(name, MenuChoice.Gift, ct, skipFallbackChat))
             {
                 var pagePoint = neighbor.GiftPage switch
                 {
@@ -500,6 +505,27 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     log($"{name}：已送过礼，改为闲聊");
                 }
             }
+        }
+        if (neighbor.Special && neighbor.SupportsSpecial)
+        {
+            const string step = "玩偶兑换";
+            await PreludeAsync(name, step, Timeout.InfiniteTimeSpan, timing.PromptRepeat,
+                alreadyInteracted: fromPrompt && !neighbor.Chat && !neighbor.Gift, ct);
+            FriendlyDailySpecialOutcome outcome;
+            if (await ChooseMenuAsync(name, MenuChoice.DollExchange, ct))
+            {
+                outcome = await ExchangeDollAsync(name, ct);
+                if (outcome == FriendlyDailySpecialOutcome.Completed)
+                    await DialogueAsync(name, step, ct);
+            }
+            else
+            {
+                await DialogueAsync(name, "闲聊兜底", ct);
+                runReport?.RecordChat(name, fallback: true);
+                outcome = FriendlyDailySpecialOutcome.FallbackChat;
+            }
+            runReport?.RecordSpecial(name, outcome);
+            log($"{name}：{step} · {FriendlyDailyRunReport.SpecialStatus(outcome)}");
         }
         ct.ThrowIfCancellationRequested();
         neighborCompleted?.Invoke(name);
@@ -668,11 +694,18 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         finally { inputGate.Release(); }
     }
 
-    private Task<bool> ChooseMenuAsync(string name, bool gift, CancellationToken ct, bool skipFallbackChat = false,
-        Action? onChatClicked = null) =>
-        WithinAsync(timing.OpenDialogue, $"{name}：未找到互动菜单的「聊」{(gift ? "或「礼」" : "")}", async token =>
+    private Task<bool> ChooseMenuAsync(string name, MenuChoice choice, CancellationToken ct,
+        bool skipFallbackChat = false, Action? onChatClicked = null)
+    {
+        var (step, options) = choice switch
         {
-            phase($"{name}：搜索{(gift ? "送礼" : "闲聊")}选项");
+            MenuChoice.Gift => ("送礼", "「聊」或「礼」"),
+            MenuChoice.DollExchange => ("玩偶兑换", "「聊」、「换」或「玩偶」"),
+            _ => ("闲聊", "「聊」")
+        };
+        return WithinAsync(timing.OpenDialogue, $"{name}：未找到互动菜单的{options}", async token =>
+        {
+            phase($"{name}：搜索{step}选项");
             using var keys = BeginKeys(name, token);
             long? chatVisibleSince = null;
             while (true)
@@ -682,8 +715,14 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 if (Volatile.Read(ref keys.LastFrameGap) > chatVisibleSince)
                     chatVisibleSince = null;
                 var text = game.ReadText(frame, prompt: false, token);
-                var giftOption = gift ? First(text.Where(item => item.Text.Contains('礼'))) : null;
-                if (giftOption is { } selected)
+                var preferred = choice switch
+                {
+                    MenuChoice.Gift => First(text.Where(item => item.Text.Contains('礼'))),
+                    MenuChoice.DollExchange => First(text.Where(item => item.Text.Contains('换') ||
+                        item.Text.Contains("玩偶", StringComparison.Ordinal))),
+                    _ => null
+                };
+                if (preferred is { } selected)
                 {
                     chatVisibleSince = null;
                     if (await TryActAsync(frame, FriendlyDailyAction.Click, selected.Center, token))
@@ -698,18 +737,107 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     continue;
                 }
                 chatVisibleSince ??= frame.CapturedContentTimestamp;
-                if (gift && Stopwatch.GetElapsedTime(chatVisibleSince.Value, frame.CapturedContentTimestamp) <
+                if (choice != MenuChoice.Chat && Stopwatch.GetElapsedTime(chatVisibleSince.Value, frame.CapturedContentTimestamp) <
                     timing.GiftFallbackConfirmation)
                     continue;
-                var action = gift && skipFallbackChat ? FriendlyDailyAction.Escape : FriendlyDailyAction.Click;
+                var action = choice == MenuChoice.Gift && skipFallbackChat ? FriendlyDailyAction.Escape : FriendlyDailyAction.Click;
                 if (await TryActAsync(frame, action, chat.Center, token))
                 {
-                    if (!gift)
+                    if (choice == MenuChoice.Chat)
                         onChatClicked?.Invoke();
                     return false;
                 }
             }
         }, ct);
+    }
+
+    private async Task<FriendlyDailySpecialOutcome> ExchangeDollAsync(string name, CancellationToken ct)
+    {
+        phase($"{name}：等待玩偶兑换界面");
+        using var keys = BeginKeys(name, ct);
+        long? observationStarted = null;
+        long? previousHit = null;
+        var hitInWindow = false;
+        var rechecking = false;
+        FriendlyDailySpecialOutcome? closeOutcome = null;
+        while (true)
+        {
+            var scan = await keys.NextAsync(ct);
+            var frame = scan.Frame;
+            var capturedAt = frame.CapturedContentTimestamp;
+            var close = game.Find(frame, FriendlyDailyImage.DollExchangeClose, name, ct);
+            if (close is null || Volatile.Read(ref keys.LastFrameGap) > observationStarted)
+            {
+                observationStarted = null;
+                previousHit = null;
+                hitInWindow = false;
+            }
+            if (close is { } closePoint)
+            {
+                if (closeOutcome is null)
+                {
+                    if (observationStarted is null)
+                    {
+                        phase($"{name}：检查兑换卡");
+                        observationStarted = capturedAt;
+                    }
+                    if (game.Find(frame, FriendlyDailyImage.DollCardMissing, name, ct).HasValue)
+                    {
+                        hitInWindow = true;
+                        if (previousHit is { } hit &&
+                            Stopwatch.GetElapsedTime(hit, capturedAt) <= timing.DollCardCheck)
+                            closeOutcome = FriendlyDailySpecialOutcome.NotEnoughCards;
+                        previousHit = capturedAt;
+                    }
+                    if (closeOutcome is null &&
+                        Stopwatch.GetElapsedTime(observationStarted.Value, capturedAt) >= timing.DollCardCheck)
+                    {
+                        if (!hitInWindow)
+                        {
+                            if (await TryActAsync(frame, FriendlyDailyAction.Click, new(150, 250), ct))
+                                break;
+                        }
+                        else if (rechecking)
+                            closeOutcome = FriendlyDailySpecialOutcome.Unconfirmed;
+                        else
+                        {
+                            phase($"{name}：复查兑换卡");
+                            rechecking = true;
+                            observationStarted = capturedAt;
+                            hitInWindow = false;
+                        }
+                    }
+                }
+                if (closeOutcome is { } outcome &&
+                    await TryActAsync(frame, FriendlyDailyAction.Click, closePoint, ct))
+                    return outcome;
+            }
+            if (scan.SpaceVisible)
+                await scan.SendAsync(FriendlyDailyAction.Space, ct);
+        }
+
+        phase($"{name}：兑换玩偶");
+        await ClickAfterIntervalAsync(new(250, 250));
+        await ClickAfterIntervalAsync(new(1738, 1000));
+        return FriendlyDailySpecialOutcome.Completed;
+
+        Task ClickAfterIntervalAsync(FriendlyDailyPoint point)
+        {
+            var readyAt = After(timing.DollExchangeClickInterval);
+            return WithinAsync(timing.InputWait, $"{name}：无法在目标窗口执行玩偶兑换", async token =>
+            {
+                while (true)
+                {
+                    var scan = await keys.NextAsync(token);
+                    if (scan.Frame.CapturedContentTimestamp >= readyAt &&
+                        await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, token))
+                        return true;
+                    if (scan.SpaceVisible)
+                        await scan.SendAsync(FriendlyDailyAction.Space, token);
+                }
+            }, ct);
+        }
+    }
 
     private async Task DialogueAsync(string name, string step, CancellationToken ct)
     {

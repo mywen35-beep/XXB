@@ -1,12 +1,14 @@
 namespace XXB.Desktop.Session;
 
 internal sealed record FriendlyDailyResultRow(string Name, string Chat, string Gift, string Special);
+internal enum FriendlyDailySpecialOutcome { Pending, Completed, FallbackChat, NotEnoughCards, Unconfirmed }
 
 internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor> neighbors)
 {
     private enum Outcome { Pending, Reviewed, Completed, FallbackChat, NoGiftOption }
 
-    private readonly Dictionary<string, (Outcome Chat, Outcome Gift, int ChatClicks)> results = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (Outcome Chat, Outcome Gift, int ChatClicks, FriendlyDailySpecialOutcome Special)>
+        results = new(StringComparer.Ordinal);
 
     internal IReadOnlyList<FriendlyDailyNeighbor> Neighbors { get; } = neighbors.ToArray();
 
@@ -45,16 +47,36 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         results[name] = result;
     }
 
+    internal void RecordSpecial(string name, FriendlyDailySpecialOutcome outcome)
+    {
+        var result = results.GetValueOrDefault(name);
+        result.Special = outcome;
+        results[name] = result;
+    }
+
+    internal static string SpecialStatus(FriendlyDailySpecialOutcome outcome) => outcome switch
+    {
+        FriendlyDailySpecialOutcome.Completed => "本次完成",
+        FriendlyDailySpecialOutcome.FallbackChat => "未见兑换选项，已闲聊兜底",
+        FriendlyDailySpecialOutcome.NotEnoughCards => "兑换卡不足",
+        FriendlyDailySpecialOutcome.Unconfirmed => "兑换卡状态未确认",
+        _ => "未完成"
+    };
+
     internal IReadOnlyList<FriendlyDailyResultRow> GetRows() =>
         Neighbors.Select(neighbor =>
         {
-            var (chat, gift, chatClicks) = results.GetValueOrDefault(neighbor.Name);
+            var (chat, gift, chatClicks, specialOutcome) = results.GetValueOrDefault(neighbor.Name);
             var chatStatus = Format(neighbor.Chat, chat);
             if (neighbor.RepeatsChat)
                 chatStatus += $"（已点击 {chatClicks}/{neighbor.ChatCount}）";
-            var special = neighbor.SpecialLabel is { } label
-                ? $"{label}\n{(neighbor.Special ? "开启 · 未实现" : "关闭 · 未执行")}"
-                : "关闭 · 无专属";
+            var special = neighbor.SpecialLabel switch
+            {
+                null => "关闭 · 无专属",
+                var label when !neighbor.Special => $"{label}\n关闭 · 未执行",
+                var label when !neighbor.SupportsSpecial => $"{label}\n开启 · 未实现",
+                var label => $"{label}\n开启 · {SpecialStatus(specialOutcome)}"
+            };
             return new FriendlyDailyResultRow(neighbor.Name, chatStatus,
                 Format(neighbor.Gift, gift), special);
         }).ToArray();

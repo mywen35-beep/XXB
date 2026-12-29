@@ -204,6 +204,7 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
     public bool Gift { get => entry.Gift; set => Replace(entry with { Gift = value }); }
     public string? SpecialLabel => entry.SpecialLabel;
     public bool HasSpecial => SpecialLabel is not null;
+    public string? SpecialToolTip => entry.SupportsSpecial ? SpecialLabel : "尚未实现，本轮跳过";
     public bool Special { get => entry.Special && HasSpecial; set => Replace(entry with { Special = value && HasSpecial }); }
     public IReadOnlyList<GiftPageChoice> GiftPageChoices => giftPageChoices;
     public FriendlyDailyGiftPage? GiftPage
