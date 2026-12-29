@@ -127,8 +127,8 @@ public sealed class FriendlyDailyTests
         var logs = new ConcurrentQueue<string>();
         FriendlyDailyNeighbor[] neighbors =
         [
-            new("热贝尔", Chat: true, Gift: true, Special: true),
-            new("伊佐奇", Special: true),
+            new("热贝尔", Chat: true, Gift: true),
+            new("哈佩诺", Special: true),
             new("云果", Chat: true)
         ];
         var report = new FriendlyDailyRunReport(neighbors);
@@ -141,7 +141,7 @@ public sealed class FriendlyDailyTests
         {
             Assert.That(summary, Is.EqualTo("已处理 2 位友邻，跳过 1 位"));
             Assert.That(logs.Where(message => message.Contains("尚未实现的")),
-                Is.EqualTo(new[] { "热贝尔：已跳过尚未实现的「好运猜石」" }));
+                Is.EqualTo(new[] { "哈佩诺：已跳过尚未实现的「交通问答」" }));
             Assert.That(game.Inputs.Where(x => x.Action == FriendlyDailyAction.Interact).Select(x => x.Name),
                 Is.EqualTo(new[] { "热贝尔", "热贝尔", "云果" }));
             Assert.That(game.Inputs.Where(x => x.At == Scene.Prelude && x.Action == FriendlyDailyAction.Click)
@@ -162,8 +162,8 @@ public sealed class FriendlyDailyTests
                 Is.EqualTo(new[] { "热贝尔：整位完成", "云果：整位完成" }));
             Assert.That(report.GetRows(), Is.EqualTo(new FriendlyDailyResultRow[]
             {
-                new("热贝尔", "开启 · 本次完成", "开启 · 未见送礼选项", "好运猜石\n开启 · 未实现"),
-                new("伊佐奇", "关闭 · 未执行", "关闭 · 未执行", "关闭 · 无专属"),
+                new("热贝尔", "开启 · 本次完成", "开启 · 未见送礼选项", "好运猜石\n关闭 · 未执行"),
+                new("哈佩诺", "关闭 · 未执行", "关闭 · 未执行", "交通问答\n开启 · 未实现"),
                 new("云果", "开启 · 本次完成", "关闭 · 未执行", "关闭 · 无专属")
             }));
         });
@@ -1469,7 +1469,7 @@ public sealed class FriendlyDailyTests
         long firstHitAt = 0;
         var game = new Game([name])
         {
-            DollMenuText = menuText,
+            SpecialMenuText = menuText,
             DialogueSpacesRequired = 2,
             ShowDialogueMarker = scene => scene == Scene.DollExchange,
             AdjustFrame = frame =>
@@ -1520,10 +1520,10 @@ public sealed class FriendlyDailyTests
         Assert.That(exchangeClicks.Select(x => x.Point), Is.EqualTo(new FriendlyDailyPoint[]
             { new(150, 250), new(250, 250), new(1738, 1000) }));
         Assert.That(Stopwatch.GetElapsedTime(game.DollCardSearches.First(), exchangeClicks[0].Time),
-            Is.GreaterThanOrEqualTo(Fast.DollCardCheck));
+            Is.GreaterThanOrEqualTo(Fast.SpecialResourceCheck));
         for (var i = 1; i < exchangeClicks.Length; i++)
             Assert.That(Stopwatch.GetElapsedTime(exchangeClicks[i - 1].Time, exchangeClicks[i].Time),
-                Is.GreaterThanOrEqualTo(Fast.DollExchangeClickInterval));
+                Is.GreaterThanOrEqualTo(Fast.SpecialClickInterval));
         Assert.That(inputs.Any(x => x is { At: Scene.DollExchange, Action: FriendlyDailyAction.Space } &&
             x.Time > exchangeClicks[0].Time && x.Time < exchangeClicks[2].Time), Is.True);
         Assert.That(inputs.Where(x => x.At == Scene.Dialogue && x.Time >= exchangeClicks[2].Time).Select(x => x.Action),
@@ -1536,7 +1536,7 @@ public sealed class FriendlyDailyTests
     {
         const string name = "绵朵莉";
         FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
-        var game = new Game([name]) { DollMenuText = "换玩偶", DialogueNeverOpens = true };
+        var game = new Game([name]) { SpecialMenuText = "换玩偶", DialogueNeverOpens = true };
         var report = new FriendlyDailyRunReport(neighbors);
         var completed = new List<string>();
         using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast, completed.Add, runReport: report);
@@ -1550,15 +1550,123 @@ public sealed class FriendlyDailyTests
         Assert.That(report.GetRows().Single().Special, Does.Contain("未完成"));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void DollExchangeTemplatesMatchOnlyInsideTheirMappedRegions(bool card)
+    [TestCase("好运", 2)]
+    [TestCase("猜石", 0)]
+    [TestCase("换玩偶", 0)]
+    public async Task StoneGuessHandlesShortageNormalFlowAndChatFallback(string menuText, int missingStoneHits)
+    {
+        const string name = "热贝尔";
+        FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
+        var report = new FriendlyDailyRunReport(neighbors);
+        var logs = new ConcurrentQueue<string>();
+        var completed = new List<string>();
+        var missingReads = 0;
+        var game = new Game([name])
+        {
+            SpecialMenuText = menuText,
+            IsStoneMissing = () => ++missingReads <= missingStoneHits,
+            ShowDialogueMarker = scene => scene is Scene.DollExchange or Scene.Dialogue,
+            RejectSecondStoneResultClickOnce = true,
+            DialogueSpacesRequired = 2
+        };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast, completed.Add, runReport: report);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(13));
+
+        await worker.RunAsync(neighbors, stop.Token);
+
+        var inputs = game.Inputs.ToArray();
+        var menu = inputs.Single(x => x.At == Scene.Menu && x.Action == FriendlyDailyAction.Click);
+        Assert.That(completed, Is.EqualTo(new[] { name }));
+        Assert.That(inputs.Count(x => x.Action == FriendlyDailyAction.Interact), Is.EqualTo(1));
+        Assert.That(inputs.Single(x => x.At == Scene.Heart && x.Action == FriendlyDailyAction.Click).Point,
+            Is.EqualTo(new FriendlyDailyPoint(1400, 500)));
+        Assert.That(game.DollCardSearches, Is.Empty);
+        if (menuText == "换玩偶")
+        {
+            Assert.That(menu.Point, Is.EqualTo(new FriendlyDailyPoint(1420, 200)));
+            Assert.That(report.GetRows().Single().Special, Does.Contain("未见猜石选项，已闲聊兜底"));
+            Assert.That(game.StoneMissingSearches, Is.Empty);
+            Assert.That(game.StoneResultSearches, Is.Zero);
+            return;
+        }
+
+        Assert.That(menu.Point, Is.EqualTo(new FriendlyDailyPoint(1420, 260)));
+        var panel = inputs.Where(x => x.At == Scene.DollExchange && x.Action == FriendlyDailyAction.Click).ToArray();
+        if (missingStoneHits > 0)
+        {
+            Assert.That(panel.Select(x => x.Point), Is.EqualTo(new[] { new FriendlyDailyPoint(1832, 35) }));
+            Assert.That(report.GetRows().Single().Special, Does.Contain("石头不足"));
+            Assert.That(logs, Does.Contain("热贝尔：好运猜石 · 石头不足"));
+            Assert.That(game.StoneResultSearches, Is.Zero);
+            Assert.That(inputs.Any(x => x.At == Scene.Dialogue), Is.False);
+            return;
+        }
+
+        Assert.That(panel.Select(x => x.Point), Is.EqualTo(new FriendlyDailyPoint[] { new(150, 250), new(770, 615) }));
+        Assert.That(Stopwatch.GetElapsedTime(game.StoneMissingSearches.First(), panel[0].Time),
+            Is.GreaterThanOrEqualTo(Fast.SpecialResourceCheck));
+        Assert.That(Stopwatch.GetElapsedTime(panel[0].Time, panel[1].Time), Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
+        Assert.That(inputs.Any(x => x.At == Scene.DollExchange && x.Action == FriendlyDailyAction.Space &&
+            x.Time > panel[0].Time && x.Time < panel[1].Time), Is.True);
+        Assert.That(game.StoneResultSearches, Is.EqualTo(3));
+        var resultClicks = inputs.Where(x => x.At == Scene.StoneResult && x.Action == FriendlyDailyAction.Click).ToArray();
+        Assert.That(resultClicks.Select(x => x.Point), Is.EqualTo(Enumerable.Repeat(new FriendlyDailyPoint(930, 240), 3)));
+        var reveals = inputs.Where(x => x.At == Scene.StoneReveal).ToArray();
+        Assert.That(reveals.Select(x => (x.Action, x.Point)),
+            Is.EqualTo(Enumerable.Repeat((FriendlyDailyAction.Click, new FriendlyDailyPoint(1600, 800)), 2)));
+        Assert.That(Stopwatch.GetElapsedTime(resultClicks[^1].Time, reveals[0].Time), Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(7)));
+        Assert.That(inputs.Where(x => x.At == Scene.Dialogue).Select(x => (x.Action, x.Point)), Is.EqualTo(new[]
+        {
+            (FriendlyDailyAction.Space, default(FriendlyDailyPoint)),
+            (FriendlyDailyAction.Space, default(FriendlyDailyPoint)),
+            (FriendlyDailyAction.Click, new FriendlyDailyPoint(1450, 210))
+        }));
+        Assert.That(report.GetRows().Single().Special, Does.Contain("本次完成"));
+    }
+
+    [Test]
+    public void StoneGuessDoesNotCompleteWhenTheDialogueStaysOpen()
+    {
+        const string name = "热贝尔";
+        FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
+        var report = new FriendlyDailyRunReport(neighbors);
+        var game = new Game([name])
+        {
+            SpecialMenuText = "好运",
+            ShowDialogueMarker = scene => scene == Scene.Dialogue,
+            DialogueNeverCloses = true
+        };
+        var completed = new List<string>();
+        var timing = Fast with { StoneRevealDelay = TimeSpan.Zero, FinishDialogue = TimeSpan.FromMilliseconds(150) };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, timing, completed.Add, runReport: report);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var error = Assert.ThrowsAsync<TimeoutException>(() => worker.RunAsync(neighbors, stop.Token));
+
+        Assert.That(error!.Message, Is.EqualTo("热贝尔：好运猜石对话未结束"));
+        Assert.That(game.Inputs.Any(x => x.At == Scene.Dialogue && x.Point == new FriendlyDailyPoint(1450, 210)), Is.True);
+        Assert.That(game.Inputs.Any(x => x.At == Scene.Dialogue && x.Point == new FriendlyDailyPoint(1600, 800)), Is.False);
+        Assert.That(completed, Is.Empty);
+        Assert.That(report.GetRows().Single().Special, Does.Contain("未完成"));
+    }
+
+    [TestCase("doll-exchange-close")]
+    [TestCase("doll-card-missing")]
+    [TestCase("stone-missing")]
+    [TestCase("stone-result")]
+    public void SpecialTemplatesMatchOnlyInsideTheirMappedRegions(string template)
     {
         var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");
-        var imageType = card ? FriendlyDailyImage.DollCardMissing : FriendlyDailyImage.DollExchangeClose;
-        var region = card ? FriendlyDailyGame.DollCardMissingArea : FriendlyDailyGame.DollExchangeCloseArea;
-        using var search = FriendlyDailyGame.CreateDollExchangeSearch(assets, imageType);
-        using var marker = Cv2.ImRead(Path.Combine(assets, card ? "doll-card-missing.png" : "doll-exchange-close.png"));
+        var (imageType, region, templateX, templateY) = template switch
+        {
+            "doll-exchange-close" => (FriendlyDailyImage.DollExchangeClose, FriendlyDailyGame.DollExchangeCloseArea, 1805, 21),
+            "doll-card-missing" => (FriendlyDailyImage.DollCardMissing, FriendlyDailyGame.DollCardMissingArea, 147, 213),
+            "stone-missing" => (FriendlyDailyImage.StoneMissing, FriendlyDailyGame.StoneMissingArea, 120, 213),
+            _ => (FriendlyDailyImage.StoneResult, FriendlyDailyGame.StoneResultArea, 900, 220)
+        };
+        using var search = FriendlyDailyGame.CreateSpecialSearch(assets, imageType);
+        var file = template == "stone-missing" ? "doll-card-missing" : template;
+        using var marker = Cv2.ImRead(Path.Combine(assets, $"{file}.png"));
         Assert.That(marker.Empty(), Is.False);
 
         const int offsetX = 11;
@@ -1572,8 +1680,8 @@ public sealed class FriendlyDailyTests
         marker.CopyTo(outside);
         Assert.That(search.Find(image, region, frame), Is.Null);
 
-        var x = offsetX + (card ? 147 : 1805);
-        var y = offsetY + (card ? 213 : 21);
+        var x = offsetX + templateX;
+        var y = offsetY + templateY;
         using var inside = new Mat(image, new Rect(x, y, marker.Width, marker.Height));
         marker.CopyTo(inside);
         var hit = search.Find(image, region, frame);
@@ -1910,7 +2018,8 @@ public sealed class FriendlyDailyTests
     private enum Scene
     {
         Prompt, Reopen, PreludeTransition, Prelude, Heart, Menu, Dialogue, GiftIntro, GiftPage, Gift, Submit, Acknowledge,
-        AfterPrelude, LingeringPreludePrompt, UnrecognizedPrelude, ReturnedPreludePrompt, DollIntro, DollExchange
+        AfterPrelude, LingeringPreludePrompt, UnrecognizedPrelude, ReturnedPreludePrompt, DollIntro, DollExchange,
+        StoneResult, StoneReveal
     }
     private readonly record struct Input(Scene At, string Name, FriendlyDailyAction Action, FriendlyDailyPoint Point, long Time);
 
@@ -1931,18 +2040,24 @@ public sealed class FriendlyDailyTests
         private int giftChecks;
         private int dialogueChecks;
         private int dialogueSpaces;
+        private int stoneResultClicks;
+        private int stoneRevealClicks;
+        private bool rejectedStoneResultClick;
         private int houseEntryPresses;
         private bool preludeRetryRejected;
         private Scene scene;
         public bool GiftMenu { get; init; }
-        public string? DollMenuText { get; init; }
+        public string? SpecialMenuText { get; init; }
         public Func<CapturedFrame, bool>? IsDollCardMissing { get; init; }
+        public Func<bool>? IsStoneMissing { get; init; }
+        public bool RejectSecondStoneResultClickOnce { get; init; }
         public bool GiftPresent { get; init; }
         public bool GiftInitiallyVisible { get; init; }
         public int GiftListSpacesRequired { get; init; }
         public bool WrongPrompt { get; init; }
         public IReadOnlyDictionary<int, string[]> PromptLeadIns { get; init; } = new Dictionary<int, string[]>();
         public bool DialogueNeverOpens { get; init; }
+        public bool DialogueNeverCloses { get; init; }
         public int PreludeSpacesRequired { get; init; }
         public bool KeepPreludePromptVisible { get; init; }
         public bool PauseAfterPrelude { get; init; }
@@ -1976,6 +2091,8 @@ public sealed class FriendlyDailyTests
         public ConcurrentDictionary<Scene, long> FirstPreludeText { get; } = new();
         public ConcurrentQueue<(Scene At, long FrameTime)> HeartSearches { get; } = [];
         public ConcurrentQueue<long> DollCardSearches { get; } = [];
+        public ConcurrentQueue<long> StoneMissingSearches { get; } = [];
+        public int StoneResultSearches { get; private set; }
 
         public CapturedFrame LatestFrame
         {
@@ -2038,7 +2155,7 @@ public sealed class FriendlyDailyTests
                     => [new(names[frame.Height], 658, new(1415, 670))],
                 Scene.Heart when !HideHeartText => [new("选项", 180, new(1450, 180))],
                 Scene.Menu when menuSpaces < MenuSpacesRequired => [],
-                Scene.Menu when DollMenuText is { } option
+                Scene.Menu when SpecialMenuText is { } option
                     => [new("聊", 200, new(1420, 200)), new(option, 260, new(1420, 260))],
                 Scene.Menu when GiftMenu && menuReads++ >= GiftMenuDelayFrames
                     => [new("聊", 200, new(1420, 200)), new("礼", 240, new(1420, 240))],
@@ -2093,6 +2210,14 @@ public sealed class FriendlyDailyTests
                     DollCardSearches.Enqueue(frame.CapturedContentTimestamp);
                     return IsDollCardMissing?.Invoke(frame) == true ? new(180, 250) : null;
                 }
+                if (image == FriendlyDailyImage.StoneMissing)
+                {
+                    StoneMissingSearches.Enqueue(frame.CapturedContentTimestamp);
+                    return IsStoneMissing?.Invoke() == true ? new(150, 240) : null;
+                }
+                if (image == FriendlyDailyImage.StoneResult)
+                    return (Scene)frame.Width == Scene.StoneResult && ++StoneResultSearches >= 3 && stoneResultClicks == 0
+                        ? new(930, 240) : null;
                 if (image != FriendlyDailyImage.Gift || !GiftPresent)
                     return null;
                 var check = ++giftChecks;
@@ -2117,6 +2242,12 @@ public sealed class FriendlyDailyTests
                 if (scene == Scene.Menu && action == FriendlyDailyAction.Click && point.Y == 200 &&
                     SendChatMenuClick?.Invoke() == false)
                     return Task.FromResult(false);
+                if (scene == Scene.StoneResult && action == FriendlyDailyAction.Click &&
+                    stoneResultClicks == 1 && RejectSecondStoneResultClickOnce && !rejectedStoneResultClick)
+                {
+                    rejectedStoneResultClick = true;
+                    return Task.FromResult(false);
+                }
                 if (scene == Scene.AfterPrelude && action == FriendlyDailyAction.Interact &&
                     RejectFirstPreludeRetry && !preludeRetryRejected)
                 {
@@ -2165,12 +2296,17 @@ public sealed class FriendlyDailyTests
                     (Scene.DollIntro, FriendlyDailyAction.Space) => Scene.DollExchange,
                     (Scene.DollExchange, FriendlyDailyAction.Click) when point.X == 1832 => CompleteDialogue(),
                     (Scene.DollExchange, FriendlyDailyAction.Click) when point.X == 1738 => Scene.Dialogue,
+                    (Scene.DollExchange, FriendlyDailyAction.Click) when point == new FriendlyDailyPoint(770, 615) => Scene.StoneResult,
+                    (Scene.StoneResult, FriendlyDailyAction.Click) when point == new FriendlyDailyPoint(930, 240) &&
+                        ++stoneResultClicks == 3 => Scene.StoneReveal,
+                    (Scene.StoneReveal, FriendlyDailyAction.Click) when point == new FriendlyDailyPoint(1600, 800) &&
+                        ++stoneRevealClicks == 2 => Scene.Dialogue,
                     (Scene.GiftIntro, FriendlyDailyAction.Space) when ++spaces >= GiftListSpacesRequired => Scene.GiftPage,
                     (Scene.GiftPage, FriendlyDailyAction.Click) when ++pageClicks == 2 => Scene.Gift,
                     (Scene.Gift, FriendlyDailyAction.Click) => Scene.Submit,
                     (Scene.Submit, FriendlyDailyAction.Click) => Scene.Acknowledge,
                     (Scene.Acknowledge, FriendlyDailyAction.Space) => Scene.Dialogue,
-                    (Scene.Dialogue, FriendlyDailyAction.Click) => CompleteDialogue(),
+                    (Scene.Dialogue, FriendlyDailyAction.Click) when !DialogueNeverCloses => CompleteDialogue(),
                     _ => scene
                 };
                 OnInput?.Invoke();

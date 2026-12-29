@@ -25,6 +25,8 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     internal static readonly WindowRegion NavigationSpaceArea = WindowRegion.FromEdges(1800, 737, 1880, 777);
     internal static readonly WindowRegion DollExchangeCloseArea = WindowRegion.FromEdges(1770, 0, 1885, 108);
     internal static readonly WindowRegion DollCardMissingArea = WindowRegion.FromEdges(90, 200, 311, 306);
+    internal static readonly WindowRegion StoneMissingArea = WindowRegion.FromEdges(90, 200, 200, 290);
+    internal static readonly WindowRegion StoneResultArea = WindowRegion.FromEdges(800, 173, 1111, 315);
     private static readonly HsvOcrOptions WhiteText = new(0, 179, SaturationMaximum: 80, ValueMinimum: 190)
     {
         MinimumComponentWidth = 7,
@@ -48,13 +50,14 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private readonly FishingImageSearch giftListClose;
     private readonly FishingImageSearch? navigationSpace;
     private readonly FishingImageSearch? dollExchangeClose;
-    private readonly FishingImageSearch? dollCardMissing;
+    private readonly FishingImageSearch? specialResourceMissing;
+    private readonly FishingImageSearch? stoneResult;
     private readonly Dictionary<string, FishingImageSearch> gifts = new(StringComparer.Ordinal);
     private (nint Window, uint Process)? target;
 
     public FriendlyDailyGame(Func<CapturedFrame?> latest, Func<bool> safeMode,
         IReadOnlyDictionary<string, byte[]> giftTemplates, bool navigate, CancellationToken ct,
-        WindowRegion? dialogueRegion = null, bool enableDollExchange = false)
+        WindowRegion? dialogueRegion = null, bool enableSpecial = false, bool enableStoneGuess = false)
     {
         this.latest = latest;
         this.safeMode = safeMode;
@@ -71,11 +74,13 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             giftListClose = Own(CreateGiftListCloseSearch(friendlyAssets));
             if (navigate)
                 navigationSpace = Own(CreateNavigationSpaceSearch(friendlyAssets));
-            if (enableDollExchange)
+            if (enableSpecial || enableStoneGuess)
             {
-                dollExchangeClose = Own(CreateDollExchangeSearch(friendlyAssets, FriendlyDailyImage.DollExchangeClose));
-                dollCardMissing = Own(CreateDollExchangeSearch(friendlyAssets, FriendlyDailyImage.DollCardMissing));
+                dollExchangeClose = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.DollExchangeClose));
+                specialResourceMissing = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.DollCardMissing));
             }
+            if (enableStoneGuess)
+                stoneResult = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.StoneResult));
             foreach (var (name, image) in giftTemplates)
             {
                 try { gifts.Add(name, Own(CreateGiftSearch(image))); }
@@ -114,12 +119,13 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         new(File.ReadAllBytes(Path.Combine(directory, "navigation-space.png")),
             new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 50, MaximumScalePercent = 125 });
 
-    internal static FishingImageSearch CreateDollExchangeSearch(string directory, FriendlyDailyImage image)
+    internal static FishingImageSearch CreateSpecialSearch(string directory, FriendlyDailyImage image)
     {
         var file = image switch
         {
             FriendlyDailyImage.DollExchangeClose => "doll-exchange-close.png",
-            FriendlyDailyImage.DollCardMissing => "doll-card-missing.png",
+            FriendlyDailyImage.DollCardMissing or FriendlyDailyImage.StoneMissing => "doll-card-missing.png",
+            FriendlyDailyImage.StoneResult => "stone-result.png",
             _ => throw new ArgumentOutOfRangeException(nameof(image))
         };
         return new(File.ReadAllBytes(Path.Combine(directory, file)),
@@ -233,7 +239,9 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             FriendlyDailyImage.GiftListClose => giftListClose.Find(native, GiftListArea, frame, ct),
             FriendlyDailyImage.NavigationSpace => navigationSpace?.Find(native, NavigationSpaceArea, frame, ct),
             FriendlyDailyImage.DollExchangeClose => dollExchangeClose?.Find(native, DollExchangeCloseArea, frame, ct),
-            FriendlyDailyImage.DollCardMissing => dollCardMissing?.Find(native, DollCardMissingArea, frame, ct),
+            FriendlyDailyImage.DollCardMissing => specialResourceMissing?.Find(native, DollCardMissingArea, frame, ct),
+            FriendlyDailyImage.StoneMissing => specialResourceMissing?.Find(native, StoneMissingArea, frame, ct),
+            FriendlyDailyImage.StoneResult => stoneResult?.Find(native, StoneResultArea, frame, ct),
             FriendlyDailyImage.Gift => gifts[neighbor].Find(native, GiftArea, frame, ct),
             _ => throw new ArgumentOutOfRangeException(nameof(image))
         };

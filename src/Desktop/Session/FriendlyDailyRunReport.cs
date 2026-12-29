@@ -1,7 +1,7 @@
 namespace XXB.Desktop.Session;
 
 internal sealed record FriendlyDailyResultRow(string Name, string Chat, string Gift, string Special);
-internal enum FriendlyDailySpecialOutcome { Pending, Completed, FallbackChat, NotEnoughCards, Unconfirmed }
+internal enum FriendlyDailySpecialOutcome { Pending, Completed, FallbackChat, NotEnoughResources, Unconfirmed }
 
 internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor> neighbors)
 {
@@ -54,12 +54,12 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         results[name] = result;
     }
 
-    internal static string SpecialStatus(FriendlyDailySpecialOutcome outcome) => outcome switch
+    internal static string SpecialStatus(FriendlyDailySpecialOutcome outcome, bool stoneGuess) => outcome switch
     {
         FriendlyDailySpecialOutcome.Completed => "本次完成",
-        FriendlyDailySpecialOutcome.FallbackChat => "未见兑换选项，已闲聊兜底",
-        FriendlyDailySpecialOutcome.NotEnoughCards => "兑换卡不足",
-        FriendlyDailySpecialOutcome.Unconfirmed => "兑换卡状态未确认",
+        FriendlyDailySpecialOutcome.FallbackChat => stoneGuess ? "未见猜石选项，已闲聊兜底" : "未见兑换选项，已闲聊兜底",
+        FriendlyDailySpecialOutcome.NotEnoughResources => stoneGuess ? "石头不足" : "兑换卡不足",
+        FriendlyDailySpecialOutcome.Unconfirmed => stoneGuess ? "石头状态未确认" : "兑换卡状态未确认",
         _ => "未完成"
     };
 
@@ -75,7 +75,7 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
                 null => "关闭 · 无专属",
                 var label when !neighbor.Special => $"{label}\n关闭 · 未执行",
                 var label when !neighbor.SupportsSpecial => $"{label}\n开启 · 未实现",
-                var label => $"{label}\n开启 · {SpecialStatus(specialOutcome)}"
+                var label => $"{label}\n开启 · {SpecialStatus(specialOutcome, neighbor.IsStoneGuess)}"
             };
             return new FriendlyDailyResultRow(neighbor.Name, chatStatus,
                 Format(neighbor.Gift, gift), special);

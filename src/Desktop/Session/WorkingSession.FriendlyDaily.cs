@@ -221,7 +221,8 @@ internal sealed partial class WorkingSession
                 var result = capture.Latest;
                 return result.IsFallback ? null : result.Frame;
             }, () => SafeMode, bytes, navigate, ct, dialogueRegion,
-                enableDollExchange: snapshot.Any(row => row.Special && row.SupportsSpecial));
+                enableSpecial: snapshot.Any(row => row.Special && row.SupportsSpecial),
+                enableStoneGuess: snapshot.Any(row => row.Special && row.IsStoneGuess));
             var publishPhase = ((IProgress<string>)phase).Report;
             var writeLog = ((IProgress<string>)report).Report;
             var reviewNames = snapshot.Select(row => row.Name).ToArray();
