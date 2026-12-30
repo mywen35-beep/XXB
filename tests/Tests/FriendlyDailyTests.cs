@@ -1657,7 +1657,7 @@ public sealed class FriendlyDailyTests
             DialogueSpacesRequired = 2
         };
         using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast, completed.Add, runReport: report);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(13));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(18));
 
         await worker.RunAsync(neighbors, stop.Token);
 
@@ -1701,7 +1701,7 @@ public sealed class FriendlyDailyTests
         var reveals = inputs.Where(x => x.At == Scene.StoneReveal).ToArray();
         Assert.That(reveals.Select(x => (x.Action, x.Point)),
             Is.EqualTo(Enumerable.Repeat((FriendlyDailyAction.Click, new FriendlyDailyPoint(1600, 800)), 2)));
-        Assert.That(Stopwatch.GetElapsedTime(resultClicks[^1].Time, reveals[0].Time), Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(7)));
+        Assert.That(Stopwatch.GetElapsedTime(resultClicks[^1].Time, reveals[0].Time), Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(12)));
         Assert.That(inputs.Where(x => x.At == Scene.Dialogue).Select(x => (x.Action, x.Point)), Is.EqualTo(new[]
         {
             (FriendlyDailyAction.Space, default(FriendlyDailyPoint)),

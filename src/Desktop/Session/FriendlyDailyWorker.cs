@@ -96,7 +96,7 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan GiftFallbackConfirmation { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan SpecialResourceCheck { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan SpecialClickInterval { get; init; } = TimeSpan.FromMilliseconds(300);
-    public TimeSpan StoneRevealDelay { get; init; } = TimeSpan.FromSeconds(7);
+    public TimeSpan StoneRevealDelay { get; init; } = TimeSpan.FromSeconds(12);
     public TimeSpan TrafficQuizConfirmDelay { get; init; } = TimeSpan.FromMilliseconds(700);
     public TimeSpan ExpeditionScreenshotSearch { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ExpeditionScreenshotConfirmation { get; init; } = TimeSpan.FromMilliseconds(500);
