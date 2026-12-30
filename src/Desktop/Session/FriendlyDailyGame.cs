@@ -30,6 +30,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     internal static readonly WindowRegion DollCardMissingArea = WindowRegion.FromEdges(90, 200, 311, 306);
     internal static readonly WindowRegion StoneMissingArea = WindowRegion.FromEdges(90, 200, 200, 290);
     internal static readonly WindowRegion StoneResultArea = WindowRegion.FromEdges(800, 173, 1111, 315);
+    internal static readonly WindowRegion StoneRevealTextArea = WindowRegion.FromEdges(760, 580, 1234, 720);
     private static readonly HsvOcrOptions WhiteText = new(0, 179, SaturationMaximum: 80, ValueMinimum: 190)
     {
         MinimumComponentWidth = 7,
@@ -187,6 +188,17 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
 
     internal static bool MatchesKnowledgeQuizQuestion(string text) =>
         text.AsSpan().ContainsAny("猜它是谁".AsSpan());
+
+    public FriendlyDailyPoint? FindStoneRevealText(CapturedFrame frame, CancellationToken ct)
+    {
+        var results = dialogueOcr.Recognize(frame, StoneRevealTextArea, WhiteText, ct)
+            .Where(result => MatchesStoneRevealText(result.Text)).ToArray();
+        var hits = MapText(frame, results, cleanDialogue: false, image: null, ct);
+        return hits.Count == 0 ? null : hits.MinBy(hit => hit.Y).Center;
+    }
+
+    internal static bool MatchesStoneRevealText(string text) =>
+        text.AsSpan().ContainsAny("热贝尔用独家手法敲开石料".AsSpan());
 
     private static IReadOnlyList<FriendlyDailyText> MapText(CapturedFrame frame, IReadOnlyList<HsvOcrResult> results,
         bool cleanDialogue, Mat? image, CancellationToken ct)

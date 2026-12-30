@@ -78,6 +78,7 @@ internal interface IFriendlyDailyGame
     IReadOnlyList<FriendlyDailyText> ReadText(CapturedFrame frame, bool prompt, CancellationToken ct);
     IReadOnlyList<FriendlyDailyText> ReadTrafficQuizAnswers(CapturedFrame frame, CancellationToken ct);
     bool HasKnowledgeQuizQuestion(CapturedFrame frame, CancellationToken ct);
+    FriendlyDailyPoint? FindStoneRevealText(CapturedFrame frame, CancellationToken ct);
     FriendlyDailyPoint? Find(CapturedFrame frame, FriendlyDailyImage image, string neighbor,
         CancellationToken ct);
     FriendlyDailyPoint? FindExpeditionScreenshot(CapturedFrame frame, int slot, CancellationToken ct);
@@ -105,7 +106,6 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan GiftFallbackConfirmation { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan SpecialResourceCheck { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan SpecialClickInterval { get; init; } = TimeSpan.FromMilliseconds(300);
-    public TimeSpan StoneRevealDelay { get; init; } = TimeSpan.FromSeconds(12);
     public TimeSpan TrafficQuizConfirmDelay { get; init; } = TimeSpan.FromMilliseconds(700);
     public TimeSpan KnowledgeQuizAnswerInterval { get; init; } = TimeSpan.FromMilliseconds(2000);
     public TimeSpan ExpeditionScreenshotSearch { get; init; } = TimeSpan.FromSeconds(5);
@@ -154,7 +154,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     }
 
     private sealed class KeyWindow(string name, CancellationToken token, TimeSpan interval,
-        Func<string, bool>? acceptsName, bool prelude, bool confirmGift, bool watchHouseEntry) : IDisposable
+        Func<string, bool>? acceptsName, bool prelude, bool confirmGift, bool watchHouseEntry,
+        bool watchPromptReturn) : IDisposable
     {
         public readonly string Name = name;
         public readonly CancellationToken Token = token;
@@ -163,17 +164,26 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         public readonly bool Prelude = prelude;
         public readonly bool ConfirmGift = confirmGift;
         public readonly bool WatchHouseEntry = watchHouseEntry;
+        public readonly bool WatchPromptReturn = watchPromptReturn;
         public readonly Channel<KeyFrame> Frames = Channel.CreateUnbounded<KeyFrame>(
             new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         public readonly TaskCompletionSource<string> Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public long LastFrameGap;
+        public bool PromptReturned { get; private set; }
         private KeyFrame? previous;
+        private bool promptCleared;
 
         public async ValueTask<KeyFrame> NextAsync(CancellationToken ct)
         {
             previous?.Decision.TrySetResult(null);
             previous = await Frames.Reader.ReadAsync(ct);
+            if (WatchPromptReturn)
+            {
+                // The menu can leave the original interaction prompt visible for a few frames.
+                PromptReturned |= previous.SamePrompt && promptCleared;
+                promptCleared |= !previous.SamePrompt;
+            }
             return previous;
         }
 
@@ -339,10 +349,10 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
 
     private KeyWindow BeginKeys(string name, CancellationToken ct, TimeSpan? interval = null,
         Func<string, bool>? acceptsName = null, bool prelude = false, bool confirmGift = false,
-        bool watchHouseEntry = false)
+        bool watchHouseEntry = false, bool watchPromptReturn = false)
     {
         var window = new KeyWindow(name, ct, interval ?? timing.AdvanceSpaceInterval, acceptsName,
-            prelude, confirmGift, watchHouseEntry);
+            prelude, confirmGift, watchHouseEntry, watchPromptReturn);
         Volatile.Write(ref keyWindow, window);
         return window;
     }
@@ -396,7 +406,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             }
 
             var waiting = window.AcceptsName;
-            var texts = waiting is not null || window.Prelude ? game.ReadText(frame, prompt: true, token) : [];
+            var texts = waiting is not null || window.Prelude || window.WatchPromptReturn
+                ? game.ReadText(frame, prompt: true, token) : [];
             if (window.WatchHouseEntry && texts.Any(text => text.Text.Contains("进入", StringComparison.Ordinal)))
             {
                 if (frame.CapturedContentTimestamp >= nextHouseEntryAt)
@@ -928,7 +939,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         var resource = stoneGuess ? "石头" : "兑换卡";
         var missingImage = stoneGuess ? FriendlyDailyImage.StoneMissing : FriendlyDailyImage.DollCardMissing;
         phase($"{name}：等待{step}界面");
-        using var keys = BeginKeys(name, ct);
+        using var keys = BeginKeys(name, ct, watchPromptReturn: stoneGuess);
         long? observationStarted = null;
         long? previousHit = null;
         var hitInWindow = false;
@@ -937,6 +948,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         while (true)
         {
             var scan = await keys.NextAsync(ct);
+            if (keys.PromptReturned)
+                return FriendlyDailySpecialOutcome.Completed;
             var frame = scan.Frame;
             var capturedAt = frame.CapturedContentTimestamp;
             var close = game.Find(frame, FriendlyDailyImage.DollExchangeClose, name, ct);
@@ -994,7 +1007,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         {
             phase($"{name}：猜石开石");
             await ClickAfterIntervalAsync(name, step, keys, new(770, 615), timing.SpecialClickInterval, ct);
-            await OpenStoneResultAsync(name, step, keys, ct);
+            if (!keys.PromptReturned)
+                await OpenStoneResultAsync(name, step, keys, ct);
         }
         else
         {
@@ -1014,8 +1028,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             while (true)
             {
                 var scan = await keys.NextAsync(token);
-                if (scan.Frame.CapturedContentTimestamp >= readyAt &&
-                    await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, token))
+                if (keys.PromptReturned || (scan.Frame.CapturedContentTimestamp >= readyAt &&
+                    await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, token)))
                     return true;
                 if (scan.SpaceVisible)
                     await scan.SendAsync(FriendlyDailyAction.Space, token);
@@ -1026,36 +1040,59 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     private async Task OpenStoneResultAsync(string name, string step, KeyWindow keys, CancellationToken ct)
     {
         phase($"{name}：查找开石结果");
-        FriendlyDailyPoint? resultPoint = null;
+        var resultClicked = false;
+        FriendlyDailyPoint? target = null;
+        var clickingRevealText = false;
         var clicks = 0;
-        while (clicks < 3)
-        {
-            var scan = await keys.NextAsync(ct);
-            var target = resultPoint ?? game.Find(scan.Frame, FriendlyDailyImage.StoneResult, name, ct);
-            if (target is { } point &&
-                await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, ct))
-            {
-                resultPoint = point;
-                clicks++;
-            }
-            else if (scan.SpaceVisible)
-                await scan.SendAsync(FriendlyDailyAction.Space, ct);
-        }
-
-        var readyAt = After(timing.StoneRevealDelay);
-        phase($"{name}：等待开石对话");
         while (true)
         {
             var scan = await keys.NextAsync(ct);
-            if (scan.SpaceVisible)
-            {
-                // Hand off the frame that stopped the clicks before the key watcher reads another.
-                await AdvanceDialogueAsync(name, step, keys, scan, ct);
+            if (keys.PromptReturned)
                 return;
+
+            if (target is null)
+            {
+                var result = resultClicked ? null : game.Find(scan.Frame, FriendlyDailyImage.StoneResult, name, ct);
+                var text = game.FindStoneRevealText(scan.Frame, ct);
+                target = text ?? result;
+                clickingRevealText = text.HasValue;
             }
-            if (scan.Frame.CapturedContentTimestamp >= readyAt)
-                await TryActAsync(scan.Frame, FriendlyDailyAction.Click, new(1600, 800), ct);
+            if (target is { } point &&
+                await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, ct))
+            {
+                if (++clicks < 3)
+                    continue;
+                if (clickingRevealText)
+                    break;
+
+                resultClicked = true;
+                target = null;
+                clicks = 0;
+                phase($"{name}：等待开石文字");
+                continue;
+            }
+            if (clicks == 0)
+                target = null;
+            if (scan.SpaceVisible)
+                await scan.SendAsync(FriendlyDailyAction.Space, ct);
         }
+
+        phase($"{name}：推进{step}对话 · 等待友邻提示返回");
+        await WithinAsync(timing.FinishDialogue, $"{name}：{step}后未再次识别到友邻提示", async token =>
+        {
+            while (true)
+            {
+                var scan = await keys.NextAsync(token);
+                if (keys.PromptReturned)
+                    return true;
+                if (!scan.SpaceVisible)
+                    continue;
+                if (First(game.ReadText(scan.Frame, prompt: false, token)) is { } text)
+                    await TryActAsync(scan.Frame, FriendlyDailyAction.Click, text.Center, token);
+                else
+                    await scan.SendAsync(FriendlyDailyAction.Space, token);
+            }
+        }, ct);
     }
 
     private async Task DialogueAsync(string name, string step, CancellationToken ct)
