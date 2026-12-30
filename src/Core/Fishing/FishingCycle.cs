@@ -360,7 +360,8 @@ public sealed class FishingCycle(FishingOptions? settings = null)
             case FishingStage.Reel:
                 if (frame.NewCatch && !frame.ShimmerSearchComplete)
                     return [new(ActionKind.ReleaseLeft, ReelOnly: true)];
-                if (frame.NewCatch && frame.Tool)
+                var tabEndsReel = CanFinishReelOnTab(frame, now - entered);
+                if (frame.NewCatch && tabEndsReel)
                 {
                     Enter(FishingStage.Search, now, FishingTransitionReason.NewCatch, frame.NewCatchCue);
                     return [new(ActionKind.ReleaseLeft, ReelOnly: true)];
@@ -377,13 +378,10 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                         new(ActionKind.ClickNewCatchRegion, ReelOnly: true)
                     ];
                 }
-                if ((frame.Tool && now - entered > TimeSpan.FromSeconds(1)) ||
-                    now - entered > TimeSpan.FromSeconds(60))
+                if (tabEndsReel || now - entered > TimeSpan.FromSeconds(60))
                 {
                     Enter(FishingStage.Search, now,
-                        frame.Tool && now - entered > TimeSpan.FromSeconds(1)
-                            ? FishingTransitionReason.ToolVisible
-                            : FishingTransitionReason.ReelTimeout);
+                        tabEndsReel ? FishingTransitionReason.ToolVisible : FishingTransitionReason.ReelTimeout);
                     return [new(ActionKind.ReleaseLeft, ReelOnly: true)];
                 }
                 if (options.Stamina && frame.LowStamina)
@@ -397,6 +395,9 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                 return [];
         }
     }
+
+    public static bool CanFinishReelOnTab(FishingFrame frame, TimeSpan elapsed) =>
+        frame.Tool && (frame.NewCatch ? frame.ShimmerSearchComplete : elapsed > TimeSpan.FromSeconds(1));
 
     public static bool IsInCastRange(FishingOptions options, double x)
     {

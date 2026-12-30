@@ -13,7 +13,6 @@ internal sealed class PostBiteViewWorker : IDisposable
     {
         public PostBiteFishScan Scan { get; } = scan;
         public PostBiteSearch Search { get; } = new((bite.Window, bite.ProcessId), options);
-        public bool Started;
         public long LastSequence = bite.Sequence;
         public long LastLineSequence = bite.Sequence;
         public TimeSpan? LastTurnAt;
@@ -69,14 +68,16 @@ internal sealed class PostBiteViewWorker : IDisposable
     public string Phase { get { lock (gate) return round?.Phase ?? "等待咬钩后找鱼"; } }
     public Exception? Failure => Volatile.Read(ref failure);
 
-    public void Begin(CapturedFrame bite, long detectedAt, FishingDetectionRequest request)
+    public void Begin(CapturedFrame bite, long detectedAt, FishingDetectionRequest request,
+        Func<TimeSpan>? reelElapsed = null)
     {
         lock (gate)
         {
             CancelRound();
             if (disposed || cancellationToken.IsCancellationRequested)
                 return;
-            round = new(bite, new(bite, detectedAt, request), options);
+            round = new(bite, new(bite, detectedAt, request, reelElapsed), options);
+            fish.BeginPostBite(round.Scan);
             Monitor.Pulse(gate);
         }
     }
@@ -102,8 +103,14 @@ internal sealed class PostBiteViewWorker : IDisposable
             var search = active.Search;
             var now = clock.Elapsed;
             var sameScan = ReferenceEquals(active.Scan, snapshot.PostBiteScan);
-            // Consume the Tab frame without issuing another turn. Never use fish evidence from after Tab.
-            if (active.LastSequence <= snapshot.FrameSequence && sameScan)
+            if (sameScan && ReferenceEquals(active.Scan.Tab, snapshot))
+                now -= Stopwatch.GetElapsedTime(snapshot.CapturedAt);
+            if (sameScan && active.Scan.Latest is { } evidence && evidence.FrameSequence > active.LastSequence &&
+                evidence.FrameSequence < snapshot.FrameSequence && evidence.PostBiteFishFound.HasValue &&
+                IsFresh(evidence) && !snapshot.Observation.NewCatch)
+                search.ObserveFish(evidence.PostBiteFishFound, evidence.Detections.Fish, now);
+            // A template-only Tab frame does not invalidate a previously aligned fish.
+            if (active.LastSequence <= snapshot.FrameSequence && sameScan && snapshot.PostBiteFishFound.HasValue)
                 search.ObserveFish(snapshot.PostBiteFishFound, snapshot.Detections.Fish, now);
             var destination = active.LastSequence <= snapshot.FrameSequence
                 ? search.DestinationAtTab(now)
@@ -176,10 +183,12 @@ internal sealed class PostBiteViewWorker : IDisposable
                         CancelRound();
                         continue;
                     }
-                    if (!active.Started)
+                    if (active.Scan.Tab is not null)
                     {
-                        fish.BeginPostBite(active.Scan);
-                        active.Started = true;
+                        StopTurn(active);
+                        active.Phase = "等待收线交接";
+                        Monitor.Wait(gate, 8);
+                        continue;
                     }
                     if (!canTurn())
                     {
@@ -329,7 +338,7 @@ internal sealed class PostBiteViewWorker : IDisposable
         active.TurnDirection = Math.Sign(speed);
         active.LastTurnAt = clock.Elapsed;
         var hold = lifetime / 2 < brakeAfter ? lifetime / 2 : brakeAfter;
-        motion.SetGuardedTargetSpeed(speed, lifetime, x => canTurn() && !IsBlocked(active, frame.Sequence) &&
+        motion.SetGuardedTargetSpeed(speed, lifetime, x => active.Scan.Tab is null && canTurn() && !IsBlocked(active, frame.Sequence) &&
             (kind != TurnKind.WhiteLine || !active.Scan.FishHitPending) &&
             ActiveFrame(active) is { } current && move(current, x, 0), hold, travel);
         return true;
@@ -346,7 +355,7 @@ internal sealed class PostBiteViewWorker : IDisposable
         liveFrame() is { } current && active.Search.IsFor(current) && canAct(current) ? current : null;
 
     private bool TryMove(Round active, int x, int y) =>
-        inputGate.TryRun(() => canTurn() && ActiveFrame(active) is { } current && move(current, x, y),
+        inputGate.TryRun(() => active.Scan.Tab is null && canTurn() && ActiveFrame(active) is { } current && move(current, x, y),
             out var moved) && moved;
 
     private void StopTurn(Round active)

@@ -181,8 +181,11 @@ public sealed class FishingBehaviorTests
         var timing = new TaskCompletionSource<PostBiteFishTiming>(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstThread = 0;
         var calls = 0;
-        using var fish = new FishingFishWorker(capture, (frame, request) =>
+        var eligibleAt = long.MaxValue;
+        using var fish = new FishingFishWorker((frame, request) =>
         {
+            if (frame.CapturedAtTimestamp < Volatile.Read(ref eligibleAt))
+                return new(default, true);
             if (Interlocked.Increment(ref calls) == 1)
             {
                 firstThread = Environment.CurrentManagedThreadId;
@@ -204,14 +207,16 @@ public sealed class FishingBehaviorTests
 
         try
         {
-            fish.BeginPostBite(bite, detectedAt, new() { DetectFish = true, SearchRegion = WindowRegion.Full });
+            var scan = new PostBiteFishScan(bite, detectedAt, new() { DetectFish = true, SearchRegion = WindowRegion.Full });
+            Volatile.Write(ref eligibleAt, scan.StartsAt);
+            fish.BeginPostBite(scan);
             var timed = timing.Task.WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
             Assert.That(timed.Started.TotalMilliseconds, Is.GreaterThanOrEqualTo(500));
             Assert.That(timed.Finished, Is.GreaterThanOrEqualTo(timed.Started));
             Assert.That(timed.Scanned, Is.True);
             Assert.That(firstThread, Is.Not.EqualTo(Environment.CurrentManagedThreadId));
-            Assert.That(SpinWait.SpinUntil(() => detector.Latest?.PostBiteFishFound == true, 2000), Is.True);
-            var snapshot = detector.Latest!;
+            Assert.That(SpinWait.SpinUntil(() => fish.EarlyScan?.Latest?.PostBiteFishFound == true, 2000), Is.True);
+            var snapshot = fish.EarlyScan!.Latest!;
             Assert.That(snapshot.Stage, Is.EqualTo(FishingStage.Reel),
                 "the detector advances without a new request from the main loop");
             Assert.That(snapshot.FrameSequence, Is.EqualTo(timed.FrameSequence));
@@ -228,13 +233,73 @@ public sealed class FishingBehaviorTests
         }
     }
 
+    [Test]
+    public void PostBiteTimingKeepsTheFirstObservedFrameWhileAnOlderInferenceIsPending()
+    {
+        using var capture = new SharedCapture(new PostBiteTestCapture());
+        using var cancel = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        var olderJob = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstTiming = new TaskCompletionSource<PostBiteFishTiming>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reports = 0;
+        using var fish = new FishingFishWorker((frame, _) =>
+        {
+            if (olderJob.TrySetResult(frame.Sequence) && !release.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("Test did not release the older inference.");
+            return new(default, true);
+        }, cancel.Token, timing =>
+        {
+            Interlocked.Increment(ref reports);
+            firstTiming.TrySetResult(timing);
+        });
+        using var detector = new FishingDetectionLoop(capture, fish, null, null, new(), new(), false, cancel.Token);
+        try
+        {
+            detector.Submit(new() { Stage = FishingStage.Bite, BackgroundInference = true, DetectFish = true });
+            capture.Start(new WindowIdentity("target", "test.exe", ""));
+            var olderFrame = olderJob.Task.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+            Assert.That(SpinWait.SpinUntil(() => detector.Latest?.Stage == FishingStage.Bite, 2000), Is.True);
+            var scan = new PostBiteFishScan(detector.Latest!.Frame, Stopwatch.GetTimestamp(), new());
+            fish.BeginPostBite(scan);
+            Assert.That(SpinWait.SpinUntil(() => detector.Latest is { } snapshot &&
+                ReferenceEquals(snapshot.PostBiteScan, scan) && snapshot.Frame.CapturedAtTimestamp >= scan.StartsAt,
+                2000), Is.True);
+            var lastSeenBeforeRelease = detector.Latest!.FrameSequence;
+            Assert.That(firstTiming.Task.IsCompleted, Is.False);
+
+            release.Set();
+            var timed = firstTiming.Task.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+            Assert.Multiple(() =>
+            {
+                Assert.That(timed.PendingFrameSequence, Is.EqualTo(olderFrame));
+                Assert.That(timed.FirstFrameSequence, Is.InRange(olderFrame + 1, lastSeenBeforeRelease));
+                Assert.That(timed.FrameSequence, Is.GreaterThan(lastSeenBeforeRelease));
+                Assert.That(timed.FirstFrameCaptured, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(500)));
+                Assert.That(timed.FirstFrameSeen, Is.GreaterThanOrEqualTo(timed.FirstFrameCaptured));
+                Assert.That(timed.FrameCaptured, Is.GreaterThan(timed.FirstFrameCaptured));
+                Assert.That(timed.Submitted, Is.GreaterThanOrEqualTo(timed.FrameCaptured));
+                Assert.That(timed.Submitted, Is.GreaterThanOrEqualTo(timed.FirstFrameSeen));
+                Assert.That(timed.Started, Is.GreaterThanOrEqualTo(timed.Submitted));
+                Assert.That(timed.Finished, Is.GreaterThanOrEqualTo(timed.Started));
+            });
+            Assert.That(SpinWait.SpinUntil(() => scan.Latest?.FrameSequence > timed.FrameSequence, 2000), Is.True);
+            detector.Dispose();
+            Assert.That(reports, Is.EqualTo(1));
+        }
+        finally
+        {
+            release.Set();
+            cancel.Cancel();
+        }
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public void PostBiteViewMovesOnItsOwnWithoutAnotherMainLoopRequest(bool fishFound)
     {
         using var capture = new SharedCapture(new PostBiteTestCapture());
         using var cancel = new CancellationTokenSource();
-        using var fish = new FishingFishWorker(capture, (_, _) => new(
+        using var fish = new FishingFishWorker((_, _) => new(
             new FishingDetections(fishFound ? new FishingPoint(960, 0, 0) : null, null, null), true), cancel.Token);
         var options = new FishingOptions();
         using var detector = new FishingDetectionLoop(capture, fish, null, null, options.WhiteLine, new(), false, cancel.Token);
@@ -249,16 +314,20 @@ public sealed class FishingBehaviorTests
             },
             8, cancel.Token, () => { });
         capture.Start(new WindowIdentity("target", "test.exe", ""));
-        var request = new FishingDetectionRequest { Stage = FishingStage.Bite };
+        var request = new FishingDetectionRequest { Stage = FishingStage.Bite, BackgroundInference = true, DetectFish = true };
         detector.Submit(request);
         Assert.That(SpinWait.SpinUntil(() => detector.Latest?.Stage == FishingStage.Bite, 2000), Is.True);
         var bite = detector.Latest!.Frame;
+        Assert.That(detector.Latest!.Detections.Fish, Is.Null);
+        Assert.That(movement.Task.IsCompleted, Is.False);
         var detectedAt = Stopwatch.GetTimestamp();
         var mainThread = Environment.CurrentManagedThreadId;
         camera.Begin(bite, detectedAt, request with { DetectFish = true, SearchRegion = WindowRegion.Full });
         Assert.That(SpinWait.SpinUntil(() => detector.Latest?.PostBiteFishScanDeferred == true, 500), Is.True);
         Assert.That(movement.Task.IsCompleted, Is.False);
         var moved = movement.Task.WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
+        var scan = fish.EarlyScan!;
+        Assert.That(scan.Latest!.Frame.CapturedAtTimestamp, Is.GreaterThanOrEqualTo(scan.StartsAt));
         Assert.That(Stopwatch.GetElapsedTime(detectedAt).TotalMilliseconds, Is.GreaterThanOrEqualTo(500));
         Assert.That(moved.Thread, Is.Not.EqualTo(mainThread));
         if (fishFound)
@@ -279,10 +348,12 @@ public sealed class FishingBehaviorTests
         using var fishStarted = new ManualResetEventSlim();
         using var releaseFish = new ManualResetEventSlim();
         var fishFrame = 0L;
-        using var fish = new FishingFishWorker(capture, (frame, request) =>
+        var calls = 0;
+        using var fish = new FishingFishWorker((frame, _) =>
         {
-            if (request.DetectLine && Interlocked.CompareExchange(ref fishFrame, frame.Sequence, 0) == 0)
+            if (Interlocked.Increment(ref calls) == 2)
             {
+                Volatile.Write(ref fishFrame, frame.Sequence);
                 fishStarted.Set();
                 if (!releaseFish.Wait(TimeSpan.FromSeconds(5)))
                     throw new TimeoutException("Test did not release fish inference.");
@@ -314,11 +385,11 @@ public sealed class FishingBehaviorTests
             var scan = fish.EarlyScan!;
             Assert.That(SpinWait.SpinUntil(() => Volatile.Read(ref turns) >= 2, 2000), Is.True);
             Assert.That(scan.LatestLine?.Frame.Sequence, Is.GreaterThan(fishFrame));
-            Assert.That(detector.Latest!.FrameSequence, Is.LessThan(fishFrame),
-                "motion must not depend on a completed fish/line snapshot");
+            Assert.That(detector.Latest!.FrameSequence, Is.GreaterThanOrEqualTo(fishFrame),
+                "control snapshots must continue while fish inference is blocked");
             Volatile.Write(ref angle, 150);
             Assert.That(SpinWait.SpinUntil(() => scan.LatestLine is { Line.Angle: 150 } && motion.IsStopped, 2000), Is.True);
-            Assert.That(detector.Latest!.FrameSequence, Is.LessThan(fishFrame));
+            Assert.That(scan.Latest!.FrameSequence, Is.LessThan(fishFrame));
             var stopped = Volatile.Read(ref turns);
             Thread.Sleep(60);
             Assert.That(Volatile.Read(ref turns), Is.EqualTo(stopped));
@@ -337,7 +408,7 @@ public sealed class FishingBehaviorTests
     public void PostBiteViewHandsOffOnTheFirstEffectiveTab(double? fishX, bool lockLine)
     {
         using var capture = new SharedCapture(new PostBiteTestCapture());
-        using var fish = new FishingFishWorker(capture, (_, _) => new(default, true), CancellationToken.None);
+        using var fish = new FishingFishWorker((_, _) => new(default, true), CancellationToken.None);
         var gate = new InputActionGate();
         using var motion = new MouseMotionController(8, gate);
         var bite = new CapturedFrame(1, 1, 1, default, 10, 20);
@@ -416,7 +487,7 @@ public sealed class FishingBehaviorTests
     public void PostBiteViewRejectsLateFishOrAnUnconfirmedReelEnd(bool tool, bool timedOut)
     {
         using var capture = new SharedCapture(new PostBiteTestCapture());
-        using var fish = new FishingFishWorker(capture, (_, _) => new(default, true), CancellationToken.None);
+        using var fish = new FishingFishWorker((_, _) => new(default, true), CancellationToken.None);
         var gate = new InputActionGate();
         using var motion = new MouseMotionController(8, gate);
         var bite = new CapturedFrame(1, 1, 1, default, 10, 20);
@@ -442,7 +513,7 @@ public sealed class FishingBehaviorTests
     {
         using var capture = new SharedCapture(new PostBiteTestCapture());
         using var cancel = new CancellationTokenSource();
-        using var fish = new FishingFishWorker(capture, (_, _) => new(default, true), cancel.Token);
+        using var fish = new FishingFishWorker((_, _) => new(default, true), cancel.Token);
         var gate = new InputActionGate();
         using var motion = new MouseMotionController(8, gate);
         var bite = new CapturedFrame(1, 1, 1, default, 10, 20);
@@ -528,7 +599,7 @@ public sealed class FishingBehaviorTests
         var timings = 0;
         var earlyThread = 0;
         var ordinaryThread = 0;
-        using var fish = new FishingFishWorker(capture, (_, _) =>
+        using var fish = new FishingFishWorker((_, _) =>
         {
             if (Interlocked.Increment(ref calls) == 1)
             {
@@ -541,34 +612,213 @@ public sealed class FishingBehaviorTests
                 ordinaryThread = Environment.CurrentManagedThreadId;
             return new(default, true);
         }, cancellation.Token, _ => Interlocked.Increment(ref timings));
+        using var detector = new FishingDetectionLoop(capture, fish, null, null, new(), new(), false, cancellation.Token);
         capture.Start(new WindowIdentity("target", "test.exe", ""));
-        Assert.That(SpinWait.SpinUntil(() => capture.Latest.Frame is not null, 2000), Is.True);
-        var frame = capture.Latest.Frame!;
+        detector.Submit(new() { Stage = FishingStage.Bite });
+        Assert.That(SpinWait.SpinUntil(() => detector.Latest?.Stage == FishingStage.Bite, 2000), Is.True);
+        var frame = detector.Latest!.Frame;
 
         try
         {
-            var now = Stopwatch.GetTimestamp();
-            fish.BeginPostBite(frame, now, new());
-            var canceledBeforeStart = fish.EarlyScan!;
-            fish.EndPostBite();
-            Assert.That(canceledBeforeStart.Completion.Task.Result, Is.Null);
-            Assert.That(calls, Is.Zero);
-
-            fish.BeginPostBite(frame, now - Stopwatch.Frequency, new());
+            fish.BeginPostBite(new(frame, Stopwatch.GetTimestamp() - Stopwatch.Frequency, new()));
             var canceledWhileRunning = fish.EarlyScan!;
             Assert.That(started.Wait(TimeSpan.FromSeconds(2)), Is.True);
             fish.EndPostBite();
-            Assert.That(canceledWhileRunning.Completion.Task.Result, Is.Null);
+            detector.Submit(new() { Stage = FishingStage.Search });
             release.Set();
 
             Assert.That(fish.DetectAsync(frame, new()).WaitAsync(TimeSpan.FromSeconds(2))
                 .GetAwaiter().GetResult().Scanned, Is.True);
+            Assert.That(canceledWhileRunning.Latest, Is.Null);
             Assert.That(ordinaryThread, Is.EqualTo(earlyThread));
             Assert.That(timings, Is.Zero, "a canceled early inference must not publish or log a result");
         }
         finally
         {
             release.Set();
+        }
+    }
+
+    [Test]
+    public void BackgroundTabKeepsTheLastAlignmentEvenWhenTheNextFishInferenceIsBlocked()
+    {
+        using var capture = new SharedCapture(new PostBiteTestCapture());
+        using var cancel = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        using var nextFishStarted = new ManualResetEventSlim();
+        var calls = 0;
+        var tabVisible = 0;
+        using var fish = new FishingFishWorker((_, _) =>
+        {
+            if (Interlocked.Increment(ref calls) > 1)
+            {
+                nextFishStarted.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Test did not release the next fish inference.");
+                return new(default, true);
+            }
+            return new(new FishingDetections(new(576, 0, 0), null, null), true);
+        }, cancel.Token);
+        using var detector = new FishingDetectionLoop(capture, fish, null, null, new(), new(), false, cancel.Token,
+            observeCues: (_, stage) => new(null, null, false,
+                stage == FishingStage.Reel && Volatile.Read(ref tabVisible) == 1, false));
+        var gate = new InputActionGate();
+        using var motion = new MouseMotionController(8, gate);
+        using var camera = new PostBiteViewWorker(new() { RangeDwell = 0 }, fish, motion, gate, () => capture.Latest.Frame,
+            _ => true, () => true, (_, _, _) => true, 8, cancel.Token, () => { });
+        try
+        {
+            capture.Start(new WindowIdentity("target", "test.exe", ""));
+            detector.Submit(new() { Stage = FishingStage.Bite });
+            Assert.That(SpinWait.SpinUntil(() => detector.Latest?.Stage == FishingStage.Bite, 2000), Is.True);
+            camera.Begin(detector.Latest!.Frame, Stopwatch.GetTimestamp() - Stopwatch.Frequency, new(),
+                () => TimeSpan.FromSeconds(2));
+            Assert.That(SpinWait.SpinUntil(() => camera.Phase == "等待 Tab 恢复", 2000), Is.True);
+            Assert.That(nextFishStarted.Wait(100), Is.True);
+            Volatile.Write(ref tabVisible, 1);
+            Assert.That(SpinWait.SpinUntil(() => detector.Latest?.Observation.Tool == true, 200), Is.True);
+            var tab = detector.Latest!;
+            Assert.That(tab.PostBiteFishFound, Is.Null);
+            Assert.That(camera.FinishReel(tab, FishingTransitionReason.ToolVisible).Destination,
+                Is.EqualTo(PostBiteDestination.Advance));
+        }
+        finally
+        {
+            release.Set();
+            cancel.Cancel();
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task EnteringBiteDetachesInFlightDragInferenceOnlyWithTheOptionEnabled(bool enabled)
+    {
+        using var capture = new SharedCapture(new PostBiteTestCapture());
+        using var cancel = new CancellationTokenSource();
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var fish = new FishingFishWorker((_, request) =>
+        {
+            if (request.Stage == FishingStage.Drag)
+            {
+                started.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Test did not release drag inference.");
+            }
+            return new(default, true);
+        }, cancel.Token);
+        using var detector = new FishingDetectionLoop(capture, fish, null, null, new(), new(), false, cancel.Token,
+            observeCues: (_, stage) => new(null, null, stage == FishingStage.Bite, false, false),
+            allowBackgroundInference: enabled);
+        try
+        {
+            detector.Submit(new() { Stage = FishingStage.Drag, DetectFish = true });
+            capture.Start(new WindowIdentity("target", "test.exe", ""));
+            Assert.That(started.Wait(2000), Is.True);
+            detector.Submit(new() { Stage = FishingStage.Bite, DetectFish = true, BackgroundInference = enabled });
+            var snapshot = await detector.WaitAsync(-1, TimeSpan.FromMilliseconds(500), cancel.Token);
+            if (enabled)
+                Assert.That(snapshot?.Observation.Bite, Is.True);
+            else
+            {
+                Assert.That(snapshot, Is.Null);
+                release.Set();
+                snapshot = await detector.WaitAsync(-1, TimeSpan.FromSeconds(2), cancel.Token);
+                if (snapshot?.Stage == FishingStage.Drag)
+                    snapshot = await detector.WaitAsync(snapshot.FrameSequence, TimeSpan.FromSeconds(2), cancel.Token);
+                Assert.That(snapshot?.Observation.Bite, Is.True);
+            }
+        }
+        finally
+        {
+            release.Set();
+            cancel.Cancel();
+        }
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    public void BackgroundModelsDoNotBlockBiteOrTheFirstEffectiveTab(bool blockFish, bool useCoast)
+    {
+        using var capture = new SharedCapture(new PostBiteTestCapture());
+        using var cancel = new CancellationTokenSource();
+        using var fishStarted = new ManualResetEventSlim();
+        using var patrolStarted = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var cues = 0;
+        var moves = 0;
+        var lineCalls = 0;
+        var coastCalls = 0;
+        void WaitForRelease()
+        {
+            if (!release.Wait(TimeSpan.FromSeconds(6)))
+                throw new TimeoutException("Test did not release background inference.");
+        }
+        using var fish = new FishingFishWorker((_, _) =>
+        {
+            fishStarted.Set();
+            if (blockFish) WaitForRelease();
+            return new(new FishingDetections(new(576, 0, 0), null, null), true);
+        }, cancel.Token);
+        using var detector = new FishingDetectionLoop(capture, fish, null, null, new(), new(), useCoast, cancel.Token,
+            findWhiteLine: (_, _) =>
+            {
+                Interlocked.Increment(ref lineCalls);
+                patrolStarted.Set();
+                if (!blockFish) WaitForRelease();
+                return new(132, true);
+            },
+            findCoastline: _ =>
+            {
+                Interlocked.Increment(ref coastCalls);
+                patrolStarted.Set();
+                if (!blockFish) WaitForRelease();
+                return null;
+            },
+            observeCues: (_, stage) => new(null, null, Volatile.Read(ref cues) == 1 && stage == FishingStage.Bite,
+                Volatile.Read(ref cues) == 2 && stage == FishingStage.Reel, false));
+        var gate = new InputActionGate();
+        using var motion = new MouseMotionController(8, gate);
+        using var camera = new PostBiteViewWorker(new(), fish, motion, gate, () => capture.Latest.Frame,
+            _ => true, () => true, (_, _, _) => { Interlocked.Increment(ref moves); return true; },
+            8, cancel.Token, () => { });
+        try
+        {
+            capture.Start(new WindowIdentity("target", "test.exe", ""));
+            var request = new FishingDetectionRequest
+            {
+                Stage = FishingStage.Bite, BackgroundInference = true, DetectFish = true,
+                DetectLine = !useCoast, DetectCoast = useCoast
+            };
+            detector.Submit(request);
+            Assert.That(fishStarted.Wait(1500) && patrolStarted.Wait(1500), Is.True);
+            Assert.That(useCoast ? lineCalls : coastCalls, Is.Zero);
+            Assert.That(detector.Latest!.Detections.Fish, Is.Null);
+            Assert.That(Volatile.Read(ref moves), Is.Zero);
+
+            Volatile.Write(ref cues, 1);
+            Assert.That(SpinWait.SpinUntil(() => detector.Latest?.Observation.Bite == true, 600), Is.True);
+            var bite = detector.Latest!;
+            camera.Begin(bite.Frame, bite.CapturedAt, request, () => TimeSpan.FromSeconds(2));
+            var scan = fish.EarlyScan!;
+            Assert.That(SpinWait.SpinUntil(() => detector.Latest?.PostBiteScan == scan, 600), Is.True);
+            Volatile.Write(ref cues, 2);
+            Assert.That(SpinWait.SpinUntil(() => detector.Latest?.Observation.Tool == true, 600), Is.True);
+            var tab = detector.Latest!;
+            Assert.That(scan.Tab, Is.SameAs(tab));
+            Assert.That(scan.Latest, Is.Null);
+            Assert.That(camera.FinishReel(tab, FishingTransitionReason.ToolVisible).Destination,
+                Is.EqualTo(PostBiteDestination.Search));
+            release.Set();
+            Assert.That(camera.Active, Is.False);
+            Assert.That(Volatile.Read(ref moves), Is.Zero);
+            Assert.That(scan.Latest, Is.Null);
+        }
+        finally
+        {
+            release.Set();
+            cancel.Cancel();
         }
     }
 

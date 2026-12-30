@@ -16,6 +16,7 @@ internal sealed record FishingDetectionRequest
     public bool DetectFish { get; init; }
     public bool DetectLine { get; init; }
     public bool DetectCoast { get; init; }
+    public bool BackgroundInference { get; init; }
     public bool ListenForBite { get; init; }
     public bool DetectNavigationTab { get; init; }
     public bool DetectFriendshipPrompt { get; init; }
@@ -64,8 +65,7 @@ internal sealed record FishingDetectionSnapshot(
 }
 
 /// <summary>
-/// 独立的钓鱼检测线程：合并同帧鱼推理、白线/海岸分割、咬钩与 Tab 模板的结果。
-/// 主循环的处理因此与推理流水线重叠：处理第 N 帧时，检测线程已在算第 N+1 帧。
+/// 钓鱼检测线程。常规阶段合并同帧结果；提前找鱼时，模板快照独立于模型发布。
 /// </summary>
 internal sealed class FishingDetectionLoop : IDisposable
 {
@@ -76,8 +76,12 @@ internal sealed class FishingDetectionLoop : IDisposable
     private readonly WhiteLineOptions lineOptions;
     private readonly CoastlineOptions coastOptions;
     private readonly bool useCoast;
+    private readonly bool allowBackgroundInference;
     private readonly CancellationToken cancellationToken;
     private readonly Func<CapturedFrame, int, WhiteLineSample?>? findWhiteLine;
+    private readonly Func<CapturedFrame, CoastlineObservation?>? findCoastline;
+    private readonly Func<CapturedFrame, FishingStage, FishingFrame>? observeCues;
+    private readonly FishingFrameWorker<PatrolInference>? patrolWorker;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Thread worker;
     private readonly SemaphoreSlim wake = new(0, 1);
@@ -86,7 +90,11 @@ internal sealed class FishingDetectionLoop : IDisposable
     private FishingDetectionRequest request = new();
     private FishingDetectionSnapshot? latest;
     private long lastSequence = -1;
-    private PostBiteFishScan? consumedEarlyScan;
+    private sealed record Pending<TResult>(FishingDetectionSnapshot Cues, Task<TResult> Task, long SubmittedAt = 0);
+    private readonly record struct PatrolInference(WhiteLineSample? Direction, CoastlineObservation? Coast,
+        PatrolPreview? Preview, bool Ready, string? ModelError, bool ScannedLine);
+    private Pending<FishInference>? pendingFish;
+    private Pending<PatrolInference>? pendingPatrol;
     private TimeSpan nextBiteScan;
     private TimeSpan nextNavigationTabScan;
     private bool? navigationTabVisible;
@@ -101,7 +109,10 @@ internal sealed class FishingDetectionLoop : IDisposable
     public FishingDetectionLoop(SharedCapture capture, FishingFishWorker? fish, WorkingSession.YoloRoute? line,
         FishingVision? vision, WhiteLineOptions lineOptions,
         CoastlineOptions coastOptions, bool useCoast, CancellationToken cancellationToken,
-        Func<CapturedFrame, int, WhiteLineSample?>? findWhiteLine = null)
+        Func<CapturedFrame, int, WhiteLineSample?>? findWhiteLine = null,
+        Func<CapturedFrame, CoastlineObservation?>? findCoastline = null,
+        Func<CapturedFrame, FishingStage, FishingFrame>? observeCues = null,
+        bool allowBackgroundInference = false)
     {
         this.capture = capture;
         this.fish = fish;
@@ -110,8 +121,13 @@ internal sealed class FishingDetectionLoop : IDisposable
         this.lineOptions = lineOptions;
         this.coastOptions = coastOptions;
         this.useCoast = useCoast;
+        this.allowBackgroundInference = allowBackgroundInference;
         this.cancellationToken = cancellationToken;
         this.findWhiteLine = findWhiteLine;
+        this.findCoastline = findCoastline;
+        this.observeCues = observeCues;
+        if (line is not null || findWhiteLine is not null || findCoastline is not null)
+            patrolWorker = new("XXB fishing patrol inference", DetectPatrol, cancellationToken, line);
         worker = new Thread(Run) { IsBackground = true, Name = "XXB fishing detection" };
         worker.Start();
     }
@@ -191,40 +207,24 @@ internal sealed class FishingDetectionLoop : IDisposable
                     continue;
 
                 var current = Volatile.Read(ref request);
-                FishInference? firstFish = null;
                 var scan = current.Stage is FishingStage.Bite or FishingStage.Reel
                     ? fish?.EarlyScan : null;
                 if (scan is not null && scan.Matches(frame))
                 {
-                    // A bite notification supplies the camera request even if the reel loop is still busy.
-                    var radius = scan.WhiteLineRadius;
-                    var ready = scan.CanScan(frame, Stopwatch.GetTimestamp());
+                    if (scan.Tab is { } tab &&
+                        Stopwatch.GetElapsedTime(tab.Frame.CapturedAtTimestamp) < TimeSpan.FromSeconds(1))
+                        continue; // Keep the first effective Tab available until the main loop takes it.
                     current = current with
                     {
-                        Stage = current.Stage == FishingStage.Bite ? FishingStage.Reel : current.Stage,
-                        DetectFish = ready,
-                        DetectLine = radius.HasValue && ready,
-                        DetectCoast = false,
-                        LineRadius = radius ?? current.LineRadius,
-                        SearchRegion = scan.Request.SearchRegion
+                        Stage = FishingStage.Reel,
+                        BackgroundInference = true,
+                        DetectFish = true,
+                        DetectLine = !useCoast,
+                        DetectCoast = useCoast,
+                        LineRadius = scan.WhiteLineRadius ?? current.LineRadius,
+                        SearchRegion = scan.Request.SearchRegion,
+                        ShowPreview = false
                     };
-                    if (ready && !ReferenceEquals(consumedEarlyScan, scan))
-                    {
-                        var earlyResult = scan.Completion.Task.WaitAsync(cancellationToken).GetAwaiter().GetResult();
-                        consumedEarlyScan = scan;
-                        if (!ReferenceEquals(fish?.EarlyScan, scan) || capture.Latest.Frame is not { } live ||
-                            !scan.Matches(live))
-                            continue;
-                        // Check Tab and the other cues on the exact frame used by the independently scheduled inference.
-                        if (earlyResult is not null && earlyResult.Frame.Sequence > lastSequence &&
-                            Stopwatch.GetElapsedTime(earlyResult.Frame.CapturedAtTimestamp) < TimeSpan.FromSeconds(1))
-                        {
-                            frame = earlyResult.Frame;
-                            firstFish = earlyResult.Inference;
-                        }
-                        else
-                            frame = live;
-                    }
                 }
                 else
                     scan = null;
@@ -234,10 +234,11 @@ internal sealed class FishingDetectionLoop : IDisposable
                 lastSequence = frame.Sequence;
                 var producedAt = clock.Elapsed;
 
-                var result = Detect(frame, current, producedAt, firstFish, scan);
-                if (scan is not null && !ReferenceEquals(fish?.EarlyScan, scan))
+                var result = current.BackgroundInference
+                    ? DetectInBackground(frame, current, producedAt, scan)
+                    : Detect(frame, current, producedAt);
+                if (result is null || (scan is not null && !ReferenceEquals(fish?.EarlyScan, scan)))
                     continue;
-                scan?.Publish(result);
                 Volatile.Write(ref latest, result);
                 ReleasePublished();
             }
@@ -249,62 +250,134 @@ internal sealed class FishingDetectionLoop : IDisposable
         {
             Volatile.Write(ref failure, error);
         }
-        finally
-        {
-            line?.Dispose();
-        }
     }
 
-    private FishingDetectionSnapshot Detect(CapturedFrame frame, FishingDetectionRequest current, TimeSpan producedAt,
-        FishInference? firstFish, PostBiteFishScan? scan)
+    private FishingDetectionSnapshot? Detect(CapturedFrame frame, FishingDetectionRequest current, TimeSpan producedAt)
     {
-        var wantsPatrol = current.DetectLine || current.DetectCoast;
-        var patrolPreview = current.ShowPreview && wantsPatrol ? new PatrolPreview() : null;
+        Discard(ref pendingFish);
+        Discard(ref pendingPatrol);
+        var fishTask = current.DetectFish ? fish?.DetectAsync(frame, current) : null;
+        var patrolTask = current.DetectLine || current.DetectCoast ? patrolWorker?.DetectAsync(frame, current) : null;
 
-        var modelError = RouteLineModel(current);
-
-        var fishTask = firstFish is { } completed ? Task.FromResult(completed)
-            : current.DetectFish && fish is not null ? fish.DetectAsync(frame, current) : Task.FromResult(default(FishInference));
-
-        if (scan is not null)
-            scan.TrackFish(fishTask);
-
-        TimeSpan? biteElapsed = null;
-        var earlyObservation = scan is not null
-            ? Observe(frame, current, default, listen: false, out biteElapsed) : (FishingFrame?)null;
-        var whiteLineScanned = scan is not null && current.DetectLine && LineAvailable;
-        if (earlyObservation?.NewCatch == true)
-            scan?.PublishLine(new(frame, null, Blocked: true));
-
-        // The fish worker runs in parallel; this worker owns patrol inference until its last request completes.
-        cancellationToken.ThrowIfCancellationRequested();
-        var direction = current.DetectLine && LineAvailable
-            ? FindLine(frame, current.LineThreshold, current.LineRadius, patrolPreview) : null;
-        var coastline = current.DetectCoast
-            ? line?.Model?.ObserveCoastline(frame, lineOptions, coastOptions, patrolPreview) : null;
-        if (scan is not null && whiteLineScanned)
+        // A slow inference from Drag must not delay the first template check in Bite.
+        if (allowBackgroundInference)
         {
-            if (earlyObservation?.NewCatch != true)
+            while (fishTask is { IsCompleted: false } || patrolTask is { IsCompleted: false })
             {
-                if (!scan.FishHitPending)
-                    scan.PublishLine(new(frame, direction, Blocked: false));
-                SteerWhileWaitingForFish(frame, current, scan, fishTask);
+                if (Volatile.Read(ref request).BackgroundInference || disposed)
+                {
+                    IgnoreFailure(fishTask);
+                    IgnoreFailure(patrolTask);
+                    return null;
+                }
+                wake.Wait(8, cancellationToken);
             }
         }
+        var patrol = patrolTask?.WaitAsync(cancellationToken).GetAwaiter().GetResult() ?? default;
+        var fishResult = fishTask?.WaitAsync(cancellationToken).GetAwaiter().GetResult() ?? default;
+        return DetectCues(frame, current, producedAt, fishResult.Detections, null) with
+        {
+            Direction = patrol.Direction,
+            Coast = patrol.Coast,
+            Patrol = patrol.Preview,
+            LineReady = patrol.Ready,
+            ModelError = fishResult.ModelError ?? patrol.ModelError
+        };
+    }
 
-        var fishResult = fishTask.WaitAsync(cancellationToken).GetAwaiter().GetResult();
-        cancellationToken.ThrowIfCancellationRequested();
+    private FishingDetectionSnapshot DetectInBackground(CapturedFrame frame, FishingDetectionRequest current,
+        TimeSpan producedAt, PostBiteFishScan? scan)
+    {
+        scan?.ObserveFrameForTiming(frame,
+            pendingFish is { Task.IsCompleted: false } work ? work.Cues.FrameSequence : null);
+        var cues = DetectCues(frame, current, producedAt, default, scan);
+        if (scan is not null)
+        {
+            if (scan.CanFinishReel(cues.Observation))
+            {
+                scan.FreezeAtTab(cues);
+                return cues;
+            }
+            if (cues.Observation.NewCatch)
+                scan.PublishLine(new(frame, null, Blocked: true));
+        }
 
-        var detections = fishResult.Detections;
-        modelError = fishResult.ModelError ?? modelError;
+        var fishResult = TakeCompleted(ref pendingFish, cues);
+        var patrolResult = TakeCompleted(ref pendingPatrol, cues);
+        if (scan is not null && scan.Tab is null && !cues.Observation.NewCatch &&
+            ReferenceEquals(fish?.EarlyScan, scan))
+        {
+            if (fishResult is { } item && CanUseForView(scan, item.Cues))
+            {
+                var result = item.Result;
+                var detections = result.Detections;
+                scan.Publish(item.Cues with
+                {
+                    Detections = detections,
+                    Observation = item.Cues.Observation with { Fish = detections.Fish, Float = detections.Float },
+                    PostBiteFishFound = result.Scanned ? detections.Fish.HasValue : null
+                });
+                fish?.ReportFirstScan(scan, item.Cues.Frame, item.SubmittedAt, result);
+            }
+            if (patrolResult is { Result.ScannedLine: true } patrol && scan.WhiteLineRadius.HasValue &&
+                !scan.FishHitPending && CanUseForView(scan, patrol.Cues))
+                scan.PublishLine(new(patrol.Cues.Frame, patrol.Result.Direction, Blocked: false));
+        }
+
+        // Each model takes a fresh frame only when its previous job is done.
+        if (pendingFish is null && current.DetectFish && fish is not null)
+        {
+            var submittedAt = scan is not null ? Stopwatch.GetTimestamp() : 0;
+            pendingFish = new(cues, fish.DetectAsync(frame, current), submittedAt);
+        }
+        if (pendingPatrol is null && (current.DetectLine || current.DetectCoast) && patrolWorker is not null)
+            pendingPatrol = new(cues, patrolWorker.DetectAsync(frame, current));
+
+        return cues with { ModelError = fishResult?.Result.ModelError ?? patrolResult?.Result.ModelError };
+    }
+
+    private static bool CanUseForView(PostBiteFishScan scan, FishingDetectionSnapshot cues) =>
+        !cues.Observation.NewCatch && scan.CanScan(cues.Frame, Stopwatch.GetTimestamp()) &&
+        Stopwatch.GetElapsedTime(cues.Frame.CapturedAtTimestamp) < TimeSpan.FromSeconds(1);
+
+    private static (FishingDetectionSnapshot Cues, TResult Result, long SubmittedAt)? TakeCompleted<TResult>(
+        ref Pending<TResult>? pending, FishingDetectionSnapshot current)
+    {
+        if (pending is not { Task.IsCompleted: true } work)
+            return null;
+        pending = null;
+        if (work.Cues.Stage != current.Stage || !ReferenceEquals(work.Cues.PostBiteScan, current.PostBiteScan) ||
+            (work.Cues.Frame.Window, work.Cues.Frame.ProcessId) != (current.Frame.Window, current.Frame.ProcessId))
+        {
+            _ = work.Task.Exception;
+            return null;
+        }
+        return (work.Cues, work.Task.GetAwaiter().GetResult(), work.SubmittedAt);
+    }
+
+    private static void Discard<TResult>(ref Pending<TResult>? pending)
+    {
+        if (pending is not { } work)
+            return;
+        pending = null;
+        IgnoreFailure(work.Task);
+    }
+
+    private static void IgnoreFailure(Task? work)
+    {
+        _ = work?.ContinueWith(task => { _ = task.Exception; }, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private FishingDetectionSnapshot DetectCues(CapturedFrame frame, FishingDetectionRequest current,
+        TimeSpan producedAt, FishingDetections detections, PostBiteFishScan? scan)
+    {
         // 监听节流放在检测线程内：主循环每十几毫秒就会重发请求，
         // 若在主循环侧计时，检测线程处理该帧时往往已看不到这一拍的 true。
         var listen = current.ListenForBite && clock.Elapsed >= nextBiteScan;
         if (listen)
             nextBiteScan = clock.Elapsed + TimeSpan.FromMilliseconds(150);
-        var observation = earlyObservation is { } cues
-            ? cues with { Fish = detections.Fish, Float = detections.Float }
-            : Observe(frame, current, detections, listen, out biteElapsed);
+        var observation = Observe(frame, current, detections, listen, out var biteElapsed);
         if (!current.DetectNavigationTab)
         {
             nextNavigationTabScan = TimeSpan.Zero;
@@ -335,49 +408,27 @@ internal sealed class FishingDetectionLoop : IDisposable
         }
 
         return new FishingDetectionSnapshot(frame.Sequence, Stopwatch.GetTimestamp(), producedAt, frame,
-            detections, direction, coastline, observation, patrolPreview, current.SearchRegion,
-            LineAvailable, biteElapsed, navigationTabVisible, navigationTabCheckedAt,
-            friendshipPromptVisible, friendshipPromptCheckedAt, modelError)
+            detections, null, null, observation, null, current.SearchRegion,
+            false, biteElapsed, navigationTabVisible, navigationTabCheckedAt,
+            friendshipPromptVisible, friendshipPromptCheckedAt, null)
         {
             Stage = current.Stage,
             NavigationTabStage = navigationTabStage,
-            PostBiteScan = scan,
-            PostBiteWhiteLineScanned = whiteLineScanned,
-            PostBiteFishFound = scan is not null && fishResult.Scanned
-                ? detections.Fish.HasValue
-                : null
+            PostBiteScan = scan
         };
     }
 
-    private bool LineAvailable => line?.Model is not null || findWhiteLine is not null;
-
-    // Newer line samples can steer while the fish result for this frame is pending.
-    private void SteerWhileWaitingForFish(CapturedFrame frame, FishingDetectionRequest current, PostBiteFishScan scan,
-        Task<FishInference> fishTask)
+    private PatrolInference DetectPatrol(CapturedFrame frame, FishingDetectionRequest current)
     {
-        var lastLineSequence = frame.Sequence;
-        while (!fishTask.IsCompleted && !disposed && !cancellationToken.IsCancellationRequested &&
-            ReferenceEquals(fish?.EarlyScan, scan) && scan.WhiteLineRadius is { } radius)
-        {
-            if (capture.Latest.Frame is not { } live || !scan.Matches(live))
-                break;
-            if (live.Sequence <= lastLineSequence)
-            {
-                wake.Wait(8, cancellationToken);
-                continue;
-            }
-            lastLineSequence = live.Sequence;
-            if (vision?.DetectNewCatchDialogue(live, cancellationToken) == true)
-            {
-                scan.PublishLine(new(live, null, Blocked: true));
-                break;
-            }
-            if (fishTask.IsCompleted)
-                break;
-            var sample = FindLine(live, current.LineThreshold, radius, preview: null);
-            if (!scan.FishHitPending)
-                scan.PublishLine(new(live, sample, Blocked: false));
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var modelError = RouteLineModel(current);
+        var preview = current.ShowPreview ? new PatrolPreview() : null;
+        var ready = line?.Model is not null || findWhiteLine is not null || findCoastline is not null;
+        var direction = current.DetectLine && ready ? FindLine(frame, current.LineThreshold, current.LineRadius, preview) : null;
+        var coast = current.DetectCoast
+            ? findCoastline is { } detect ? detect(frame) : line?.Model?.ObserveCoastline(frame, lineOptions, coastOptions, preview)
+            : null;
+        return new(direction, coast, preview, ready, modelError, current.DetectLine && ready);
     }
 
     /// <summary>
@@ -410,6 +461,8 @@ internal sealed class FishingDetectionLoop : IDisposable
         bool listen, out TimeSpan? elapsed)
     {
         elapsed = null;
+        if (observeCues is { } observe)
+            return observe(frame, current.Stage) with { Fish = detections.Fish, Float = detections.Float };
         if (vision is null)
             return new FishingFrame(detections.Fish, detections.Float, false, false, false);
 
@@ -434,6 +487,7 @@ internal sealed class FishingDetectionLoop : IDisposable
         ReleasePublished();
         if (worker.IsAlive)
             worker.Join(TimeSpan.FromSeconds(2));
+        patrolWorker?.Dispose();
         wake.Dispose();
         published.Dispose();
     }

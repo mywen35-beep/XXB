@@ -78,11 +78,17 @@ internal sealed partial class WorkingSession
             ? FootprintClaimSchedule.NextOccurrence(DateTime.Now, options.FootprintClaimTime)
             : DateTime.MaxValue;
         using var fish = options.AutoFind
-            ? new FishingFishWorker(capture, new YoloRoute(this, YoloModelKind.Fish, cancellationToken),
+            ? new FishingFishWorker(new YoloRoute(this, YoloModelKind.Fish, cancellationToken),
                 cancellationToken, timing =>
-                    Log(LogLevel.Normal, "钓鱼", $"咬钩后首帧找鱼｜帧 {timing.FrameSequence}｜" +
-                        $"咬钩后 {timing.Started.TotalMilliseconds:F0}ms 开始，" +
-                        $"{timing.Finished.TotalMilliseconds:F0}ms 完成" +
+                    Log(LogLevel.Normal, "钓鱼", $"咬钩后首帧找鱼（时点相对咬钩）｜" +
+                        $"检测线程首见过门槛帧 {timing.FirstFrameSequence}：截图发布 {timing.FirstFrameCaptured.TotalMilliseconds:F0}ms，" +
+                        $"取到 {timing.FirstFrameSeen.TotalMilliseconds:F0}ms" +
+                        (timing.PendingFrameSequence is { } pending ? $"，旧任务帧 {pending} 未完成" : "，检测侧无待完成任务") +
+                        $"｜推理帧 {timing.FrameSequence}：截图发布 {timing.FrameCaptured.TotalMilliseconds:F0}ms，" +
+                        $"提交 {timing.Submitted.TotalMilliseconds:F0}ms，启动 {timing.Started.TotalMilliseconds:F0}ms，" +
+                        $"完成 {timing.Finished.TotalMilliseconds:F0}ms" +
+                        $"（提交后等 {(timing.Started - timing.Submitted).TotalMilliseconds:F0}ms，" +
+                        $"执行 {(timing.Finished - timing.Started).TotalMilliseconds:F0}ms）" +
                         (timing.Scanned ? "" : "（无有效推理结果）")))
             : null;
         using var vision = options.Reel || options.Stamina || options.AutoFind || options.AutoPatrol ||
@@ -117,7 +123,7 @@ internal sealed partial class WorkingSession
         var findOptions = options.Find ?? new();
         using var detector = new FishingDetectionLoop(capture, fish,
             new YoloRoute(this, useCoast ? YoloModelKind.Coastline : YoloModelKind.WhiteLine, cancellationToken), vision,
-            lineOptions, coastOptions, useCoast, cancellationToken);
+            lineOptions, coastOptions, useCoast, cancellationToken, allowBackgroundInference: earlyFishAfterBite);
         using var mouseMotion = new MouseMotionController(coastOptions.MouseStepMilliseconds, fishingInputGate);
         using var keyboard = new KeyboardPulseController(fishingInputGate);
         this.mouseMotion = mouseMotion;
@@ -456,7 +462,8 @@ internal sealed partial class WorkingSession
                     clock.Elapsed >= nextBiteScan;
                 var waitForBiteBeforeSearch = earlyFishAfterBite && frameStage == FishingStage.Bite &&
                     !footprintClaimDue && checkNavigationTab && CanActAfterBite(liveFrame);
-                var detectFish = needsFishDetection && fish is not null && !waitForBiteBeforeSearch;
+                var detectFish = needsFishDetection && fish is not null;
+                var inferPatrol = (needPatrol && !navigationTabRecovery) || waitForBiteBeforeSearch;
                 var patrolModeNow = needPatrol && (patrol is not null || coast is not null);
                 var showPreview = PreviewVisible;
                 var radius = patrol?.Radius ?? lineOptions.OuterRadius;
@@ -465,8 +472,9 @@ internal sealed partial class WorkingSession
                 {
                     Stage = frameStage,
                     DetectFish = detectFish,
-                    DetectLine = !useCoast && needPatrol && !navigationTabRecovery,
-                    DetectCoast = needPatrol && !navigationTabRecovery && useCoast,
+                    DetectLine = !useCoast && inferPatrol,
+                    DetectCoast = inferPatrol && useCoast,
+                    BackgroundInference = waitForBiteBeforeSearch,
                     ListenForBite = listen,
                     DetectNavigationTab = checkNavigationTab,
                     DetectFriendshipPrompt = checkFriendshipPrompt,
@@ -496,6 +504,8 @@ internal sealed partial class WorkingSession
                     continue;
 
                 sequence = snapshot.FrameSequence;
+                if (earlyFishAfterBite && snapshot.Stage != frameStage)
+                    continue;
                 if (postBiteNextFrame is { } next)
                 {
                     if (snapshot.Stage != next.Stage || sequence <= next.Sequence)
@@ -1035,8 +1045,12 @@ internal sealed partial class WorkingSession
                     bitePressElapsed = Stopwatch.GetElapsedTime(detectedAt);
                     actions = [];
                     if (startPostBiteSearch)
+                    {
+                        var reelEnteredAt = now;
                         postBiteView?.Begin(frame, detectedAt,
-                            detectionRequest with { DetectFish = true, SearchRegion = findOptions.Region(false) });
+                            detectionRequest with { SearchRegion = findOptions.Region(false) },
+                            () => clock.Elapsed - reelEnteredAt);
+                    }
                 }
                 var postBiteDestination = PostBiteDestination.Original;
                 if (stage == FishingStage.Reel && cycle.Stage == FishingStage.Search && postBiteView is { } view)
