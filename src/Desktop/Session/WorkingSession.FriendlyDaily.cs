@@ -236,7 +236,7 @@ internal sealed partial class WorkingSession
         {
             for (var slot = 1; slot <= FriendlyDailyExpeditionScreenshots.Count; slot++)
                 if (!File.Exists(FriendlyDailyScreenshotPath(expedition.ExpeditionScreenshots.Get(slot))))
-                    return $"{expedition.Name}：请先设置探险截图 {slot}";
+                    return $"{expedition.Name}：请先设置{FriendlyDailyExpeditionScreenshots.GetLabel(slot)}截图";
         }
         return null;
     }
@@ -274,7 +274,7 @@ internal sealed partial class WorkingSession
             {
                 expeditionTemplates = Enumerable.Range(1, FriendlyDailyExpeditionScreenshots.Count)
                     .Select(slot => ReadScreenshot(FriendlyDailyScreenshotPath(expedition.ExpeditionScreenshots.Get(slot))!,
-                        $"{expedition.Name}：探险截图 {slot}")).ToArray();
+                        $"{expedition.Name}：{FriendlyDailyExpeditionScreenshots.GetLabel(slot)}截图")).ToArray();
             }
             using var game = new FriendlyDailyGame(() =>
             {

@@ -40,6 +40,14 @@ internal readonly record struct FriendlyDailyExpeditionScreenshots(Guid? First, 
 {
     internal const int Count = 3;
 
+    internal static string GetLabel(int slot) => slot switch
+    {
+        1 => "补给1",
+        2 => "补给2",
+        3 => "物资",
+        _ => throw new ArgumentOutOfRangeException(nameof(slot))
+    };
+
     internal Guid? Get(int slot) => slot switch
     {
         1 => First,
@@ -1142,10 +1150,11 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         var earliestSearch = 0L;
         for (var slot = 1; slot <= FriendlyDailyExpeditionScreenshots.Count; slot++)
         {
-            phase($"{name}：查找探险截图 {slot}");
+            var label = FriendlyDailyExpeditionScreenshots.GetLabel(slot);
+            phase($"{name}：查找{label}截图");
             if (!await SelectExpeditionScreenshotAsync(keys, slot, earliestSearch, ct))
             {
-                phase($"{name}：探险截图 {slot} 未确认 · 关闭探险界面");
+                phase($"{name}：{label}截图未确认 · 关闭探险界面");
                 await WithinAsync(timing.InputWait, $"{name}：无法关闭探险界面", async token =>
                 {
                     while (true)

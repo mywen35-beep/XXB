@@ -99,7 +99,8 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
                     try { return Own(CreateScreenshotSearch(image)); }
                     catch (Exception error) when (error is InvalidDataException or OpenCVException)
                     {
-                        throw new InvalidDataException($"萨飞里：探险截图 {index + 1} 无法匹配，请重新截图。", error);
+                        var label = FriendlyDailyExpeditionScreenshots.GetLabel(index + 1);
+                        throw new InvalidDataException($"萨飞里：{label}截图无法匹配，请重新截图。", error);
                     }
                 }).ToArray();
             foreach (var (name, image) in giftTemplates)

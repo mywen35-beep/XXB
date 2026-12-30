@@ -298,7 +298,7 @@ internal static partial class Program
                 var slots = FindVisual<ItemsControl>(panel, control =>
                     AutomationProperties.GetAutomationId(control) == "FriendlyDailyExpeditionSlots")!;
                 Check(slots.Items.OfType<FriendlyDailyRow.ExpeditionScreenshotSlot>().Select(slot => slot.Label)
-                    .SequenceEqual(new[] { "截图 1", "截图 2", "截图 3" }), "the popup has three ordered screenshot slots");
+                    .SequenceEqual(new[] { "补给1", "补给2", "物资" }), "the popup has three ordered screenshot slots");
                 var capture = Descendants(slots).OfType<Button>().Where(button =>
                     AutomationProperties.GetName(button).StartsWith("截取或替换", StringComparison.Ordinal)).ToArray();
                 var clear = Descendants(slots).OfType<Button>().Where(button =>

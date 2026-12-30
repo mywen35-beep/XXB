@@ -71,7 +71,8 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         FriendlyDailySpecialOutcome.FallbackChat => neighbor.IsStoneGuess ? "未见猜石选项，已闲聊兜底" : "未见兑换选项，已闲聊兜底",
         FriendlyDailySpecialOutcome.NotEnoughResources => neighbor.IsStoneGuess ? "石头不足" : "兑换卡不足",
         FriendlyDailySpecialOutcome.Unconfirmed => neighbor.IsStoneGuess ? "石头状态未确认" : "兑换卡状态未确认",
-        FriendlyDailySpecialOutcome.ExpeditionScreenshotTimeout => $"探险失败：截图 {failedScreenshot} 搜索确认超时",
+        FriendlyDailySpecialOutcome.ExpeditionScreenshotTimeout when failedScreenshot is { } slot =>
+            $"探险失败：{FriendlyDailyExpeditionScreenshots.GetLabel(slot)}截图搜索确认超时",
         _ => "未完成"
     };
 

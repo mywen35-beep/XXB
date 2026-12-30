@@ -113,7 +113,8 @@ internal sealed partial class WorkbenchViewModel
             () => session.CaptureFriendlyDailyGiftAsync(name), png => session.SaveFriendlyDailyGift(name, png));
 
     internal Task PickFriendlyDailyExpeditionAsync(string name, int slot) =>
-        PickFriendlyDailyScreenshotAsync($"{name}的探险截图 {slot}", FriendlyDailyGame.ExpeditionScreenshotArea,
+        PickFriendlyDailyScreenshotAsync($"{name}的{FriendlyDailyExpeditionScreenshots.GetLabel(slot)}截图",
+            FriendlyDailyGame.ExpeditionScreenshotArea,
             () => session.CaptureFriendlyDailyExpeditionAsync(name, slot),
             png => session.SaveFriendlyDailyExpedition(name, slot, png));
 
@@ -302,7 +303,7 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
     {
         private Guid? displayedScreenshot;
         internal int Number { get; } = number;
-        public string Label => $"截图 {Number}";
+        public string Label => FriendlyDailyExpeditionScreenshots.GetLabel(Number);
         public bool HasScreenshot => displayedScreenshot.HasValue;
         public BitmapSource? Thumbnail { get; private set; }
         public UiCommand Capture { get; } = capture;

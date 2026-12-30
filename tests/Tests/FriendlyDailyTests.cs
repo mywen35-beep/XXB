@@ -2134,12 +2134,13 @@ public sealed class FriendlyDailyTests
         Assert.That(report.GetRows().Single().Special, Does.Contain("本次完成"));
     }
 
-    [TestCase(1, false)]
-    [TestCase(2, false)]
-    [TestCase(3, false)]
-    [TestCase(2, true)]
-    [TestCase(0, true)]
-    public async Task ExpeditionTimeoutClosesCurrentPanelAndWaitsForDialogue(int missingSlot, bool dialogueStaysOpen)
+    [TestCase(1, false, "补给1")]
+    [TestCase(2, false, "补给2")]
+    [TestCase(3, false, "物资")]
+    [TestCase(2, true, "补给2")]
+    [TestCase(0, true, null)]
+    public async Task ExpeditionTimeoutClosesCurrentPanelAndWaitsForDialogue(int missingSlot, bool dialogueStaysOpen,
+        string? missingLabel)
     {
         const string name = "萨飞里";
         FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
@@ -2158,7 +2159,8 @@ public sealed class FriendlyDailyTests
         };
         var report = new FriendlyDailyRunReport(neighbors);
         var completed = new List<string>();
-        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, timing, completed.Add, runReport: report);
+        var phases = new List<string>();
+        using var worker = new FriendlyDailyWorker(game, phases.Add, _ => { }, timing, completed.Add, runReport: report);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
 
         if (dialogueStaysOpen)
@@ -2172,9 +2174,14 @@ public sealed class FriendlyDailyTests
         {
             await worker.RunAsync(neighbors, stop.Token);
             Assert.That(completed, Is.EqualTo(new[] { name }));
-            Assert.That(report.GetRows().Single().Special, Does.Contain($"探险失败：截图 {missingSlot}"));
+            Assert.That(report.GetRows().Single().Special, Does.Contain($"探险失败：{missingLabel}截图搜索确认超时"));
         }
 
+        if (missingLabel is not null)
+        {
+            Assert.That(phases, Does.Contain($"{name}：查找{missingLabel}截图"));
+            Assert.That(phases, Does.Contain($"{name}：{missingLabel}截图未确认 · 关闭探险界面"));
+        }
         var inputs = game.Inputs.ToArray();
         var clicks = inputs.Where(x => x.At == Scene.Expedition && x.Action == FriendlyDailyAction.Click).ToArray();
         var successfulSlots = missingSlot == 0 ? 3 : missingSlot - 1;
@@ -2565,12 +2572,13 @@ public sealed class FriendlyDailyTests
                 session.SetFriendlyDailyNeighbors([new("萨飞里", Special: true), new("云果")]);
                 Assert.That(session.FriendlyDailyNeighbors[0].ExpeditionScreenshots, Is.EqualTo(default(FriendlyDailyExpeditionScreenshots)));
                 Assert.That(() => session.SaveFriendlyDailyExpedition("云果", 1, png), Throws.InvalidOperationException);
-                for (var slot = 1; slot <= 3; slot++)
+                string[] labels = ["补给1", "补给2", "物资"];
+                for (var slot = 1; slot <= labels.Length; slot++)
                 {
                     session.SetModuleRunning(ModuleId.FriendlyDaily, true);
                     var module = session.GetModule(ModuleId.FriendlyDaily);
                     Assert.That(module.IsRunning, Is.False);
-                    Assert.That(module.Phase, Does.StartWith($"萨飞里：请先设置探险截图 {slot}"));
+                    Assert.That(module.Phase, Does.StartWith($"萨飞里：请先设置{labels[slot - 1]}截图"));
                     session.SaveFriendlyDailyExpedition("萨飞里", slot, png);
                 }
                 var old = session.FriendlyDailyNeighbors[0].ExpeditionScreenshots;
