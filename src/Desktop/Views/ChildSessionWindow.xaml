@@ -32,10 +32,20 @@
                     </DockPanel>
                 </Border>
             </Popup>
-            <Button Content="&#xE718;" Style="{StaticResource CaptionButton}"
-                    Width="34" Height="34" FontSize="14" Padding="0"
-                    ToolTip="置顶分身窗口" AutomationProperties.Name="置顶分身窗口"
-                    Click="OnPinButtonClick" />
+            <ToggleButton x:Name="PinButton" Content="&#xE718;" Width="34" Height="34"
+                          IsChecked="{Binding Topmost, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
+                          AutomationProperties.Name="置顶分身窗口">
+                <ToggleButton.Style>
+                    <Style TargetType="ToggleButton" BasedOn="{StaticResource CaptionToggle}">
+                        <Setter Property="ToolTip" Value="置顶分身窗口" />
+                        <Style.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter Property="ToolTip" Value="取消置顶分身窗口" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </ToggleButton.Style>
+            </ToggleButton>
         </StackPanel>
     </controls:WorkbenchWindow.CaptionActions>
     <Grid x:Name="RemoteDesktopViewport" Background="#101114"

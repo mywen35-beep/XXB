@@ -1,15 +1,74 @@
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
 using NUnit.Framework;
 using XXB.Desktop.ChildSession;
 using XXB.Desktop.Session;
 using XXB.Desktop.ViewModels;
+using XXB.Desktop.Views;
 using XXB.Windows.Storage;
 
 namespace Tests;
 
 internal sealed class DesktopTwinSettingsTests
 {
+    [Test]
+    [Apartment(ApartmentState.STA)]
+    public void Pin_toggle_updates_caption_and_native_topmost_state()
+    {
+        var app = Application.Current ?? new XXB.Desktop.App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (!app.Resources.Contains("CaptionToggle"))
+            ((XXB.Desktop.App)app).InitializeComponent();
+
+        WithStore((_, store, _) =>
+        {
+            var window = new ChildSessionWindow(store.DataDirectory) { ShowActivated = false, ShowInTaskbar = false };
+            try
+            {
+                window.Show();
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                var handle = new WindowInteropHelper(window).Handle;
+                var pin = (ToggleButton)window.FindName("PinButton");
+                var toggle = (IToggleProvider)new ToggleButtonAutomationPeer(pin).GetPattern(PatternInterface.Toggle)!;
+
+                void VerifyPin(bool pinned)
+                {
+                    const int extendedStyle = -20;
+                    const int nativeTopmost = 0x00000008;
+                    Assert.That(pin.IsChecked, Is.EqualTo(pinned));
+                    Assert.That(window.Topmost, Is.EqualTo(pinned));
+                    Assert.That((GetWindowLong(handle, extendedStyle) & nativeTopmost) != 0, Is.EqualTo(pinned));
+                    var expected = (SolidColorBrush)pin.FindResource(pinned ? "Accent" : "Muted");
+                    Assert.That(((SolidColorBrush)pin.Foreground).Color, Is.EqualTo(expected.Color));
+                    Assert.That(pin.ToolTip, Is.EqualTo(pinned ? "取消置顶分身窗口" : "置顶分身窗口"));
+                }
+
+                VerifyPin(false);
+                toggle.Toggle();
+                VerifyPin(true);
+                toggle.Toggle();
+                VerifyPin(false);
+            }
+            finally
+            {
+                // Close the test window without querying or stopping a real child session.
+                typeof(ChildSessionWindow).GetField("closeAfterShutdown", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(window, true);
+                window.Close();
+            }
+        });
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(nint window, int index);
+
     [TestCase(null)]
     [TestCase("game.exe")]
     [TestCase("missing.exe")]
