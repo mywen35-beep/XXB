@@ -87,7 +87,8 @@
                                     </Grid.ColumnDefinitions>
                                     <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Name, Mode=TwoWay}"
                                               AutomationProperties.Name="友邻姓名" VerticalAlignment="Center" />
-                                    <WrapPanel Grid.Column="1" Margin="{StaticResource FriendlyDailyStepsInset}" VerticalAlignment="Center">
+                                    <WrapPanel Grid.Column="1" Margin="{StaticResource FriendlyDailyStepsInset}" VerticalAlignment="Center"
+                                               Visibility="{Binding SupportsChatAndGift, Converter={StaticResource VisibleWhen}}">
                                         <StackPanel Orientation="Horizontal">
                                             <CheckBox Content="闲聊" IsChecked="{Binding Chat}"
                                                       VerticalAlignment="Center" />

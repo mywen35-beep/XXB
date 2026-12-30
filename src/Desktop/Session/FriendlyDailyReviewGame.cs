@@ -44,7 +44,12 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
                 resources.Add(houseMarker);
             }
             foreach (var name in names)
-                portraits.Add(name, LoadSearch(HouseFamilyAutomationCatalog.FamilyAssetPath(name)));
+            {
+                ct.ThrowIfCancellationRequested();
+                var portrait = CreatePortraitSearch(assets, name);
+                resources.Add(portrait);
+                portraits.Add(name, portrait);
+            }
 
             if (reviewEnabled)
             {
@@ -63,20 +68,17 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
             Dispose();
             throw;
         }
-
-        FishingImageSearch LoadSearch(string path)
-        {
-            ct.ThrowIfCancellationRequested();
-            var search = new FishingImageSearch(File.ReadAllBytes(path), MapImageOptions);
-            resources.Add(search);
-            return search;
-        }
     }
 
     public CapturedFrame? LatestFrame => game.LatestFrame;
 
     internal static FishingImageSearch CreateEscapeSearch(string assets) =>
         new(File.ReadAllBytes(Path.Combine(assets, "map-esc.png")), MapImageOptions);
+
+    internal static FishingImageSearch CreatePortraitSearch(string assets, string name) =>
+        new(File.ReadAllBytes(name == FriendlyDailyNeighbor.KnowledgeQuizNeighbor
+            ? Path.Combine(assets, "moersi-portrait.png")
+            : HouseFamilyAutomationCatalog.FamilyAssetPath(name)), MapImageOptions);
 
     internal static FishingImageSearch CreateHouseMarkerSearch(string assets) =>
         new(File.ReadAllBytes(Path.Combine(assets, "map-house.png")), new ImageSearchOptions(Similarity: 90)

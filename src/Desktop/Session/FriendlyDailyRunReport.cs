@@ -1,7 +1,10 @@
 namespace XXB.Desktop.Session;
 
 internal sealed record FriendlyDailyResultRow(string Name, string Chat, string Gift, string Special);
-internal enum FriendlyDailySpecialOutcome { Pending, Completed, FallbackChat, NotEnoughResources, Unconfirmed, ExpeditionScreenshotTimeout }
+internal enum FriendlyDailySpecialOutcome
+{
+    Pending, Completed, FallbackChat, NotEnoughResources, Unconfirmed, ExpeditionScreenshotTimeout, FallbackBottomOption
+}
 
 internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor> neighbors)
 {
@@ -11,6 +14,8 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         results = new(StringComparer.Ordinal);
 
     internal IReadOnlyList<FriendlyDailyNeighbor> Neighbors { get; } = neighbors.ToArray();
+    internal string[] ReviewNames => Neighbors.Where(neighbor => neighbor.SupportsChatAndGift)
+        .Select(neighbor => neighbor.Name).ToArray();
 
     internal void RecordReview(string name, FriendlyDailyChecks checks)
     {
@@ -59,6 +64,7 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         int? failedScreenshot = null) => outcome switch
     {
         FriendlyDailySpecialOutcome.Completed => "本次完成",
+        FriendlyDailySpecialOutcome.FallbackBottomOption => "未见知识问答，已选择最下方选项",
         FriendlyDailySpecialOutcome.FallbackChat when neighbor.IsTrafficQuiz => "未见问答选项，已闲聊兜底",
         FriendlyDailySpecialOutcome.FallbackChat when neighbor.IsExpedition => "未见探险选项，已闲聊兜底",
         FriendlyDailySpecialOutcome.FallbackChat when neighbor.IsHatPurchase => "未见买帽子选项，已闲聊兜底",
@@ -73,7 +79,7 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
         Neighbors.Select(neighbor =>
         {
             var (chat, gift, chatClicks, specialOutcome, failedScreenshot) = results.GetValueOrDefault(neighbor.Name);
-            var chatStatus = Format(neighbor.Chat, chat);
+            var chatStatus = neighbor.SupportsChatAndGift ? Format(neighbor.Chat, chat) : "不适用";
             if (neighbor.RepeatsChat)
                 chatStatus += $"（已点击 {chatClicks}/{neighbor.ChatCount}）";
             var special = neighbor.SpecialLabel switch
@@ -84,7 +90,7 @@ internal sealed class FriendlyDailyRunReport(IReadOnlyList<FriendlyDailyNeighbor
                 var label => $"{label}\n开启 · {SpecialStatus(specialOutcome, neighbor, failedScreenshot)}"
             };
             return new FriendlyDailyResultRow(neighbor.Name, chatStatus,
-                Format(neighbor.Gift, gift), special);
+                neighbor.SupportsChatAndGift ? Format(neighbor.Gift, gift) : "不适用", special);
         }).ToArray();
 
     private static string Format(bool enabled, Outcome outcome)

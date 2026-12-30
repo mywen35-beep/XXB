@@ -672,6 +672,28 @@ public sealed class FriendlyDailyReviewTests
     }
 
     [Test]
+    public void KnowledgeQuizWaypointLoadsItsPackagedPortrait()
+    {
+        var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");
+        using var portrait = Cv2.ImRead(Path.Combine(assets, "moersi-portrait.png"));
+        Assert.That(portrait.Empty(), Is.False);
+        using var search = FriendlyDailyReviewGame.CreatePortraitSearch(assets, "墨尔斯");
+        using var native = new Mat(1080, 1920, MatType.CV_8UC4, new Scalar(190, 110, 65, 255));
+        using var crop = new Mat(native, new Rect(555, 915, portrait.Width, portrait.Height));
+        Cv2.CvtColor(portrait, crop, ColorConversionCodes.BGR2BGRA);
+        var frame = new CapturedFrame(1, native.Width, native.Height, ReadOnlyMemory<byte>.Empty)
+        {
+            ClientAreaInFrame = new(0, 0, 1920, 1080)
+        };
+
+        var hit = search.Find(native, WindowRegion.FromEdges(44, 875, 1877, 1000), frame, CancellationToken.None);
+
+        Assert.That(hit, Is.Not.Null);
+        Assert.That(hit!.Value.X, Is.EqualTo(555));
+        Assert.That(hit.Value.Y, Is.EqualTo(915));
+    }
+
+    [Test]
     public void ReadsOnlyYellowCheckShapesInTheTwoMappedRegions()
     {
         var assets = Path.Combine(AppContext.BaseDirectory, "assets", "friendly-daily");

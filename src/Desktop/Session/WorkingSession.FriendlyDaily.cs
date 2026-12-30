@@ -12,14 +12,16 @@ internal sealed record FriendlyDailyOptions(FriendlyDailyNeighbor[] Neighbors, b
     internal static FriendlyDailyOptions Normalize(IEnumerable<FriendlyDailyNeighbor>? neighbors, bool navigate = false,
         FriendlyDailyNavigationOptions? navigation = null, bool reviewEnabled = true) =>
         new((neighbors ?? [])
-            .Where(row => row is not null && HouseFamilyAutomationCatalog.FamilyNames.Contains(row.Name))
+            .Where(row => row is not null && FriendlyDailyNeighbor.Names.Contains(row.Name))
             .DistinctBy(row => row.Name, StringComparer.Ordinal)
             .Select(row => row with
             {
-                ChatCount = Math.Max(1, row.ChatCount),
+                Chat = row.SupportsChatAndGift && row.Chat,
+                Gift = row.SupportsChatAndGift && row.Gift,
+                ChatCount = row.SupportsChatAndGift ? Math.Max(1, row.ChatCount) : 1,
                 Special = row.Special && row.SpecialLabel is not null,
-                GiftTemplateRef = row.GiftTemplateRef == Guid.Empty ? null : row.GiftTemplateRef,
-                GiftPage = row.GiftPage is { } page && Enum.IsDefined(page) ? page : null,
+                GiftTemplateRef = row.SupportsChatAndGift && row.GiftTemplateRef != Guid.Empty ? row.GiftTemplateRef : null,
+                GiftPage = row.SupportsChatAndGift && row.GiftPage is { } page && Enum.IsDefined(page) ? page : null,
                 ExpeditionScreenshots = row.IsExpedition
                     ? row.ExpeditionScreenshots.Keep((_, id) => id != Guid.Empty) : default
             })
@@ -168,6 +170,8 @@ internal sealed partial class WorkingSession
     {
         var neighbor = FriendlyDailyNeighbors.FirstOrDefault(row => row.Name == name)
             ?? throw new InvalidOperationException("友邻已被移除，无法设置礼物截图。");
+        if (!neighbor.SupportsChatAndGift)
+            throw new InvalidOperationException($"{name}：没有送礼任务。");
         if (neighbor.GiftPage is null)
             throw new InvalidOperationException($"{name}：请先选择礼物页数。");
     }
@@ -282,15 +286,17 @@ internal sealed partial class WorkingSession
                 expeditionTemplates: expeditionTemplates);
             var publishPhase = ((IProgress<string>)phase).Report;
             var writeLog = ((IProgress<string>)report).Report;
-            var reviewNames = snapshot.Select(row => row.Name).ToArray();
-            using var reviewGame = reviewEnabled || navigate
-                ? new FriendlyDailyReviewGame(game, reviewNames, navigate, reviewEnabled, ct)
+            var reviewNames = runReport.ReviewNames;
+            var runReview = reviewEnabled && reviewNames.Length > 0;
+            var portraitNames = navigate ? snapshot.Select(row => row.Name).ToArray() : reviewNames;
+            using var reviewGame = runReview || navigate
+                ? new FriendlyDailyReviewGame(game, portraitNames, navigate, runReview, ct)
                 : null;
             var review = reviewGame is not null
                 ? new FriendlyDailyReviewWorker(reviewGame, publishPhase, writeLog,
                     resetLocation: navigate ? ResetLocationAsync : null)
                 : null;
-            var checks = reviewEnabled ? await review!.RunAsync(reviewNames, ct, runReport.RecordReview) : null;
+            var checks = runReview ? await review!.RunAsync(reviewNames, ct, runReport.RecordReview) : null;
 
             using var worker = new FriendlyDailyWorker(game, publishPhase, writeLog,
                 neighborCompleted: ((IProgress<string>)progress).Report,

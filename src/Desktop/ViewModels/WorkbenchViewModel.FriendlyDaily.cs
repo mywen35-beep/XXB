@@ -19,11 +19,11 @@ internal sealed partial class WorkbenchViewModel
     internal ObservableCollection<FriendlyDailyRow> FriendlyDailyRows { get; } = [];
     internal UiCommand AddFriendlyDailyNeighbor => addFriendlyDailyNeighbor ??= new UiCommand(_ =>
     {
-        if (HouseFamilyAutomationCatalog.FamilyNames.FirstOrDefault(name =>
+        if (FriendlyDailyNeighbor.Names.FirstOrDefault(name =>
                 session.FriendlyDailyNeighbors.All(row => row.Name != name)) is { } name)
             EditFriendlyDaily(() => session.SetFriendlyDailyNeighbors([.. session.FriendlyDailyNeighbors, new(name)]));
     }, () => !FriendlyDaily.IsRunning && !FriendlyDailyPicking &&
-             session.FriendlyDailyNeighbors.Count < HouseFamilyAutomationCatalog.FamilyNames.Count);
+             session.FriendlyDailyNeighbors.Count < FriendlyDailyNeighbor.Names.Count);
 
     internal void SetFriendlyDailyNavigate(bool enabled)
     {
@@ -79,7 +79,7 @@ internal sealed partial class WorkbenchViewModel
                 if (oldIndex != index)
                     FriendlyDailyRows.Move(oldIndex, index);
             }
-            row.Refresh(entry, HouseFamilyAutomationCatalog.FamilyNames
+            row.Refresh(entry, FriendlyDailyNeighbor.Names
                 .Where(name => name == entry.Name || !used.Contains(name)).ToArray());
         }
         AddFriendlyDailyNeighbor.Requery();
@@ -212,6 +212,7 @@ internal sealed class FriendlyDailyRow : INotifyPropertyChanged
         }
     }
     public string[] Choices { get; private set; } = [];
+    public bool SupportsChatAndGift => entry.SupportsChatAndGift;
     public bool Chat { get => entry.Chat; set => Replace(entry with { Chat = value }); }
     public int ChatCount
     {

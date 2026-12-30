@@ -8,14 +8,21 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
     bool Gift = false, bool Special = false, Guid? GiftTemplateRef = null, FriendlyDailyGiftPage? GiftPage = null,
     int ChatCount = 1, FriendlyDailyExpeditionScreenshots ExpeditionScreenshots = default)
 {
-    public bool HasImplementedStep => Chat || Gift || (Special && SupportsSpecial);
+    internal const string KnowledgeQuizNeighbor = "墨尔斯";
+    internal static IReadOnlyList<string> Names { get; } =
+        Array.AsReadOnly<string>([.. HouseFamilyAutomationCatalog.FamilyNames, KnowledgeQuizNeighbor]);
+
+    public bool HasImplementedStep => (SupportsChatAndGift && (Chat || Gift)) || (Special && SupportsSpecial);
     internal bool IsDollExchange => Name == "绵朵莉";
     internal bool IsStoneGuess => Name == "热贝尔";
     internal bool IsTrafficQuiz => Name == "哈佩诺";
     internal bool IsExpedition => Name == "萨飞里";
     internal bool IsHatPurchase => Name == "多杰郎";
-    internal bool SupportsSpecial => IsDollExchange || IsStoneGuess || IsTrafficQuiz || IsExpedition || IsHatPurchase;
-    internal bool RepeatsChat => Chat && ChatCount > 1;
+    internal bool IsKnowledgeQuiz => Name == KnowledgeQuizNeighbor;
+    internal bool SupportsChatAndGift => !IsKnowledgeQuiz;
+    internal bool SupportsSpecial => IsDollExchange || IsStoneGuess || IsTrafficQuiz || IsExpedition || IsHatPurchase
+        || IsKnowledgeQuiz;
+    internal bool RepeatsChat => SupportsChatAndGift && Chat && ChatCount > 1;
     internal string? SpecialLabel => Name switch
     {
         "热贝尔" => "好运猜石",
@@ -23,6 +30,7 @@ internal sealed record FriendlyDailyNeighbor(string Name, bool Chat = false,
         "绵朵莉" => "玩偶兑换",
         "萨飞里" => "探险",
         "多杰郎" => "买帽子",
+        KnowledgeQuizNeighbor => "知识问答",
         "蛮蛮" => "切磋",
         _ => null
     };
@@ -69,6 +77,7 @@ internal interface IFriendlyDailyGame
     CapturedFrame? LatestFrame { get; }
     IReadOnlyList<FriendlyDailyText> ReadText(CapturedFrame frame, bool prompt, CancellationToken ct);
     IReadOnlyList<FriendlyDailyText> ReadTrafficQuizAnswers(CapturedFrame frame, CancellationToken ct);
+    bool HasKnowledgeQuizQuestion(CapturedFrame frame, CancellationToken ct);
     FriendlyDailyPoint? Find(CapturedFrame frame, FriendlyDailyImage image, string neighbor,
         CancellationToken ct);
     FriendlyDailyPoint? FindExpeditionScreenshot(CapturedFrame frame, int slot, CancellationToken ct);
@@ -98,6 +107,7 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan SpecialClickInterval { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan StoneRevealDelay { get; init; } = TimeSpan.FromSeconds(12);
     public TimeSpan TrafficQuizConfirmDelay { get; init; } = TimeSpan.FromMilliseconds(700);
+    public TimeSpan KnowledgeQuizAnswerInterval { get; init; } = TimeSpan.FromMilliseconds(2000);
     public TimeSpan ExpeditionScreenshotSearch { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ExpeditionScreenshotConfirmation { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan FramePoll { get; init; } = TimeSpan.FromMilliseconds(25);
@@ -111,9 +121,10 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     Func<CapturedFrame, CancellationToken, FriendlyDailyPreludeRoute>? readPreludeRoute = null,
     Func<string, CancellationToken, Task>? resetAfterHouseVisit = null) : IDisposable
 {
-    private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz, Expedition, HatPurchase }
+    private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz, Expedition, HatPurchase, KnowledgeQuiz }
 
     private static readonly string[] TrafficQuizKeywords = ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向", "决斗"];
+    private static readonly FriendlyDailyPoint[] KnowledgeQuizAnswers = [new(1540, 600), new(1540, 700), new(1540, 810)];
 
     private readonly FriendlyDailyTiming timing = timing ?? new();
     private readonly SemaphoreSlim inputGate = new(1);
@@ -185,8 +196,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             var checkedSteps = review?.GetValueOrDefault(neighbor.Name) ?? default;
             var pendingSteps = neighbor with
             {
-                Chat = neighbor.Chat && (neighbor.RepeatsChat || !checkedSteps.Chat),
-                Gift = neighbor.Gift && !checkedSteps.Gift
+                Chat = neighbor.SupportsChatAndGift && neighbor.Chat && (neighbor.RepeatsChat || !checkedSteps.Chat),
+                Gift = neighbor.SupportsChatAndGift && neighbor.Gift && !checkedSteps.Gift
             };
             if (pendingSteps.HasImplementedStep)
                 remaining.Add(pendingSteps);
@@ -535,9 +546,13 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             var choice = neighbor.IsExpedition ? MenuChoice.Expedition :
                 neighbor.IsTrafficQuiz ? MenuChoice.TrafficQuiz :
                 neighbor.IsHatPurchase ? MenuChoice.HatPurchase :
+                neighbor.IsKnowledgeQuiz ? MenuChoice.KnowledgeQuiz :
                 stoneGuess ? MenuChoice.StoneGuess : MenuChoice.DollExchange;
-            await PreludeAsync(name, step, Timeout.InfiniteTimeSpan, timing.PromptRepeat,
-                alreadyInteracted: fromPrompt && !neighbor.Chat && !neighbor.Gift, ct);
+            var alreadyInteracted = fromPrompt && !neighbor.Chat && !neighbor.Gift;
+            if (!neighbor.IsKnowledgeQuiz)
+                await PreludeAsync(name, step, Timeout.InfiniteTimeSpan, timing.PromptRepeat, alreadyInteracted, ct);
+            else if (!alreadyInteracted)
+                await WaitForInteractionAsync(found => found == name, ct);
             FriendlyDailySpecialOutcome outcome;
             int? failedScreenshot = null;
             if (await ChooseMenuAsync(name, choice, ct))
@@ -560,12 +575,22 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     await DialogueAsync(name, step, ct);
                     outcome = FriendlyDailySpecialOutcome.Completed;
                 }
+                else if (choice == MenuChoice.KnowledgeQuiz)
+                {
+                    await RunKnowledgeQuizAsync(name, step, ct);
+                    outcome = FriendlyDailySpecialOutcome.Completed;
+                }
                 else
                 {
                     outcome = await RunSpecialActivityAsync(name, step, stoneGuess, ct);
                     if (!stoneGuess && outcome == FriendlyDailySpecialOutcome.Completed)
                         await DialogueAsync(name, step, ct);
                 }
+            }
+            else if (choice == MenuChoice.KnowledgeQuiz)
+            {
+                await DialogueAsync(name, "兜底", ct);
+                outcome = FriendlyDailySpecialOutcome.FallbackBottomOption;
             }
             else
             {
@@ -754,19 +779,22 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             MenuChoice.TrafficQuiz => ("交通问答", "「聊」、「交通」或「问答」"),
             MenuChoice.Expedition => ("探险", "「聊」或「探」"),
             MenuChoice.HatPurchase => ("买帽子", "「聊」、「买」或「帽子」"),
+            MenuChoice.KnowledgeQuiz => ("知识问答", "「知识」、「问答」或最下方选项"),
             _ => ("闲聊", "「聊」")
         };
         return WithinAsync(timing.OpenDialogue, $"{name}：未找到互动菜单的{options}", async token =>
         {
             phase($"{name}：搜索{step}选项");
             using var keys = BeginKeys(name, token);
-            long? chatVisibleSince = null;
+            var useBottomOption = choice == MenuChoice.KnowledgeQuiz;
+            string? lastBottomOption = null;
+            long? fallbackVisibleSince = null;
             while (true)
             {
                 var scan = await keys.NextAsync(token);
                 var frame = scan.Frame;
-                if (Volatile.Read(ref keys.LastFrameGap) > chatVisibleSince)
-                    chatVisibleSince = null;
+                if (Volatile.Read(ref keys.LastFrameGap) > fallbackVisibleSince)
+                    fallbackVisibleSince = null;
                 var text = game.ReadText(frame, prompt: false, token);
                 var preferred = choice switch
                 {
@@ -780,28 +808,43 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     MenuChoice.Expedition => First(text.Where(item => item.Text.Contains('探'))),
                     MenuChoice.HatPurchase => First(text.Where(item => item.Text.Contains('买') ||
                         item.Text.Contains("帽子", StringComparison.Ordinal))),
+                    MenuChoice.KnowledgeQuiz => First(text.Where(item => item.Text.Contains("知识", StringComparison.Ordinal) ||
+                        item.Text.Contains("问答", StringComparison.Ordinal))),
                     _ => null
                 };
                 if (preferred is { } selected)
                 {
-                    chatVisibleSince = null;
+                    fallbackVisibleSince = null;
                     if (await TryActAsync(frame, FriendlyDailyAction.Click, selected.Center, token))
                         return true;
                     continue;
                 }
-                if (First(text.Where(item => item.Text.Contains('聊'))) is not { } chat)
+                FriendlyDailyText? fallback;
+                if (useBottomOption)
                 {
-                    chatVisibleSince = null;
+                    var candidates = text.Where(item => !FriendlyDailyGame.IsPromptNameEcho(item, name)).ToArray();
+                    // A single text line with the space marker can still be the prelude.
+                    fallback = candidates.Length == 0 || (candidates.Length == 1 && scan.SpaceVisible)
+                        ? null : candidates.MaxBy(item => item.Y);
+                    if (lastBottomOption != fallback?.Text)
+                        fallbackVisibleSince = null;
+                    lastBottomOption = fallback?.Text;
+                }
+                else
+                    fallback = First(text.Where(item => item.Text.Contains('聊')));
+                if (fallback is not { } selectedFallback)
+                {
+                    fallbackVisibleSince = null;
                     if (scan.SpaceVisible)
                         await scan.SendAsync(FriendlyDailyAction.Space, token);
                     continue;
                 }
-                chatVisibleSince ??= frame.CapturedContentTimestamp;
-                if (choice != MenuChoice.Chat && Stopwatch.GetElapsedTime(chatVisibleSince.Value, frame.CapturedContentTimestamp) <
+                fallbackVisibleSince ??= frame.CapturedContentTimestamp;
+                if (choice != MenuChoice.Chat && Stopwatch.GetElapsedTime(fallbackVisibleSince.Value, frame.CapturedContentTimestamp) <
                     timing.GiftFallbackConfirmation)
                     continue;
                 var action = choice == MenuChoice.Gift && skipFallbackChat ? FriendlyDailyAction.Escape : FriendlyDailyAction.Click;
-                if (await TryActAsync(frame, action, chat.Center, token))
+                if (await TryActAsync(frame, action, selectedFallback.Center, token))
                 {
                     if (choice == MenuChoice.Chat)
                         onChatClicked?.Invoke();
@@ -809,6 +852,51 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 }
             }
         }, ct);
+    }
+
+    private async Task RunKnowledgeQuizAsync(string name, string step, CancellationToken ct)
+    {
+        using var keys = BeginKeys(name, ct);
+        var earliestAnswer = 0L;
+        var promptCleared = false;
+        for (var i = 0; i < KnowledgeQuizAnswers.Length; i++)
+        {
+            phase($"{name}：{step} · 等待第 {i + 1} 题");
+            while (true)
+            {
+                var scan = await keys.NextAsync(ct);
+                var frame = scan.Frame;
+                if (!promptCleared)
+                    promptCleared = !HasNeighborPrompt(frame, ct);
+                if (frame.CapturedContentTimestamp >= earliestAnswer && game.HasKnowledgeQuizQuestion(frame, ct) &&
+                    await TryActAsync(frame, FriendlyDailyAction.Click, KnowledgeQuizAnswers[i], ct))
+                {
+                    earliestAnswer = After(timing.KnowledgeQuizAnswerInterval);
+                    break;
+                }
+                if (scan.SpaceVisible)
+                    await scan.SendAsync(FriendlyDailyAction.Space, ct);
+            }
+        }
+
+        phase($"{name}：{step} · 等待友邻提示返回");
+        await WithinAsync(timing.FinishDialogue, $"{name}：{step}后未再次识别到友邻提示", async token =>
+        {
+            while (true)
+            {
+                var scan = await keys.NextAsync(token);
+                var hasPrompt = HasNeighborPrompt(scan.Frame, token);
+                // Ignore a prompt that never disappeared after opening the quiz.
+                if (hasPrompt && promptCleared)
+                    return true;
+                promptCleared |= !hasPrompt;
+                if (scan.SpaceVisible)
+                    await scan.SendAsync(FriendlyDailyAction.Space, token);
+            }
+        }, ct);
+
+        bool HasNeighborPrompt(CapturedFrame frame, CancellationToken token) =>
+            game.ReadText(frame, prompt: true, token).Any(item => item.Text == name);
     }
 
     private async Task SelectTrafficQuizAnswerAsync(string name, string step, CancellationToken ct)

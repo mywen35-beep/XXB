@@ -18,6 +18,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private static readonly WindowRegion TextArea = WindowRegion.FromEdges(1320, 100, 1660, 700);
     private static readonly WindowRegion PromptArea = WindowRegion.FromEdges(1327, 640, 1515, 700);
     private static readonly WindowRegion TrafficQuizAnswerArea = WindowRegion.FromEdges(1330, 430, 1785, 760);
+    internal static readonly WindowRegion KnowledgeQuizQuestionArea = WindowRegion.FromEdges(1460, 200, 1630, 250);
     private static readonly WindowRegion HeartArea = WindowRegion.FromEdges(1200, 400, 1287, 600);
     private static readonly WindowRegion MapNameArea = WindowRegion.FromEdges(1600, 510, 1800, 566);
     private static readonly WindowRegion MapUnavailableArea = WindowRegion.FromEdges(777, 248, 1137, 300);
@@ -179,6 +180,13 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     public IReadOnlyList<FriendlyDailyText> ReadTrafficQuizAnswers(CapturedFrame frame, CancellationToken ct) =>
         MapText(frame, dialogueOcr.Recognize(frame, TrafficQuizAnswerArea, WhiteText, ct),
             cleanDialogue: true, image: null, ct);
+
+    public bool HasKnowledgeQuizQuestion(CapturedFrame frame, CancellationToken ct) =>
+        dialogueOcr.Recognize(frame, KnowledgeQuizQuestionArea, WhiteText, ct)
+            .Any(result => MatchesKnowledgeQuizQuestion(result.Text));
+
+    internal static bool MatchesKnowledgeQuizQuestion(string text) =>
+        text.AsSpan().ContainsAny("猜它是谁".AsSpan());
 
     private static IReadOnlyList<FriendlyDailyText> MapText(CapturedFrame frame, IReadOnlyList<HsvOcrResult> results,
         bool cleanDialogue, Mat? image, CancellationToken ct)
