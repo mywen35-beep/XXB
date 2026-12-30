@@ -1794,6 +1794,8 @@ public sealed class FriendlyDailyTests
 
     [TestCase("交通", "往里挤")]
     [TestCase("交通", "来一场决斗")]
+    [TestCase("交通", "我正在工作中")]
+    [TestCase("交通", "问问哈佩诺")]
     [TestCase("问答", null)]
     [TestCase("换玩偶", null)]
     public async Task TrafficQuizUsesSharedPreludeAndSelectsOneMatchingAnswerOrFallsBack(string menuText, string? singleAnswer)
@@ -1976,6 +1978,32 @@ public sealed class FriendlyDailyTests
             Is.EqualTo(2));
         Assert.That(report.GetRows().Single(),
             Is.EqualTo(new FriendlyDailyResultRow(name, "不适用", "不适用", "知识问答\n开启 · 本次完成")));
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    public async Task KnowledgeQuizCompletesOnReturningPromptBeforeAllAnswers(int answersBeforeReturn)
+    {
+        const string name = "墨尔斯";
+        FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
+        var report = new FriendlyDailyRunReport(neighbors);
+        var completed = new List<string>();
+        var game = new Game([name])
+        {
+            SpecialMenuText = "知识问答",
+            KnowledgeQuizPromptReturnsAfterAnswers = answersBeforeReturn
+        };
+        var timing = Fast with { KnowledgeQuizAnswerInterval = TimeSpan.Zero };
+        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, timing, completed.Add, runReport: report);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await worker.RunAsync(neighbors, stop.Token);
+
+        Assert.That(game.Inputs.Where(input => input.At == Scene.KnowledgeQuiz).Select(input => input.Action),
+            Is.EqualTo(Enumerable.Repeat(new[] { FriendlyDailyAction.Space, FriendlyDailyAction.Click }, answersBeforeReturn)
+                .SelectMany(actions => actions).Append(FriendlyDailyAction.Space)));
+        Assert.That(completed, Is.EqualTo(new[] { name }));
+        Assert.That(report.GetRows().Single().Special, Is.EqualTo("知识问答\n开启 · 本次完成"));
     }
 
     [TestCase(false)]
@@ -2668,6 +2696,7 @@ public sealed class FriendlyDailyTests
         public Func<int, IReadOnlyList<FriendlyDailyText>>? TrafficQuizAnswers { get; init; }
         public bool KeepKnowledgeQuizPromptVisible { get; init; }
         public bool SuppressKnowledgeQuizPromptReturn { get; init; }
+        public int? KnowledgeQuizPromptReturnsAfterAnswers { get; init; }
         public Func<int, bool>? IsExpeditionScreenshotVisible { get; init; }
         public Func<CapturedFrame, bool>? IsDollCardMissing { get; init; }
         public Func<bool>? IsStoneMissing { get; init; }
@@ -2763,8 +2792,9 @@ public sealed class FriendlyDailyTests
                     Scene.StoneReveal or Scene.Dialogue)
                     return [new(names[frame.Height], 660, new(1420, 660))];
                 if ((Scene)frame.Width is Scene.KnowledgeQuiz or Scene.KnowledgeQuizFinish)
-                    return KeepKnowledgeQuizPromptVisible || (Scene)frame.Width == Scene.KnowledgeQuizFinish &&
-                        knowledgeQuizSpaces >= 2 && !SuppressKnowledgeQuizPromptReturn
+                    return KeepKnowledgeQuizPromptVisible || ((Scene)frame.Width == Scene.KnowledgeQuizFinish
+                        ? knowledgeQuizSpaces >= 2 && !SuppressKnowledgeQuizPromptReturn
+                        : knowledgeQuizStep == KnowledgeQuizPromptReturnsAfterAnswers && knowledgeQuizSpaces >= 1)
                         ? [new(names[frame.Height], 660, new(1420, 660))] : [];
                 if ((Scene)frame.Width is Scene.LingeringPreludePrompt or Scene.ReturnedPreludePrompt)
                     return [new(names[frame.Height], 0, default)];

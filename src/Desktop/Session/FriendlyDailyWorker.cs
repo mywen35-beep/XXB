@@ -123,7 +123,8 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
 {
     private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz, Expedition, HatPurchase, KnowledgeQuiz }
 
-    private static readonly string[] TrafficQuizKeywords = ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向", "决斗"];
+    private static readonly string[] TrafficQuizKeywords =
+        ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向", "决斗", "工作中", "哈佩诺"];
     private static readonly FriendlyDailyPoint[] KnowledgeQuizAnswers = [new(1540, 600), new(1540, 700), new(1540, 810)];
 
     private readonly FriendlyDailyTiming timing = timing ?? new();
@@ -870,18 +871,17 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
 
     private async Task RunKnowledgeQuizAsync(string name, string step, CancellationToken ct)
     {
-        using var keys = BeginKeys(name, ct);
+        using var keys = BeginKeys(name, ct, watchPromptReturn: true);
         var earliestAnswer = 0L;
-        var promptCleared = false;
         for (var i = 0; i < KnowledgeQuizAnswers.Length; i++)
         {
-            phase($"{name}：{step} · 等待第 {i + 1} 题");
+            phase($"{name}：{step} · 尝试 {(char)('A' + i)} 答案");
             while (true)
             {
                 var scan = await keys.NextAsync(ct);
+                if (keys.PromptReturned)
+                    return;
                 var frame = scan.Frame;
-                if (!promptCleared)
-                    promptCleared = !HasNeighborPrompt(frame, ct);
                 if (frame.CapturedContentTimestamp >= earliestAnswer && game.HasKnowledgeQuizQuestion(frame, ct) &&
                     await TryActAsync(frame, FriendlyDailyAction.Click, KnowledgeQuizAnswers[i], ct))
                 {
@@ -899,18 +899,12 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             while (true)
             {
                 var scan = await keys.NextAsync(token);
-                var hasPrompt = HasNeighborPrompt(scan.Frame, token);
-                // Ignore a prompt that never disappeared after opening the quiz.
-                if (hasPrompt && promptCleared)
+                if (keys.PromptReturned)
                     return true;
-                promptCleared |= !hasPrompt;
                 if (scan.SpaceVisible)
                     await scan.SendAsync(FriendlyDailyAction.Space, token);
             }
         }, ct);
-
-        bool HasNeighborPrompt(CapturedFrame frame, CancellationToken token) =>
-            game.ReadText(frame, prompt: true, token).Any(item => item.Text == name);
     }
 
     private async Task SelectTrafficQuizAnswerAsync(string name, string step, CancellationToken ct)

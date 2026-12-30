@@ -38,6 +38,13 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         MergeGap = 4
     };
     private static readonly HsvOcrOptions PromptWhiteText = WhiteText with { MaximumMaskCoverageRatio = .45 };
+    private static readonly HsvOcrOptions TrafficQuizBrownText = new(12, 28, SaturationMinimum: 75,
+        ValueMinimum: 65, ValueMaximum: 165)
+    {
+        MinimumComponentWidth = 7,
+        MinimumComponentHeight = 7,
+        MergeGap = 4
+    };
     private static readonly ReelVisionOptions ReelDefaults = new();
 
     private readonly Func<CapturedFrame?> latest;
@@ -179,7 +186,11 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     }
 
     public IReadOnlyList<FriendlyDailyText> ReadTrafficQuizAnswers(CapturedFrame frame, CancellationToken ct) =>
-        MapText(frame, dialogueOcr.Recognize(frame, TrafficQuizAnswerArea, WhiteText, ct),
+        ReadTrafficQuizAnswers(frame, dialogueOcr, ct);
+
+    internal static IReadOnlyList<FriendlyDailyText> ReadTrafficQuizAnswers(CapturedFrame frame, HsvOcr ocr,
+        CancellationToken ct) =>
+        MapText(frame, ocr.Recognize(frame, TrafficQuizAnswerArea, TrafficQuizBrownText, ct),
             cleanDialogue: true, image: null, ct);
 
     public bool HasKnowledgeQuizQuestion(CapturedFrame frame, CancellationToken ct) =>

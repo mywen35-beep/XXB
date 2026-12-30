@@ -99,6 +99,24 @@ public sealed class HsvOcrTests
     }
 
     [Test]
+    public void TrafficQuizFindsBrownTextAgainstLightAnswerBackground()
+    {
+        using var image = new Mat(1080, 1920, MatType.CV_8UC4, new Scalar(203, 225, 232, 255));
+        var brown = new Scalar(56, 88, 109, 255);
+        Cv2.Rectangle(image, new Rect(1354, 699, 8, 24), brown, Cv2.FILLED);
+        Cv2.Rectangle(image, new Rect(1366, 699, 8, 24), brown, Cv2.FILLED);
+        Cv2.Rectangle(image, new Rect(1354, 260, 30, 24), brown, Cv2.FILLED);
+
+        using var ocr = new HsvOcr(_ => "听工作中的哈佩诺的");
+        var answers = FriendlyDailyGame.ReadTrafficQuizAnswers(CreateFrame(image), ocr, CancellationToken.None);
+
+        Assert.That(answers, Is.EqualTo(new[]
+        {
+            new FriendlyDailyText("听工作中的哈佩诺的", 699, new(1364, 711))
+        }));
+    }
+
+    [Test]
     public void FishingUsesMaskFilterWhileWoodKeepsGenericHsvOptions()
     {
         Assert.That(StaminaDepletionRules.FishingHsvOptions.MaximumMaskCoverageRatio, Is.EqualTo(0.5));
