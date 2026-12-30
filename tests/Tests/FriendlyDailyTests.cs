@@ -516,10 +516,15 @@ public sealed class FriendlyDailyTests
             Is.EqualTo(names));
     }
 
-    [TestCase(true, 1)]
-    [TestCase(true, 3)]
-    [TestCase(false, 1)]
-    public async Task HouseMarkerControlsEntryAndResetsOnlyAfterAllTasks(bool house, int entryPressesRequired)
+    [TestCase(true, 1, "进入热贝尔的家")]
+    [TestCase(true, 3, "进入热贝尔的家")]
+    [TestCase(true, 1, "进")]
+    [TestCase(true, 1, "出门")]
+    [TestCase(false, 1, "进入")]
+    [TestCase(false, 1, "进")]
+    [TestCase(false, 1, "出门")]
+    public async Task HouseMarkerControlsEntryAndResetsOnlyAfterAllTasks(
+        bool house, int entryPressesRequired, string doorPrompt)
     {
         const string first = "热贝尔";
         const string second = "云果";
@@ -530,9 +535,11 @@ public sealed class FriendlyDailyTests
         var walkingStarts = 0;
         var dropped = 0;
         var routing = new List<string>();
+        var logs = new ConcurrentQueue<string>();
         var game = new Game([first, first, second])
         {
             HasHouseEntrance = house,
+            HouseDoorPrompt = doorPrompt,
             HouseEntryPressesRequired = entryPressesRequired,
             IsIndoorNeighborVisible = () => Volatile.Read(ref walkingStarts) >= 2,
             IsPromptVisible = index => index switch
@@ -541,13 +548,13 @@ public sealed class FriendlyDailyTests
                 2 => Volatile.Read(ref walkingStarts) >= (house ? 3 : 2),
                 _ => true
             },
-            PromptLeadIns = new Dictionary<int, string[]> { [0] = ["进入"], [2] = ["进入"] },
+            PromptLeadIns = new Dictionary<int, string[]> { [0] = [doorPrompt], [2] = [doorPrompt] },
             GiftMenu = true, GiftPresent = true, GiftInitiallyVisible = true,
             OnInput = () => Assert.That(Volatile.Read(ref walking), Is.Zero)
         };
         long sequence = 0;
         using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var worker = new FriendlyDailyWorker(game, _ => { }, _ => { }, Fast with { HouseEntryRetry = entryRetry },
+        using var worker = new FriendlyDailyWorker(game, _ => { }, logs.Enqueue, Fast with { HouseEntryRetry = entryRetry },
             neighborCompleted: name => routing.Add($"done:{name}"),
             waypoint: new(() => center with { Sequence = ++sequence, CapturedContentTimestamp = Stopwatch.GetTimestamp() },
                 (_, _, dy, _) => { Interlocked.Add(ref dropped, dy); return true; },
@@ -590,6 +597,9 @@ public sealed class FriendlyDailyTests
             Assert.That(Stopwatch.GetElapsedTime(entryPresses[i - 1].Time, entryPresses[i].Time),
                 Is.GreaterThanOrEqualTo(entryRetry));
         Assert.That(game.HouseEntryCount, Is.EqualTo(house ? 1 : 0));
+        Assert.That(logs.Where(log => log.EndsWith("已发送门口交互按键", StringComparison.Ordinal)),
+            Is.EqualTo(Enumerable.Repeat($"{first}：识别到「{doorPrompt}」，已发送门口交互按键",
+                house ? entryPressesRequired : 0)));
         Assert.That(walkingStarts, Is.EqualTo(house ? 3 : 2));
         Assert.That(dropped, Is.EqualTo(2 * initialDown));
     }
@@ -2696,6 +2706,7 @@ public sealed class FriendlyDailyTests
         public Func<bool>? SendNavigationSpace { get; init; }
         public Func<bool>? SendChatMenuClick { get; init; }
         public bool HasHouseEntrance { get; init; }
+        public string? HouseDoorPrompt { get; init; }
         public int HouseEntryPressesRequired { get; init; } = 1;
         public Func<bool>? IsIndoorNeighborVisible { get; init; }
         public int HouseEntryCount { get; private set; }
@@ -2774,7 +2785,7 @@ public sealed class FriendlyDailyTests
                     if (HasHouseEntrance && frame.Height == 0)
                     {
                         if (HouseEntryCount == 0)
-                            return [new(names[0], 0, default), new($"进入{names[0]}的家", 15, default)];
+                            return [new(names[0], 0, default), new(HouseDoorPrompt ?? $"进入{names[0]}的家", 15, default)];
                         return IsIndoorNeighborVisible?.Invoke() == false
                             ? [] : [new(names[0], 0, default)];
                     }

@@ -64,6 +64,7 @@ public sealed class FriendlyDailyWaypointTests
     }
 
     [TestCase(650, -900)]
+    [TestCase(940, -900)]
     [TestCase(960, 900)]
     [TestCase(1270, 900)]
     public void LowerHalfChoosesAndHoldsOneDirectionUntilTheUpperHalf(int x, int speed)
@@ -81,7 +82,7 @@ public sealed class FriendlyDailyWaypointTests
     {
         var steering = new FriendlyDailyWaypointSteering(900);
         Assert.That(steering.Update(new(720, 270)), Is.EqualTo(-900));
-        Assert.That(steering.Update(new(1000, 270)), Is.EqualTo(180));
+        Assert.That(steering.Update(new(1020, 270)), Is.EqualTo(270));
         for (var i = 0; i < 6; i++)
             Assert.That(steering.Update(new(960, 380)), Is.Zero);
         Assert.That(steering.IsAligned, Is.False);
@@ -96,6 +97,19 @@ public sealed class FriendlyDailyWaypointTests
         Assert.That(steering.IsAligned, Is.True);
     }
 
+    [TestCase(910, 270, 0, true)]
+    [TestCase(1010, 270, 0, true)]
+    [TestCase(909, 270, -1, false)]
+    [TestCase(1011, 270, 1, false)]
+    [TestCase(960, 271, 0, false)]
+    public void AlignmentAllowsFiftyPixelsOfHorizontalAndDownwardOffset(int x, int y, int turn, bool aligned)
+    {
+        var steering = new FriendlyDailyWaypointSteering(900);
+        for (var i = 0; i < 4; i++)
+            Assert.That(Math.Sign(steering.Update(new(x, y))), Is.EqualTo(turn));
+        Assert.That(steering.IsAligned, Is.EqualTo(aligned));
+    }
+
     [Test]
     public void NavigationParametersAreClamped()
     {
@@ -106,13 +120,14 @@ public sealed class FriendlyDailyWaypointTests
             Is.EqualTo(new FriendlyDailyNavigationOptions(3000, 1200)));
     }
 
-    [TestCase(760, 124, true)]
-    [TestCase(1160, 124, true)]
-    [TestCase(759, 124, false)]
-    [TestCase(1161, 124, false)]
+    [TestCase(460, 535, true)]
+    [TestCase(1460, 535, true)]
+    [TestCase(459, 124, false)]
+    [TestCase(1461, 124, false)]
     [TestCase(960, 535, true)]
     [TestCase(960, 536, false)]
-    public void WalksOnlyWithinTwoHundredPixelsWithTheWaypointInFront(int x, int y, bool walks)
+    [TestCase(960, 720, false)]
+    public void WalksOnlyWithinFiveHundredPixelsWithTheWaypointInFront(int x, int y, bool walks)
     {
         var steering = new FriendlyDailyWaypointSteering(900);
         steering.Update(new(x, y));
@@ -120,10 +135,22 @@ public sealed class FriendlyDailyWaypointTests
     }
 
     [Test]
+    public void StopsWalkingAtTheSplitEvenWhileTheSteeringDirectionUsesHysteresis()
+    {
+        var steering = new FriendlyDailyWaypointSteering(900);
+        Assert.That(steering.Update(new(1060, 535)), Is.EqualTo(450));
+        Assert.That(steering.CanWalk, Is.True);
+        Assert.That(steering.Update(new(1060, 536)), Is.EqualTo(450));
+        Assert.That(steering.CanWalk, Is.False);
+        Assert.That(steering.Update(new(1060, 548)), Is.EqualTo(900));
+        Assert.That(steering.CanWalk, Is.False);
+    }
+
+    [Test]
     public async Task ReleasesForwardOnDriftMissingFrameAndCancellation()
     {
         var center = MakeFrame(960, 540, (960, 124, 42, true));
-        var offset = MakeFrame(960, 540, (1250, 124, 42, true));
+        var offset = MakeFrame(960, 540, (1500, 124, 42, true));
         var empty = MakeFrame(960, 540);
         CapturedFrame? template = center;
         var pressed = 0;
@@ -274,6 +301,7 @@ public sealed class FriendlyDailyWaypointTests
     }
 
     [TestCase("drift")]
+    [TestCase("rear half")]
     [TestCase("lost marker")]
     [TestCase("lost focus")]
     [TestCase("cancel")]
@@ -283,7 +311,8 @@ public sealed class FriendlyDailyWaypointTests
         CapturedFrame? template = MakeFrame(960, 540, (960, 124, 42, true));
         var replacement = interruption switch
         {
-            "drift" => MakeFrame(960, 540, (1250, 124, 42, true)),
+            "drift" => MakeFrame(960, 540, (1500, 124, 42, true)),
+            "rear half" => MakeFrame(960, 540, (960, 600, 42, true)),
             "lost marker" => MakeFrame(960, 540),
             _ => null
         };

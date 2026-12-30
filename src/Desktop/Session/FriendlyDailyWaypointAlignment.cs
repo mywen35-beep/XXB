@@ -14,9 +14,10 @@ internal sealed record FriendlyDailyNavigationOptions(int MouseSpeed = 3000, int
 internal sealed class FriendlyDailyWaypointSteering(int maxSpeed)
 {
     private const double CenterX = WindowRegion.ReferenceWidth / 2d;
-    private const double CenterTolerance = 10;
-    private const double WalkTolerance = 200;
+    private const double CenterTolerance = 50;
+    private const double WalkTolerance = 500;
     private const double TopBandBottom = 220;
+    private const double BehindDirectionDeadZone = 10;
     private const double SplitHysteresis = 12;
     private static readonly double SplitY =
         (FriendlyDailyWaypointVision.SearchArea.Y + FriendlyDailyWaypointVision.SearchArea.Bottom) / 2d;
@@ -48,16 +49,18 @@ internal sealed class FriendlyDailyWaypointSteering(int maxSpeed)
             // Behind the player, the marker moves with the mouse. Keep turning toward the same side.
             centeredFrames = 0;
             if (behindDirection == 0)
-                behindDirection = offset < -CenterTolerance ? -1 : 1;
+                behindDirection = offset < -BehindDirectionDeadZone ? -1 : 1;
             return behindDirection * maxSpeed;
         }
 
         // In front, the marker moves opposite to the mouse, so steer toward its current X.
         behindDirection = 0;
-        CanWalk = point.Y <= SplitY && Math.Abs(offset) <= WalkTolerance;
-        if (Math.Abs(offset) <= CenterTolerance)
+        var horizontalDistance = Math.Abs(offset);
+        // The rear half still blocks walking even if the downward tolerance reaches it.
+        CanWalk = point.Y <= Math.Min(SplitY, TopBandBottom + WalkTolerance) && horizontalDistance <= WalkTolerance;
+        if (horizontalDistance <= CenterTolerance)
         {
-            centeredFrames = point.Y <= TopBandBottom ? centeredFrames + 1 : 0;
+            centeredFrames = point.Y <= TopBandBottom + CenterTolerance ? centeredFrames + 1 : 0;
             return 0;
         }
 

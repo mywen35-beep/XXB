@@ -408,7 +408,10 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             var waiting = window.AcceptsName;
             var texts = waiting is not null || window.Prelude || window.WatchPromptReturn
                 ? game.ReadText(frame, prompt: true, token) : [];
-            if (window.WatchHouseEntry && texts.Any(text => text.Text.Contains("进入", StringComparison.Ordinal)))
+            var doorPrompt = window.WatchHouseEntry
+                ? First(texts.Where(text => text.Text.Contains('进') || text.Text.Contains("出门", StringComparison.Ordinal)))
+                : null;
+            if (doorPrompt is { } door)
             {
                 if (frame.CapturedContentTimestamp >= nextHouseEntryAt)
                 {
@@ -417,9 +420,9 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     if (sentEntry)
                     {
                         if (!waitingAfterEntry)
-                            phase($"{window.Name}：寻路 · 等待进门提示消失");
+                            phase($"{window.Name}：寻路 · 等待门口提示消失");
                         waitingAfterEntry = true;
-                        log($"{window.Name}：识别到「进入」，已发送进门按键");
+                        log($"{window.Name}：识别到「{door.Text}」，已发送门口交互按键");
                     }
                 }
                 return;
@@ -466,7 +469,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         }
     }
 
-    private static string HouseSearchPhase(string name) => $"{name}：寻路 · 等待进入或友邻提示";
+    private static string HouseSearchPhase(string name) => $"{name}：寻路 · 等待门口或友邻提示";
 
     private async Task<string> WaitForInteractionAsync(Func<string, bool> acceptsName, CancellationToken ct,
         TimeSpan? interval = null, string? houseEntryFor = null)
