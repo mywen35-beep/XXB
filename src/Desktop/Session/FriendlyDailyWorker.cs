@@ -113,7 +113,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
 {
     private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz, Expedition, HatPurchase }
 
-    private static readonly string[] TrafficQuizKeywords = ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向"];
+    private static readonly string[] TrafficQuizKeywords = ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向", "决斗"];
 
     private readonly FriendlyDailyTiming timing = timing ?? new();
     private readonly SemaphoreSlim inputGate = new(1);

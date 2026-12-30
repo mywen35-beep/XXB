@@ -1737,21 +1737,22 @@ public sealed class FriendlyDailyTests
         Assert.That(report.GetRows().Single().Special, Does.Contain("未完成"));
     }
 
-    [TestCase("交通", false)]
-    [TestCase("问答", true)]
-    [TestCase("换玩偶", false)]
-    public async Task TrafficQuizUsesSharedPreludeAndSelectsOneMatchingAnswerOrFallsBack(string menuText, bool many)
+    [TestCase("交通", "往里挤")]
+    [TestCase("交通", "来一场决斗")]
+    [TestCase("问答", null)]
+    [TestCase("换玩偶", null)]
+    public async Task TrafficQuizUsesSharedPreludeAndSelectsOneMatchingAnswerOrFallsBack(string menuText, string? singleAnswer)
     {
         const string name = "哈佩诺";
         FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
         var report = new FriendlyDailyRunReport(neighbors);
         var completed = new List<string>();
         FriendlyDailyText other = new("无关答案", 460, new(1460, 460));
-        FriendlyDailyText[] matches = many
+        FriendlyDailyText[] matches = singleAnswer is null
             ? [new("打开氛围灯", 500, new(1490, 500)), new("找代驾", 540, new(1490, 540)),
                 new("放在车顶", 580, new(1490, 580)), new("拍下来", 620, new(1490, 620)),
                 new("砸向前方", 660, new(1490, 660))]
-            : [new("往里挤", 500, new(1490, 500))];
+            : [new(singleAnswer, 500, new(1490, 500))];
         var game = new Game([name])
         {
             SpecialMenuText = menuText,
