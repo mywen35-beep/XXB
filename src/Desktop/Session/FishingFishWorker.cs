@@ -16,7 +16,6 @@ internal sealed record PostBiteLineFrame(CapturedFrame Frame, WhiteLineSample? L
 internal sealed class PostBiteFishScan(CapturedFrame biteFrame, long detectedAt, FishingDetectionRequest request,
     Func<TimeSpan>? reelElapsed = null)
 {
-    private static readonly long DelayTicks = Stopwatch.Frequency * 500 / 1000;
     private int whiteLineRadius = int.MinValue;
     private FishingDetectionSnapshot? latest;
     private FishingDetectionSnapshot? tab;
@@ -26,7 +25,6 @@ internal sealed class PostBiteFishScan(CapturedFrame biteFrame, long detectedAt,
     private bool timingReported;
 
     public long DetectedAt { get; } = detectedAt;
-    public long StartsAt { get; } = detectedAt + DelayTicks;
     public FishingDetectionRequest Request { get; } = request;
 
     public int? WhiteLineRadius
@@ -49,8 +47,8 @@ internal sealed class PostBiteFishScan(CapturedFrame biteFrame, long detectedAt,
 
     public bool Matches(CapturedFrame frame) => (frame.Window, frame.ProcessId) == (biteFrame.Window, biteFrame.ProcessId);
 
-    public bool CanScan(CapturedFrame frame, long now) => now >= StartsAt &&
-        frame.Sequence > biteFrame.Sequence && frame.CapturedAtTimestamp >= StartsAt && Matches(frame);
+    public bool CanScan(CapturedFrame frame, long now) => now >= DetectedAt &&
+        frame.Sequence > biteFrame.Sequence && frame.CapturedAtTimestamp >= DetectedAt && Matches(frame);
 
     public void ObserveFrameForTiming(CapturedFrame frame, long? pendingSequence)
     {

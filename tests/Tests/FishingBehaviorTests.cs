@@ -16,6 +16,58 @@ using XXB.Windows.Ocr;
 [TestFixture]
 public sealed class FishingBehaviorTests
 {
+    [TestCase(32, 32, 0, MovementKeys.Left)]
+    [TestCase(68, 68, 0, MovementKeys.Right)]
+    [TestCase(45, 32, 1, MovementKeys.Left)]
+    [TestCase(55, 68, -1, MovementKeys.Right)]
+    public void AlignmentTurnsDirectlyToTheNearestCastRangeAndStepsOnce(
+        int entryPercent, int alignedPercent, int turnSign, MovementKeys side)
+    {
+        var cycle = new FishingCycle(new() { ForwardMilliseconds = 275 });
+        cycle.AlignAfterBite(TimeSpan.Zero);
+        var entry = new FishingFrame(new(entryPercent * 19.2, 400, 0), null, false, false, false);
+        var aligned = entry with { Fish = new(alignedPercent * 19.2, 400, 0) };
+        if (turnSign != 0)
+        {
+            var turn = cycle.Tick(entry, TimeSpan.FromMilliseconds(200)).Single();
+            Assert.That(turn.Kind, Is.EqualTo(ActionKind.Move));
+            Assert.That(Math.Sign(turn.X), Is.EqualTo(turnSign));
+        }
+
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(400)), Is.EqualTo(new[]
+        {
+            new FishingAction(ActionKind.AdjustPosition) { Keys = MovementKeys.Forward | side, HoldMilliseconds = 275 }
+        }));
+        var shifted = aligned with { Fish = new(960, 400, 0) };
+        Assert.That(cycle.Tick(shifted, TimeSpan.FromMilliseconds(800)).Single().Kind, Is.EqualTo(ActionKind.Move),
+            "the movement can push the fish out of range, so correct the view before casting");
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(1000)), Is.Empty,
+            "a fresh frame in range starts the dwell timer without a second step");
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(1149)), Is.Empty);
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(1150)).Single().Kind, Is.EqualTo(ActionKind.PressLeft));
+    }
+
+    [Test]
+    public void CastRetryUsesApproachDurationWithTheDiagonalKeys()
+    {
+        var cycle = new FishingCycle(new()
+        {
+            RangeDwell = 0, ForwardMilliseconds = 250, ApproachForwardMilliseconds = 700, CastRetryLimit = 1
+        });
+        cycle.AlignAfterBite(TimeSpan.Zero);
+        var aligned = new FishingFrame(new(1300, 400, 0), null, false, false, false);
+        var expected = new FishingAction(ActionKind.AdjustPosition)
+        {
+            Keys = MovementKeys.Forward | MovementKeys.Right, HoldMilliseconds = 250
+        };
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(100)).Single(), Is.EqualTo(expected));
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(500)).Single().Kind, Is.EqualTo(ActionKind.PressLeft));
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(1500)).Single().Kind, Is.EqualTo(ActionKind.ReleaseLeft));
+        Assert.That(cycle.LastTransition?.Reason, Is.EqualTo(FishingTransitionReason.ApproachNeeded));
+        Assert.That(cycle.Tick(aligned, TimeSpan.FromMilliseconds(1600)).Single(),
+            Is.EqualTo(expected with { HoldMilliseconds = 700 }));
+    }
+
     [Test]
     public void PostBiteWhiteLineUsesPatrolTurnSpeedForTheFirstAndFollowingFrames()
     {
@@ -158,18 +210,18 @@ public sealed class FishingBehaviorTests
     }
 
     [Test]
-    public void PostBiteFishWorkerRequiresTheDeadlineAndANewFrameFromTheSameTarget()
+    public void PostBiteFishWorkerAcceptsTheFirstNewFrameFromTheSameTarget()
     {
         var biteFrame = new CapturedFrame(1, 1, 1, default, Window: 10, ProcessId: 20);
-        var scan = new PostBiteFishScan(biteFrame, 0, new());
-        var frame = biteFrame with { Sequence = 2, CapturedAtTimestamp = scan.StartsAt };
-        Assert.That(Stopwatch.GetElapsedTime(0, scan.StartsAt).TotalMilliseconds, Is.EqualTo(500).Within(.01));
-        Assert.That(scan.CanScan(frame, scan.StartsAt - 1), Is.False);
-        Assert.That(scan.CanScan(frame, scan.StartsAt), Is.True);
-        Assert.That(scan.CanScan(frame with { CapturedAtTimestamp = scan.StartsAt - 1 }, scan.StartsAt), Is.False);
-        Assert.That(scan.CanScan(frame with { Window = 11 }, scan.StartsAt), Is.False);
-        Assert.That(scan.CanScan(frame with { ProcessId = 21 }, scan.StartsAt), Is.False);
-        Assert.That(scan.CanScan(frame with { Sequence = biteFrame.Sequence }, scan.StartsAt), Is.False);
+        const long detectedAt = 10;
+        var scan = new PostBiteFishScan(biteFrame, detectedAt, new());
+        var frame = biteFrame with { Sequence = 2, CapturedAtTimestamp = detectedAt };
+        Assert.That(scan.CanScan(frame, detectedAt - 1), Is.False);
+        Assert.That(scan.CanScan(frame, detectedAt), Is.True);
+        Assert.That(scan.CanScan(frame with { CapturedAtTimestamp = detectedAt - 1 }, detectedAt), Is.False);
+        Assert.That(scan.CanScan(frame with { Window = 11 }, detectedAt), Is.False);
+        Assert.That(scan.CanScan(frame with { ProcessId = 21 }, detectedAt), Is.False);
+        Assert.That(scan.CanScan(frame with { Sequence = biteFrame.Sequence }, detectedAt), Is.False);
     }
 
     [Test]
@@ -208,10 +260,10 @@ public sealed class FishingBehaviorTests
         try
         {
             var scan = new PostBiteFishScan(bite, detectedAt, new() { DetectFish = true, SearchRegion = WindowRegion.Full });
-            Volatile.Write(ref eligibleAt, scan.StartsAt);
+            Volatile.Write(ref eligibleAt, detectedAt);
             fish.BeginPostBite(scan);
             var timed = timing.Task.WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
-            Assert.That(timed.Started.TotalMilliseconds, Is.GreaterThanOrEqualTo(500));
+            Assert.That(timed.Started, Is.GreaterThanOrEqualTo(timed.FrameCaptured));
             Assert.That(timed.Finished, Is.GreaterThanOrEqualTo(timed.Started));
             Assert.That(timed.Scanned, Is.True);
             Assert.That(firstThread, Is.Not.EqualTo(Environment.CurrentManagedThreadId));
@@ -262,7 +314,7 @@ public sealed class FishingBehaviorTests
             var scan = new PostBiteFishScan(detector.Latest!.Frame, Stopwatch.GetTimestamp(), new());
             fish.BeginPostBite(scan);
             Assert.That(SpinWait.SpinUntil(() => detector.Latest is { } snapshot &&
-                ReferenceEquals(snapshot.PostBiteScan, scan) && snapshot.Frame.CapturedAtTimestamp >= scan.StartsAt,
+                ReferenceEquals(snapshot.PostBiteScan, scan) && snapshot.Frame.CapturedAtTimestamp >= scan.DetectedAt,
                 2000), Is.True);
             var lastSeenBeforeRelease = detector.Latest!.FrameSequence;
             Assert.That(firstTiming.Task.IsCompleted, Is.False);
@@ -274,7 +326,7 @@ public sealed class FishingBehaviorTests
                 Assert.That(timed.PendingFrameSequence, Is.EqualTo(olderFrame));
                 Assert.That(timed.FirstFrameSequence, Is.InRange(olderFrame + 1, lastSeenBeforeRelease));
                 Assert.That(timed.FrameSequence, Is.GreaterThan(lastSeenBeforeRelease));
-                Assert.That(timed.FirstFrameCaptured, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(500)));
+                Assert.That(timed.FirstFrameCaptured, Is.GreaterThanOrEqualTo(TimeSpan.Zero));
                 Assert.That(timed.FirstFrameSeen, Is.GreaterThanOrEqualTo(timed.FirstFrameCaptured));
                 Assert.That(timed.FrameCaptured, Is.GreaterThan(timed.FirstFrameCaptured));
                 Assert.That(timed.Submitted, Is.GreaterThanOrEqualTo(timed.FrameCaptured));
@@ -293,14 +345,15 @@ public sealed class FishingBehaviorTests
         }
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public void PostBiteViewMovesOnItsOwnWithoutAnotherMainLoopRequest(bool fishFound)
+    [TestCase(864, 1)]
+    [TestCase(1056, -1)]
+    [TestCase(null, 0)]
+    public void PostBiteViewMovesOnItsOwnWithoutAnotherMainLoopRequest(int? fishX, int turnSign)
     {
         using var capture = new SharedCapture(new PostBiteTestCapture());
         using var cancel = new CancellationTokenSource();
         using var fish = new FishingFishWorker((_, _) => new(
-            new FishingDetections(fishFound ? new FishingPoint(960, 0, 0) : null, null, null), true), cancel.Token);
+            new FishingDetections(fishX is { } x ? new FishingPoint(x, 0, 0) : null, null, null), true), cancel.Token);
         var options = new FishingOptions();
         using var detector = new FishingDetectionLoop(capture, fish, null, null, options.WhiteLine, new(), false, cancel.Token);
         var gate = new InputActionGate();
@@ -323,15 +376,12 @@ public sealed class FishingBehaviorTests
         var detectedAt = Stopwatch.GetTimestamp();
         var mainThread = Environment.CurrentManagedThreadId;
         camera.Begin(bite, detectedAt, request with { DetectFish = true, SearchRegion = WindowRegion.Full });
-        Assert.That(SpinWait.SpinUntil(() => detector.Latest?.PostBiteFishScanDeferred == true, 500), Is.True);
-        Assert.That(movement.Task.IsCompleted, Is.False);
         var moved = movement.Task.WaitAsync(TimeSpan.FromSeconds(4)).GetAwaiter().GetResult();
         var scan = fish.EarlyScan!;
-        Assert.That(scan.Latest!.Frame.CapturedAtTimestamp, Is.GreaterThanOrEqualTo(scan.StartsAt));
-        Assert.That(Stopwatch.GetElapsedTime(detectedAt).TotalMilliseconds, Is.GreaterThanOrEqualTo(500));
+        Assert.That(scan.Latest!.Frame.CapturedAtTimestamp, Is.GreaterThanOrEqualTo(detectedAt));
         Assert.That(moved.Thread, Is.Not.EqualTo(mainThread));
-        if (fishFound)
-            Assert.That((moved.X > 0, moved.Y), Is.EqualTo((true, 0)));
+        if (fishX.HasValue)
+            Assert.That((Math.Sign(moved.X), moved.Y), Is.EqualTo((turnSign, 0)));
         else
         {
             Assert.That((moved.X, moved.Y), Is.EqualTo((0, PostBiteViewWorker.PatrolViewDown(options))));
@@ -405,6 +455,7 @@ public sealed class FishingBehaviorTests
     [TestCase(null, true)]
     [TestCase(960d, false)]
     [TestCase(576d, false)]
+    [TestCase(1344d, false)]
     public void PostBiteViewHandsOffOnTheFirstEffectiveTab(double? fishX, bool lockLine)
     {
         using var capture = new SharedCapture(new PostBiteTestCapture());
@@ -449,7 +500,7 @@ public sealed class FishingBehaviorTests
         Assert.That(result, Is.EqualTo(fishX switch
         {
             null => PostBiteDestination.Search,
-            576d => PostBiteDestination.Advance,
+            576d or 1344d => PostBiteDestination.Advance,
             _ => PostBiteDestination.Align
         }));
         Assert.That(motion.IsStopped && !camera.Active && fish.EarlyScan is null, Is.True);
@@ -468,10 +519,20 @@ public sealed class FishingBehaviorTests
         else
             Assert.That(patrol, Is.Null);
 
-        if (result == PostBiteDestination.Align)
+        if (result is PostBiteDestination.Align or PostBiteDestination.Advance)
         {
-            cycle.AlignAfterBite(TimeSpan.FromSeconds(2));
+            cycle.AlignAfterBite(TimeSpan.FromSeconds(2), result == PostBiteDestination.Advance ? 200 : null);
             Assert.That(cycle.Stage, Is.EqualTo(FishingStage.Align), "do not repeat the normal Search confirmation window");
+            if (result == PostBiteDestination.Advance)
+            {
+                var side = fishX == 576 ? MovementKeys.Left : MovementKeys.Right;
+                var fishFrame = tab.Observation with { Tool = false };
+                Assert.That(cycle.Tick(fishFrame, TimeSpan.FromMilliseconds(2033)).Single(), Is.EqualTo(
+                    new FishingAction(ActionKind.AdjustPosition) { Keys = MovementKeys.Forward | side, HoldMilliseconds = 200 }));
+                var shifted = fishFrame with { Fish = new(960, 450, 0) };
+                Assert.That(cycle.Tick(shifted, TimeSpan.FromMilliseconds(2350)).Single().Kind, Is.EqualTo(ActionKind.Move));
+                Assert.That(cycle.Tick(fishFrame, TimeSpan.FromMilliseconds(2400)).Single().Kind, Is.EqualTo(ActionKind.PressLeft));
+            }
         }
         var priorTurns = Volatile.Read(ref turns);
         var late = PublishPostBiteFrame(scan, bite, 7, FishingStage.Reel, tool: true, fishX: 960);
@@ -858,7 +919,8 @@ public sealed class FishingBehaviorTests
         Assert.That(search.ObserveWhiteLine(null, null, now), Is.Zero);
         search.ObserveFish(false, null, now);
         search.MarkViewPrepared();
-        Assert.That(search.ObserveWhiteLine(false, null, now), Is.Zero);
+        Assert.That(search.ObserveWhiteLine(false, null, now), Is.Negative,
+            "an initial miss starts sweeping immediately");
         Assert.That(search.WhiteLineRadius, Is.EqualTo(options.WhiteLine.OuterRadius + options.WhiteLine.RadiusGrowth));
         now += TimeSpan.FromMilliseconds(400);
         Assert.That(search.ObserveWhiteLine(false, new(155, true), now), Is.Negative,
@@ -893,7 +955,8 @@ public sealed class FishingBehaviorTests
         foreach (var (milliseconds, line) in samples)
         {
             var now = TimeSpan.FromMilliseconds(milliseconds);
-            var decision = patrol.Update(line, now, false, options.LineTurn);
+            var decision = patrol.Update(line, now, false, options.LineTurn,
+                requireResumeWindow: true, searchOnFirstMiss: true);
             var expectedTurn = !decision.Turn ? 0 : decision.TurnLeft ? -decision.TurnAmount : decision.TurnAmount;
             Assert.That(search.ObserveWhiteLine(false, line, now), Is.EqualTo(expectedTurn),
                 $"camera turn at {milliseconds} ms");
@@ -1038,6 +1101,17 @@ public sealed class FishingBehaviorTests
         var aligned = TimeSpan.FromMilliseconds(550);
         search.ObserveFish(true, inside, aligned);
         Assert.That(search.DestinationAtTab(aligned), Is.EqualTo(PostBiteDestination.Advance));
+    }
+
+    [Test]
+    public void PostBiteSearchRestartsAlignmentDwellWhenTheFishChangesSides()
+    {
+        var search = new PostBiteSearch((0, 0), new() { RangeDwell = .15 });
+        search.ObserveFish(true, new(576, 450, 0), TimeSpan.Zero);
+        var changedAt = TimeSpan.FromMilliseconds(200);
+        search.ObserveFish(true, new(1344, 450, 0), changedAt);
+        Assert.That(search.DestinationAtTab(changedAt), Is.EqualTo(PostBiteDestination.Align));
+        Assert.That(search.DestinationAtTab(changedAt + TimeSpan.FromMilliseconds(150)), Is.EqualTo(PostBiteDestination.Advance));
     }
 
     [Test]

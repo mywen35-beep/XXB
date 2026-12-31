@@ -10,6 +10,7 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
     private static readonly TimeSpan FishLossGrace = TimeSpan.FromMilliseconds(300);
     private readonly TimeSpan dwell = TimeSpan.FromSeconds(options.RangeDwell);
     private TimeSpan? alignedSince;
+    private MovementKeys alignedSide;
     private TimeSpan? lostSince;
     private TimeSpan? lastFishSeen;
     private bool trackingFish;
@@ -52,14 +53,18 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
             whiteLine = null;
             lostSince = null;
             lastFishSeen = now;
-            if (FishingCycle.IsInCastRange(options, located.X))
+            var (side, inRange, offset) = FishingCycle.GetCastAlignment(options, located.X);
+            if (inRange)
             {
+                if (side != alignedSide)
+                    alignedSince = null;
+                alignedSide = side;
                 alignedSince ??= now;
                 return 0;
             }
 
             alignedSince = null;
-            return (int)FishingCycle.CastRangeOffset(options, located.X);
+            return (int)offset;
         }
 
         alignedSince = null;
@@ -83,7 +88,7 @@ internal sealed class PostBiteSearch((nint Window, uint ProcessId) target, Fishi
 
         whiteLine ??= new(options.WhiteLine ?? new());
         var decision = whiteLine.Update(line, now, safeMode: false, turnAmount: options.LineTurn,
-            requireResumeWindow: true);
+            requireResumeWindow: true, searchOnFirstMiss: true);
         WhiteLineAligned = decision.Keys != MovementKeys.None && CanEnterOnWhiteLine(line);
         if (WhiteLineAligned)
             ViewPrepared = true;

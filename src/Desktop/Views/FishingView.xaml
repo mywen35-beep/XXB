@@ -543,6 +543,7 @@
                                                            IsChecked="{Binding Sprint, Mode=TwoWay}"
                                                            AutomationProperties.AutomationId="FishingSprintSwitch" />
                                     <controls:ToggleSwitch Content="咬钩后提前找鱼" Style="{StaticResource FishingSwitch}"
+                                                           Visibility="{Binding UsesWhiteLine, Converter={StaticResource VisibleWhen}}"
                                                            IsEnabled="{Binding CanEditPatrolMethod}"
                                                            IsChecked="{Binding EarlyFishAfterBite, Mode=TwoWay}"
                                                            AutomationProperties.AutomationId="FishingEarlyFishAfterBiteSwitch" />

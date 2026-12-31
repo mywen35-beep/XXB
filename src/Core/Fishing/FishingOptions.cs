@@ -28,7 +28,7 @@ public sealed record FishingOptions
     public int ForwardMilliseconds { get; init; } = DefaultForwardMilliseconds;
     /// <summary>抛竿连续失败多少次后执行凑近重抛。</summary>
     public int CastRetryLimit { get; init; } = 2;
-    /// <summary>凑近重抛时 W 的按住时长（ms）。</summary>
+    /// <summary>凑近重抛时斜向移动的按住时长（ms）。</summary>
     public int ApproachForwardMilliseconds { get; init; } = 500;
     public int FloatThreshold { get; init; } = 50;
     public int AlternateFloatThreshold { get; init; } = 50;

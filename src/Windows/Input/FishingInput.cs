@@ -77,9 +77,6 @@ public sealed class FishingInput
             case ActionKind.Move:
                 SendMouse(1, action.X, action.Y);
                 break;
-            case ActionKind.Forward:
-                SetForward(frame, true, false);
-                break;
             case ActionKind.PressLeft when !mouseDown:
                 // 只清残留的后台收线状态，不发抬起：抛竿这一拍必须只产生一个 down 事件。
                 // 走 ReleaseMouse() 会 PostMessage 一个孤立的 WM_LBUTTONUP，和下面 SendInput 的按下

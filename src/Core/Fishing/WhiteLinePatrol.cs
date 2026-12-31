@@ -37,7 +37,7 @@ public sealed class WhiteLinePatrol(WhiteLineOptions options)
     public void InterruptLossObservation() => lostSince = null;
 
     public PatrolDecision Update(WhiteLineSample? sample, TimeSpan now, bool safeMode, int turnAmount,
-        bool requireResumeWindow = false)
+        bool requireResumeWindow = false, bool searchOnFirstMiss = false)
     {
         if (sample is { } line)
         {
@@ -85,7 +85,7 @@ public sealed class WhiteLinePatrol(WhiteLineOptions options)
         }
         // 丢线不再按时间逐步扩半径：直接拉到最大搜索范围，省掉那段"慢慢扫"的等待。
         growth = options.RadiusGrowth;
-        if (lostFor >= LossGrace)
+        if (lostFor >= LossGrace || searchOnFirstMiss && !HasLineLock && sample is null)
         {
             HasLineLock = false;
             searching = true;

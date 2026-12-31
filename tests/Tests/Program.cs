@@ -346,11 +346,15 @@ internal static partial class Program
         Check(At(.2, frame).Length == 0,
             "confirming a fish changes stage without an extra view movement");
         Check(cycle.LastTransition?.Reason == FishingTransitionReason.FishLocated, "record why alignment began");
-        Check(cycle.Stage == FishingStage.Align && At(0.3, frame).Single().Kind == ActionKind.Forward, "align and step forward");
+        Check(cycle.Stage == FishingStage.Align && At(0.3, frame).Single() is { Kind: ActionKind.Move, X: > 0 },
+            "turn directly toward the left cast range when both sides are equally close");
         Check(cycle.LastTransition is null, "a tick in the same stage does not repeat the transition");
         fish = new FishingPoint(650, 400, 0);
         frame = frame with { Fish = fish };
-        At(0.6, frame);
+        Check(At(0.6, frame).Single() is
+            { Kind: ActionKind.AdjustPosition, Keys: MovementKeys.Forward | MovementKeys.Left },
+            "step diagonally once the fish is in the left cast range");
+        At(1.0, frame);
         Check(At(1.2, frame).Select(action => action.Kind)
                 .SequenceEqual([ActionKind.PressLeft]),
             "cast after range dwell presses once without releasing first");
@@ -384,14 +388,17 @@ internal static partial class Program
         At(4.3, frame with { NewCatch = true });
         Check(cycle.LastTransition is null, "the same catch signal in search does not create another catch event");
 
+        frame = frame with { Float = null };
+
         // 拖漂中鱼消失：最后位置仍在 1.5n 内 → 立即松手进等待咬钩
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         At(1.2, frame);
         var nearDrag = frame with { Fish = new(650, 400, 0), Float = new(680, 370, 1) };
         At(2.0, nearDrag);
+        At(2.01, nearDrag);
         Check(cycle.Stage == FishingStage.Drag, "the near drag setup reaches the drag stage");
         var nearMissing = nearDrag with { Fish = null };
         var nearLost = At(2.033, nearMissing);
@@ -407,7 +414,7 @@ internal static partial class Program
         // 到位阈值 n 与 1.5n 之间的余量：鱼还在时不算到位，消失后才据此松手
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         At(1.2, frame);
         var arrivalThreshold = options.CastMotion.Arrival;
@@ -428,7 +435,7 @@ internal static partial class Program
         // 未启用收线时没有咬钩阶段，凑近也继续监测到 1.5 秒
         cycle = new FishingCycle(options with { RangeDwell = 0, Reel = false });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         At(1.2, frame);
         At(2.0, nearDrag);
@@ -442,7 +449,7 @@ internal static partial class Program
         // 失败水漂 id2 不允许走「凑近就等咬钩」，必须等监测超时
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         At(1.2, frame);
         At(2.0, nearDrag with { Float = new(680, 370, 2) });
@@ -456,7 +463,7 @@ internal static partial class Program
         // 拖漂中鱼消失但距离过远 → 按住监测 1.5 秒；期间鱼回来就继续拖，超时才回找鱼
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         At(1.2, frame);
         var farDrag = frame with { Fish = new(900, 400, 0), Float = new(680, 370, 1) };
@@ -478,7 +485,7 @@ internal static partial class Program
         // 水漂丢失仍是 1 秒宽限 → 松手回找鱼
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         At(1.2, frame);
         At(2.0, farDrag);
@@ -493,7 +500,7 @@ internal static partial class Program
         // 鱼与水漂一起消失：水漂的 1 秒宽限先到，先回找鱼
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         At(1.2, frame);
         At(2.0, farDrag);
@@ -525,7 +532,7 @@ internal static partial class Program
 
         cycle = new FishingCycle(options with { RangeDwell = 0 });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
         Check(At(1.7, frame with { Float = null }).Single().Kind == ActionKind.ReleaseLeft &&
             cycle.Stage == FishingStage.Align && cycle.LastTransition?.Reason == FishingTransitionReason.FloatTimeout,
@@ -548,18 +555,18 @@ internal static partial class Program
 
         cycle = new FishingCycle(new() { RangeDwell = 0, BiteTimeout = 2, CastMotion = new(ClosedLoop: false) });
         for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame with { Fish = new(960, 400, 0) });
+            At(index / 10d, frame);
         At(.6, frame);
-        At(1.2, frame);
-        At(1.3, frame);
+        At(1.2, nearDrag);
+        At(1.3, nearDrag);
         Check(At(3.4, frame).Single() == new FishingAction(ActionKind.ClickLeft, ReelOnly: true) &&
             cycle.LastTransition?.Reason == FishingTransitionReason.BiteTimeout, "no bite keeps the existing retrial action");
 
         cycle = new FishingCycle(new() { Reel = false, RangeDwell = 0, CastMotion = new(ClosedLoop: false) });
-        frame = frame with { Fish = new FishingPoint(960, 400, 0), Bite = true, Float = null };
-        for (var index = 0; index <= 5; index++)
-            At(index / 10d, frame);
-        frame = frame with { Fish = fish };
+        frame = frame with { Bite = true, Float = null };
+        At(0, frame);
+        At(.2, frame);
+        At(.5, frame);
         Check(At(.6, frame).Select(action => action.Kind)
                 .SequenceEqual([ActionKind.PressLeft]),
             "reel off does not suppress casting");

@@ -325,12 +325,13 @@ internal sealed class FishingDetectionLoop : IDisposable
         }
 
         // Each model takes a fresh frame only when its previous job is done.
-        if (pendingFish is null && current.DetectFish && fish is not null)
+        var canSubmit = scan is null || scan.CanScan(frame, Stopwatch.GetTimestamp());
+        if (canSubmit && pendingFish is null && current.DetectFish && fish is not null)
         {
             var submittedAt = scan is not null ? Stopwatch.GetTimestamp() : 0;
             pendingFish = new(cues, fish.DetectAsync(frame, current), submittedAt);
         }
-        if (pendingPatrol is null && (current.DetectLine || current.DetectCoast) && patrolWorker is not null)
+        if (canSubmit && pendingPatrol is null && (current.DetectLine || current.DetectCoast) && patrolWorker is not null)
             pendingPatrol = new(cues, patrolWorker.DetectAsync(frame, current));
 
         return cues with { ModelError = fishResult?.Result.ModelError ?? patrolResult?.Result.ModelError };

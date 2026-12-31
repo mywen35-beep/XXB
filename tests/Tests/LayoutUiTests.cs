@@ -540,16 +540,35 @@ internal static partial class Program
             Check(session.FishingOptions.FootprintClaimTime == new TimeOnly(5, 58),
                 "the Footprint Claim tab still configures the daily claim time");
 
+            session.SetFishingOptions(session.FishingOptions with { AutoPatrol = true, PatrolMethod = PatrolMethod.Coastline });
             tabs.SetCurrentValue(Selector.SelectedItemProperty,
                 tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "寻路")));
             window.UpdateLayout();
             var earlyFish = FindVisual<ToggleSwitch>(tabs,
                 control => AutomationProperties.GetAutomationId(control) == "FishingEarlyFishAfterBiteSwitch")
                 ?? throw new InvalidOperationException("The early fish switch was not rendered.");
+            var patrolMethod = FindVisual<ComboBox>(tabs,
+                control => AutomationProperties.GetAutomationId(control) == "PatrolMethod")
+                ?? throw new InvalidOperationException("The patrol method selector was not rendered.");
+            Check(earlyFish.Visibility == Visibility.Collapsed, "the early fish switch starts hidden with Coastline patrol");
+
+            patrolMethod.SetCurrentValue(Selector.SelectedIndexProperty, (int)PatrolMethod.WhiteLine);
+            window.UpdateLayout();
+            Check(session.PatrolMethod == PatrolMethod.WhiteLine, "the patrol method selector switches to White Line");
             Check(earlyFish is { IsVisible: true, IsEnabled: true, IsChecked: false },
-                "the early fish switch is visible and off on the patrol tab by default");
+                "the early fish switch is visible and initially off with White Line patrol");
             earlyFish.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
             Check(session.FishingOptions.EarlyFishAfterBite, "the early fish switch writes through to settings");
+
+            patrolMethod.SetCurrentValue(Selector.SelectedIndexProperty, (int)PatrolMethod.Coastline);
+            window.UpdateLayout();
+            Check(session.PatrolMethod == PatrolMethod.Coastline && earlyFish.Visibility == Visibility.Collapsed,
+                "switching to Coastline patrol hides the early fish switch");
+            Check(session.FishingOptions.EarlyFishAfterBite, "hiding the early fish switch keeps its setting");
+            patrolMethod.SetCurrentValue(Selector.SelectedIndexProperty, (int)PatrolMethod.WhiteLine);
+            window.UpdateLayout();
+            Check(session.PatrolMethod == PatrolMethod.WhiteLine && earlyFish is { IsVisible: true, IsChecked: true },
+                "switching back to White Line patrol shows the previous early fish selection");
 
             using var restored = new WorkingSession(store);
             Check(restored.FishingOptions.FootprintClaimEnabled &&

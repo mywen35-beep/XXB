@@ -5,13 +5,17 @@ public enum FishingTransitionReason
 {
     FishLocated, FishLost, CastDisabled, CastAligned, FloatLocated, FloatTimeout, FloatLost,
     DragUnverified, DragAligned, DragLimit, DragFishLost, DragFishLostTimeout,
-    BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout, ApproachNeeded, TabRecast, PostBiteRecast
+    BiteDetected, BiteTimeout, NewCatch, ToolVisible, ReelTimeout, ApproachNeeded, TabRecast
 }
 
 public readonly record struct FishingTransition(FishingTransitionReason Reason, TimeSpan StageElapsed, string? Evidence = null);
-public enum ActionKind { Move, Forward, PressLeft, ReleaseLeft, ClickLeft, ClickNewCatchRegion }
+public enum ActionKind { Move, AdjustPosition, PressLeft, ReleaseLeft, ClickLeft, ClickNewCatchRegion }
 public readonly record struct FishingAction(ActionKind Kind, int X = 0, int Y = 0, bool ReelOnly = false,
-    int DelayAfterMoveMilliseconds = 0);
+    int DelayAfterMoveMilliseconds = 0)
+{
+    public MovementKeys Keys { get; init; }
+    public int HoldMilliseconds { get; init; }
+}
 public readonly record struct FishingPoint(double X, double Y, int ClassId);
 public readonly record struct FishingFrame(FishingPoint? Fish, FishingPoint? Float, bool Bite,
     bool Tool, bool RedLine, bool LowStamina = false, bool NewCatch = false, string? NewCatchCue = null,
@@ -54,13 +58,14 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     private int dragLimitStrikes;
     private bool approachPending;
     private double moveSeconds = .2;
-    private bool centerAligned;
+    private bool positionAdjusted;
+    private int? positionHoldMilliseconds;
     private int moves;
     public FishingStage Stage { get; private set; }
     public FishingTransition? LastTransition { get; private set; }
     public bool IsDragArrivalPending => Stage == FishingStage.Drag && readySince.HasValue;
-    /// <summary>Align 阶段是否已完成首次居中（只读，供日志诊断）。</summary>
-    public bool IsCentered => centerAligned;
+    /// <summary>Align 阶段是否已下发身位调整动作（只读，供日志诊断）。</summary>
+    public bool IsPositionAdjusted => positionAdjusted;
     /// <summary>Align 阶段到位停留的起算点，未到位时为 null（只读，供日志诊断）。</summary>
     public TimeSpan? AlignmentReadySince => readySince;
     /// <summary>Search 阶段 1 秒滑动窗口内的采样帧数（只读，供日志诊断）。</summary>
@@ -208,25 +213,23 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     return [];
                 }
                 fishLostSince = null;
-                if (!centerAligned)
-                {
-                    var low = options.LeftEnd * 19.2;
-                    var high = options.RightStart * 19.2;
-                    if (fish.X < low || fish.X > high)
-                        return [Move((fish.X - (low + high) / 2) * 0.7, 0, options.Find.TurnSpeed)];
-                    centerAligned = true;
-                    // 抛竿连续失败后的凑近：W 时长从默认的短按换成 200ms，走得更远。
-                    if (approachPending)
-                    {
-                        approachPending = false;
-                        return [new(ActionKind.Forward, Math.Max(1, options.ApproachForwardMilliseconds))];
-                    }
-                    return [new(ActionKind.Forward)];
-                }
-                if (!IsInCastRange(options, fish.X))
+                var (side, inRange, offset) = GetCastAlignment(options, fish.X);
+                if (!inRange)
                 {
                     readySince = null;
-                    return [Move(CastRangeOffset(options, fish.X), 0, options.Find.TurnSpeed)];
+                    return [Move(offset, 0, options.Find.TurnSpeed)];
+                }
+                if (!positionAdjusted)
+                {
+                    positionAdjusted = true;
+                    var hold = positionHoldMilliseconds ??
+                        (approachPending ? options.ApproachForwardMilliseconds : options.ForwardMilliseconds);
+                    approachPending = false;
+                    return [new(ActionKind.AdjustPosition)
+                    {
+                        Keys = MovementKeys.Forward | side,
+                        HoldMilliseconds = Math.Max(1, hold)
+                    }];
                 }
                 if (!options.Cast)
                 {
@@ -258,7 +261,7 @@ public sealed class FishingCycle(FishingOptions? settings = null)
                     return [new(ActionKind.ReleaseLeft)];
                 }
                 // 连续 CastRetryLimit 次没等到水漂：多半是鱼太远抛不到，
-                // 回调整视角先重新面向鱼、再按一次更长的 W 凑近，然后重新抛。
+                // 回调整视角，用凑近时长做一次斜向移动，然后重新抛。
                 castRetries = 0;
                 approachPending = true;
                 Enter(FishingStage.Align, now, FishingTransitionReason.ApproachNeeded);
@@ -399,23 +402,33 @@ public sealed class FishingCycle(FishingOptions? settings = null)
     public static bool CanFinishReelOnTab(FishingFrame frame, TimeSpan elapsed) =>
         frame.Tool && (frame.NewCatch ? frame.ShimmerSearchComplete : elapsed > TimeSpan.FromSeconds(1));
 
-    public static bool IsInCastRange(FishingOptions options, double x)
+    public static (MovementKeys Side, bool InRange, double Offset) GetCastAlignment(FishingOptions options, double x)
     {
         var position = x / 19.2;
-        return position >= options.LeftStart && position <= options.LeftEnd ||
-            position >= options.RightStart && position <= options.RightEnd;
+        var leftDistance = DistanceToCastRange(position, options.LeftStart, options.LeftEnd);
+        var rightDistance = DistanceToCastRange(position, options.RightStart, options.RightEnd);
+        var useLeft = leftDistance <= rightDistance;
+        var inRange = (useLeft ? leftDistance : rightDistance) == 0;
+        var endpoints = useLeft ? options.LeftStart + options.LeftEnd : options.RightStart + options.RightEnd;
+        return (useLeft ? MovementKeys.Left : MovementKeys.Right, inRange, inRange ? 0 : (x - endpoints * 9.6) * 0.7);
     }
 
-    public static double CastRangeOffset(FishingOptions options, double x) =>
-        (x - (options.LeftStart + options.LeftEnd) * 9.6) * 0.7;
+    public static bool IsInCastRange(FishingOptions options, double x) => GetCastAlignment(options, x).InRange;
+
+    private static double DistanceToCastRange(double position, int start, int end) =>
+        Math.Max(0, Math.Max(start - position, position - end));
 
     public void Reset(TimeSpan now) => Enter(FishingStage.Search, now);
 
-    public void AlignAfterBite(TimeSpan now) => Enter(FishingStage.Align, now, FishingTransitionReason.FishLocated);
-
-    public FishingAction[] RestartCast(TimeSpan now, bool afterBite = false)
+    public void AlignAfterBite(TimeSpan now, int? holdMilliseconds = null)
     {
-        Enter(FishingStage.Cast, now, afterBite ? FishingTransitionReason.PostBiteRecast : FishingTransitionReason.TabRecast);
+        Enter(FishingStage.Align, now, FishingTransitionReason.FishLocated);
+        positionHoldMilliseconds = holdMilliseconds;
+    }
+
+    public FishingAction[] RestartCast(TimeSpan now)
+    {
+        Enter(FishingStage.Cast, now, FishingTransitionReason.TabRecast);
         return [new(ActionKind.PressLeft)];
     }
 
@@ -434,7 +447,8 @@ public sealed class FishingCycle(FishingOptions? settings = null)
         fishLostSince = floatLostSince = null;
         lastDragTarget = null;
         moves = 0;
-        centerAligned = false;
+        positionAdjusted = false;
+        positionHoldMilliseconds = null;
         if (stage == FishingStage.Search)
             detections.Clear();
         if (reason == FishingTransitionReason.DragAligned)

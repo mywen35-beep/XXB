@@ -219,13 +219,13 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         [
             Field("短按后对准等待", 0, 15000, o => (int)Math.Round(o.RangeDwell * 1000), (o, x) => o with { RangeDwell = x / 1000d }, "ms"),
             Field("抛竿按住保护", 50, 15000, o => (int)Math.Round(o.FloatTimeout * 1000), (o, x) => o with { FloatTimeout = x / 1000d }, "ms"),
-            Field("短按 W 时长", 20, 1000, o => o.ForwardMilliseconds, (o, x) => o with { ForwardMilliseconds = x }, "ms"),
+            Field("身位调整时长", 20, 1000, o => o.ForwardMilliseconds, (o, x) => o with { ForwardMilliseconds = x }, "ms"),
             Field("拖动修正系数 X", 10, 2000, o => (int)Math.Round(o.MouseScaleX * 100), (o, x) => o with { MouseScaleX = x / 100d }),
             Field("拖动修正系数 Y", 10, 2000, o => (int)Math.Round(o.MouseScaleY * 100), (o, x) => o with { MouseScaleY = x / 100d }),
             CastField("拖漂移动速度", 500, 5000, o => o.DragSpeed, (o, x) => o with { DragSpeed = x }, "px/s"),
             CastField("鱼框边缘距离", 10, 200, o => o.Arrival, (o, x) => o with { Arrival = x }, "px"),
             Field("失败几次后凑近", 1, 10, o => o.CastRetryLimit, (o, x) => o with { CastRetryLimit = x }, "次"),
-            Field("凑近 W 时长", 20, 2000, o => o.ApproachForwardMilliseconds,
+            Field("凑近移动时长", 20, 2000, o => o.ApproachForwardMilliseconds,
                 (o, x) => o with { ApproachForwardMilliseconds = x }, "ms")
         ];
         DetectionFields =
