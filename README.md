@@ -18,13 +18,13 @@
 
 ## 功能介绍
 
-1、自动钓鱼：已有自动寻路、识别鱼、自动抛竿、自动收线、体力补充、自动跳过月卡季卡、领取足迹等功能，可按需选用。软件现默认提供海钓、湖钓、后台自动拉线三种模板，用户也可自行调整参数。
+1、自动钓鱼
 
 <p align="center">
   <img src="docs/images/fishing-template.png" width="720" alt="钓鱼模板与步骤开关">
 </p>
 
-2、获取识别：可随自动钓鱼开启，自动ocr识别获取的物品，比如钓鱼收获。同时在主界面可查看获取统计。
+2、获取识别
 
 <p align="center">
   <img src="docs/images/recognition-statistics.png" width="720" alt="获取识别统计页面">
@@ -47,6 +47,13 @@
   <img src="docs/images/dance-sequence.png" width="720" alt="自动跳舞按键提示">
 </p>
 
+5、友邻日常
+
+<p align="center">
+  <img src="docs/images/friendly-daily.png" width="720" alt="友邻日常设置页面">
+</p>
+
+
 ## XXB问题反馈
 
 提[issue](https://github.com/mywen35-beep/XXB/issues)或群聊反馈（qq群：1138594963）
@@ -64,6 +71,8 @@
 3、自动砍树：需按照使用说明步骤树场并启动，平均1分钟砍伐10棵树（已包含拾取时间）。
 
 4、自动跳舞：浮窗会根据第一遍判断出按键时序，可辅助手动跳舞，同时也支持自动按键，全通S评价；需手动参与跳舞匹配，启动自动跳舞后等待阿莱指示即可。
+
+5、友邻日常：自动闲聊（支持设置闲聊次数刷历程），自动送礼（初始需截图送的物品），自动友邻专属任务。
 
 ## 注意事项
 

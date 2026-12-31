@@ -1,0 +1,37 @@
+<controls:WorkbenchWindow x:Class="XXB.Desktop.Views.FriendlyDailyHelpDialog"
+        x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:XXB.Desktop.Controls"
+        Title="友邻日常使用说明" Width="520" Height="420" MinWidth="520" MinHeight="420"
+        CaptionHeight="38" CaptionTitleFontSize="14"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Style="{StaticResource WorkbenchWindowStyle}">
+    <controls:WorkbenchWindow.Resources>
+        <Style TargetType="ScrollBar" BasedOn="{StaticResource PageScrollBar}" />
+    </controls:WorkbenchWindow.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,12,18,18">
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
+                <Run Text="添加友邻" FontWeight="Bold" /><LineBreak />
+                <Run Text="点击右上角「+」，选择要处理的友邻，再勾选「闲聊」「礼物」或该友邻的专属任务。点闲聊旁的齿轮可以设置执行次数，刷历程时可按需调高。" />
+            </TextBlock>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
+                <Run Text="准备截图" FontWeight="Bold" /><LineBreak />
+                <Run Text="送礼前先选好礼物所在页，在游戏中打开对应页面，再点相机按钮框选要送的物品。开启萨飞里「探险」时，还需在专属任务旁的齿轮里分别截取「补给1」「补给2」「物资」。" />
+            </TextBlock>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
+                <Run Text="选择寻路方式" FontWeight="Bold" /><LineBreak />
+                <Run Text="打开「寻路」，程序会按列表顺序设置追踪点并接近友邻；关闭后，需要手动走到友邻旁，等游戏出现互动提示，程序才会接手。" />
+            </TextBlock>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">
+                <Run Text="开始运行" FontWeight="Bold" /><LineBreak />
+                <Run Text="选好游戏窗口，关闭安全模式和其他操作模块，再到「运行」页启动友邻日常。运行时请保持游戏在前台且无遮挡，结束后可在结果弹窗查看各项完成情况。" />
+            </TextBlock>
+            <TextBlock TextWrapping="Wrap">
+                <Run Text="核查" FontWeight="Bold" /><LineBreak />
+                <Run Text="「高级设置」里的「核查」会在开始时检查闲聊和送礼进度，跳过已确认完成的项目。闲聊设为多次时，仍会按设定次数执行。" />
+            </TextBlock>
+        </StackPanel>
+    </ScrollViewer>
+</controls:WorkbenchWindow>

@@ -22,7 +22,21 @@
                                        IsEnabled="{Binding CanEditFriendlyDaily}"
                                        AutomationProperties.AutomationId="FriendlyDailyNavigateSwitch"
                                        ToolTip="按列表逐位设置追踪点并自动接近友邻" />
-                <TextBlock Text="友邻日常" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="友邻日常" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
+                    <Button Content="?" Command="{Binding OpenFriendlyDailyHelp}"
+                            AutomationProperties.Name="友邻日常使用说明" AutomationProperties.AutomationId="FriendlyDailyHelp"
+                            ToolTip="打开友邻日常使用说明"
+                            Width="24" Height="24" MinHeight="24" FontSize="13"
+                            Margin="6,0,0,0" VerticalAlignment="Center">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
+                                <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </StackPanel>
             </DockPanel>
             <controls:SlidingTabControl SelectedIndex="0" Style="{StaticResource SlidingTabs}"
                                         AutomationProperties.AutomationId="FriendlyDailyTabs">

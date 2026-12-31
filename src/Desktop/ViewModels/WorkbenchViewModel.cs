@@ -152,6 +152,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         OpenFishingTutorial = new UiCommand(_ => ShowFishingTutorial());
         OpenWoodHelp = new UiCommand(_ => ShowWoodHelp());
         OpenDesktopTwinHelp = new UiCommand(_ => ShowDesktopTwinHelp());
+        OpenFriendlyDailyHelp = new UiCommand(_ => ShowFriendlyDailyHelp());
         OpenTransferPointHelp = new UiCommand(_ => ShowTransferPointHelp());
         OpenGitHubRepository = new UiCommand(_ => OpenGitHubRepositoryPage());
         SelectChildSessionGame = new UiCommand(SelectChildSessionGamePath, () => !this.isChildSession);
@@ -334,6 +335,7 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
     public UiCommand OpenFishingTutorial { get; }
     public UiCommand OpenWoodHelp { get; }
     public UiCommand OpenDesktopTwinHelp { get; }
+    public UiCommand OpenFriendlyDailyHelp { get; }
     public UiCommand OpenTransferPointHelp { get; }
     public UiCommand OpenGitHubRepository { get; }
     public UiCommand SelectChildSessionGame { get; }
@@ -1069,6 +1071,15 @@ internal sealed partial class WorkbenchViewModel : INotifyPropertyChanged
         dialog.ShowDialog();
     }
 
+    private static void ShowFriendlyDailyHelp()
+    {
+        var dialog = new Views.FriendlyDailyHelpDialog
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        dialog.ShowDialog();
+    }
+
     private static void ShowTransferPointHelp()
     {
         var dialog = new Views.TransferPointHelpDialog
@@ -1390,6 +1401,7 @@ internal sealed class ModuleRow : INotifyPropertyChanged
     }
     public ObservableCollection<FriendlyDailyRow> FriendlyDailyRows => owner.FriendlyDailyRows;
     public UiCommand AddFriendlyDailyNeighbor => owner.AddFriendlyDailyNeighbor;
+    public UiCommand OpenFriendlyDailyHelp => owner.OpenFriendlyDailyHelp;
     public bool ShowDanceOverlayDetails => IsDance;
     public int DancePerfectCount => session.DancePerfectCount;
     public int DanceGreatCount => session.DanceGreatCount;
