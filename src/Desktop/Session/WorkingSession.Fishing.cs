@@ -26,7 +26,8 @@ internal sealed partial class WorkingSession
     private const int PostBiteAdvanceMilliseconds = 200;
     /// <summary>进入寻路阶段后先等画面稳定，再开始右下角 Tab 采样，避免起步瞬间误判缺失。</summary>
     private static readonly TimeSpan NavigationTabWarmup = TimeSpan.FromMilliseconds(300);
-    /// <summary>检测到体力耗尽后，等待右下角 Tab 恢复确认的最长时长。</summary>
+    internal const long StaminaRefillInProgress = long.MaxValue;
+    /// <summary>补体力等待结束后，确认右下角 Tab 恢复的最长时长。</summary>
     private static readonly TimeSpan StaminaTabConfirmationWindow = TimeSpan.FromSeconds(2);
     private readonly FishingInput input = new();
     private readonly FishingModelCache<YoloModel> fishingFishModels = new(model => model.HasLiveWorker);
@@ -41,9 +42,13 @@ internal sealed partial class WorkingSession
     internal static int NextNewCatchClickIntervalMilliseconds() => Random.Shared.Next(200, 601);
 
     internal static bool IsStaminaTabConfirmationPending(
-        long staminaDetectedAt, long confirmedForStaminaAt, long now) =>
-        staminaDetectedAt != 0 && confirmedForStaminaAt != staminaDetectedAt &&
-        Stopwatch.GetElapsedTime(staminaDetectedAt, now) < StaminaTabConfirmationWindow;
+        long refillState, long confirmedForStaminaAt, long now) =>
+        refillState is not (0 or StaminaRefillInProgress) && confirmedForStaminaAt != refillState &&
+        Stopwatch.GetElapsedTime(refillState, now) < StaminaTabConfirmationWindow;
+
+    internal static bool ShouldHandleMissingNavigationTab(long refillState, long confirmedForStaminaAt, long now) =>
+        refillState != StaminaRefillInProgress &&
+        !IsStaminaTabConfirmationPending(refillState, confirmedForStaminaAt, now);
 
     internal static bool ShouldWaitForFishingWindow(bool safeMode, bool isForeground, bool backgroundReel) =>
         !safeMode && !isForeground && !backgroundReel;
@@ -162,7 +167,7 @@ internal sealed partial class WorkingSession
         long confirmedStaminaTabAt = 0;
         using var postBiteView = earlyFishAfterBite && fish is not null
             ? new PostBiteViewWorker(options, fish, mouseMotion, fishingInputGate, () => capture.Latest.Frame,
-                CanActAfterBite, () => !IsStaminaTabConfirmationPending(Volatile.Read(ref staminaEmptyAt),
+                CanActAfterBite, () => !IsStaminaTabConfirmationPending(Volatile.Read(ref staminaRefillState),
                     Volatile.Read(ref confirmedStaminaTabAt), Stopwatch.GetTimestamp()),
                 (target, x, y) => FishingInput.TryMove(target, x, y, SafeMode),
                 coastOptions.MouseStepMilliseconds, cancellationToken,
@@ -368,12 +373,11 @@ internal sealed partial class WorkingSession
                 var navigationTabRecovery = navigationTabMissingSince.HasValue;
                 var patrolWarm = patrolStartedAt is { } patrolStarted &&
                     clock.Elapsed - patrolStarted >= NavigationTabWarmup;
-                var staminaAt = Volatile.Read(ref staminaEmptyAt);
                 var staminaTabConfirmationPending = IsStaminaTabConfirmationPending(
-                    staminaAt, confirmedStaminaTabAt, Stopwatch.GetTimestamp());
+                    Volatile.Read(ref staminaRefillState), confirmedStaminaTabAt, Stopwatch.GetTimestamp());
                 var footprintClaimDue = options.FootprintClaimEnabled &&
                     DateTime.Now >= nextFootprintClaimAt;
-                // 体力耗尽后两秒内持续确认 Tab；其余阶段沿用原有 Tab 采样条件。
+                // 补体力等待结束后两秒内持续确认 Tab；其余阶段沿用原有采样条件。
                 var checkNavigationTab = !SafeMode &&
                     (options.AutoPatrol &&
                         (staminaTabConfirmationPending ||
@@ -516,11 +520,12 @@ internal sealed partial class WorkingSession
                         $"{region.X},{region.Y} {region.Width}x{region.Height}");
                 }
                 var now = clock.Elapsed;
+                var staminaAt = Volatile.Read(ref staminaRefillState);
                 var tabConfirmationPendingForSnapshot = IsStaminaTabConfirmationPending(
                     staminaAt, confirmedStaminaTabAt, snapshot.CapturedAt);
                 // 窗口内的阴性样本只消费时间戳，不触发 Tab 缺失恢复流程。
                 if (tabConfirmationPendingForSnapshot && checkNavigationTab &&
-                    snapshot.CapturedAt >= staminaAt &&
+                    frame.CapturedContentTimestamp >= staminaAt &&
                     snapshot.NavigationTabCheckedAt > lastNavigationTabCheckedAt &&
                     snapshot.NavigationTabVisible is { } tabVisibleDuringStaminaCheck)
                 {
@@ -704,7 +709,9 @@ internal sealed partial class WorkingSession
                             ReleasePatrolMovement();
                         }
                     }
-                    else if (!tabConfirmationPendingForSnapshot)
+                    // 等检测结果期间可能刚发出 Z；在暂停输入前重新读状态。
+                    else if (ShouldHandleMissingNavigationTab(Volatile.Read(ref staminaRefillState),
+                                 confirmedStaminaTabAt, snapshot.CapturedAt))
                     {
                         if (!navigationTabMissingSince.HasValue)
                         {

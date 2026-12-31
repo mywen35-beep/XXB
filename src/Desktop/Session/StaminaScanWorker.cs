@@ -41,8 +41,9 @@ internal sealed class StaminaScanWorker : IDisposable
     private readonly Func<StaminaVisionOptions> getOptions;
     private readonly Func<bool> isSafeMode;
     private readonly InputActionGate? inputGate;
-    private readonly Func<CapturedFrame, bool, bool> refill;
+    private readonly Func<CapturedFrame, bool, bool> pressStamina;
     private readonly Func<CapturedFrame, StaminaVisionOptions, bool> detectStamina;
+    private readonly Action? onRefillKeyPressed;
     private readonly Action<bool>? onDetected;
     private readonly Action<Exception>? onError;
     private readonly StaminaScanTiming timing;
@@ -61,25 +62,27 @@ internal sealed class StaminaScanWorker : IDisposable
         Func<CapturedFrame?> latestFrame,
         Func<StaminaVisionOptions> getOptions,
         Func<bool> isSafeMode,
-        Func<CapturedFrame, bool, bool>? refill = null,
+        Func<CapturedFrame, bool, bool>? pressStamina = null,
         Func<CapturedFrame, StaminaVisionOptions, bool>? detectStamina = null,
         Action<bool>? onDetected = null,
         Action<Exception>? onError = null,
         StaminaScanTiming? timing = null,
         bool onDemand = false,
-        InputActionGate? inputGate = null)
+        InputActionGate? inputGate = null,
+        Action? onRefillKeyPressed = null)
     {
         this.latestFrame = latestFrame ?? throw new ArgumentNullException(nameof(latestFrame));
         this.getOptions = getOptions ?? throw new ArgumentNullException(nameof(getOptions));
         this.isSafeMode = isSafeMode ?? throw new ArgumentNullException(nameof(isSafeMode));
         this.inputGate = inputGate;
         this.detectStamina = detectStamina ?? DetectStamina;
+        this.onRefillKeyPressed = onRefillKeyPressed;
         this.onDetected = onDetected;
         this.onError = onError;
         this.timing = timing ?? StaminaScanTiming.Default;
         this.onDemand = onDemand;
         ValidateTiming(this.timing);
-        this.refill = refill ?? RefillStamina;
+        this.pressStamina = pressStamina ?? input.PressStamina;
         if (!onDemand)
         {
             try
@@ -343,9 +346,16 @@ internal sealed class StaminaScanWorker : IDisposable
         if (current is not { } frame || frame.Window != hit.Window || frame.ProcessId != hit.ProcessId)
             return false;
 
-        var sent = refill(frame, isSafeMode());
-        onDetected?.Invoke(sent);
-        return sent;
+        var completed = false;
+        try
+        {
+            completed = RefillStamina(frame, isSafeMode());
+            return completed;
+        }
+        finally
+        {
+            onDetected?.Invoke(completed);
+        }
     }
 
     private CapturedFrame? ScanAfterChop(StaminaVisionOptions options, long afterSequence)
@@ -446,10 +456,11 @@ internal sealed class StaminaScanWorker : IDisposable
 
         bool PressAndRelease()
         {
-            if (!input.PressStamina(frame, safeMode))
+            if (shutdown.IsCancellationRequested || !pressStamina(frame, safeMode))
                 return false;
             try
             {
+                onRefillKeyPressed?.Invoke();
                 return !shutdown.Token.WaitHandle.WaitOne(timing.RefillKeyDuration);
             }
             finally

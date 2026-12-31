@@ -40,8 +40,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
     private string houseFamilyAutomationStatus = "待启动";
     /// <summary>体力线程当前使用的轮询间隔（秒）；参数变化时据此重建线程。</summary>
     private int staminaIntervalSeconds;
-    /// <summary>最近一次检测到体力耗尽的时间戳（Stopwatch）。寻路时据此短暂停掉右下角 Tab 采样。</summary>
-    private long staminaEmptyAt;
+    /// <summary>补体力等待结束的时间戳；期间为 StaminaRefillInProgress，尚未补充为零。</summary>
+    private long staminaRefillState;
     private readonly object logsLock = new();
     private readonly object logWriteLock = new();
     private readonly List<LogEntry> logs = [];
@@ -1415,7 +1415,10 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 () => SafeMode || CalibrationRunning,
                 onDetected: inputSent =>
                 {
-                    Volatile.Write(ref staminaEmptyAt, Stopwatch.GetTimestamp());
+                    if (inputSent)
+                        Volatile.Write(ref staminaRefillState, Stopwatch.GetTimestamp());
+                    else
+                        Interlocked.CompareExchange(ref staminaRefillState, 0, StaminaRefillInProgress);
                     PostToUi(() =>
                     {
                         if (disposed)
@@ -1432,7 +1435,8 @@ internal sealed partial class WorkingSession : IWorkbenchSession, IDisposable
                 {
                     MonitoringInterval = TimeSpan.FromSeconds(intervalSeconds)
                 },
-                inputGate: fishingInputGate);
+                inputGate: fishingInputGate,
+                onRefillKeyPressed: () => Volatile.Write(ref staminaRefillState, StaminaRefillInProgress));
         }
     }
 

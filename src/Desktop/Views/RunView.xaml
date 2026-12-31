@@ -289,6 +289,11 @@
                                 <TextBlock Grid.Column="2" Text="棵" VerticalAlignment="Center"
                                            Style="{StaticResource Supporting}" Margin="6,0,0,0" />
                             </Grid>
+                            <controls:ToggleSwitch Content="拾取" Style="{StaticResource Switch}"
+                                                   IsChecked="{Binding WoodPickupEnabled, Mode=TwoWay}"
+                                                   IsEnabled="{Binding CanEditWood}"
+                                                   AutomationProperties.AutomationId="WoodPickupSwitch"
+                                                   ToolTip="每次砍伐并完成体力检查后搜索“拾取”提示，识别到后按住 F，时长见砍树参数页。" />
                         </StackPanel>
                         <StackPanel Visibility="{Binding IsCooking, Converter={StaticResource VisibleWhen}}">
                             <TextBlock Text="批量烹饪设置" Style="{StaticResource Supporting}" Margin="0,0,0,4" />

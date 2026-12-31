@@ -27,9 +27,6 @@
                                 <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WoodFields[13]}" />
                                 <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WoodFields[14]}" />
                                 <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WoodFields[3]}" />
-                                <controls:ToggleSwitch Content="拾取" Style="{StaticResource FishingSwitch}"
-                                                       IsChecked="{Binding WoodPickupEnabled, Mode=TwoWay}"
-                                                       ToolTip="每次砍伐并完成体力检查后搜索“拾取”提示，识别到后按住 F，时长见下方参数。" />
                                 <ContentControl Style="{StaticResource FishingFieldItem}" Content="{Binding WoodFields[16]}" />
                             </StackPanel>
                         </controls:FishingColumns.Left>

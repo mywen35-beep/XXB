@@ -1238,16 +1238,24 @@ public sealed class FishingBehaviorTests
     [Test]
     public void StaminaTabConfirmationEndsWhenTabAppearsOrTwoSecondsExpire()
     {
-        var staminaDetectedAt = Stopwatch.GetTimestamp();
-        var oneSecondLater = staminaDetectedAt + Stopwatch.Frequency;
-        var twoSecondsLater = staminaDetectedAt + Stopwatch.Frequency * 2;
+        var refillFinishedAt = Stopwatch.GetTimestamp();
+        var oneSecondLater = refillFinishedAt + Stopwatch.Frequency;
+        var twoSecondsLater = refillFinishedAt + Stopwatch.Frequency * 2;
 
+        Assert.That(WorkingSession.ShouldHandleMissingNavigationTab(
+            0, confirmedForStaminaAt: 0, now: refillFinishedAt), Is.True);
+        Assert.That(WorkingSession.ShouldHandleMissingNavigationTab(
+            WorkingSession.StaminaRefillInProgress, confirmedForStaminaAt: 0, now: refillFinishedAt), Is.False);
         Assert.That(WorkingSession.IsStaminaTabConfirmationPending(
-            staminaDetectedAt, confirmedForStaminaAt: 0, now: oneSecondLater), Is.True);
+            WorkingSession.StaminaRefillInProgress, confirmedForStaminaAt: 0, now: refillFinishedAt), Is.False);
         Assert.That(WorkingSession.IsStaminaTabConfirmationPending(
-            staminaDetectedAt, confirmedForStaminaAt: staminaDetectedAt, now: oneSecondLater), Is.False);
+            refillFinishedAt, confirmedForStaminaAt: 0, now: oneSecondLater), Is.True);
+        Assert.That(WorkingSession.ShouldHandleMissingNavigationTab(
+            refillFinishedAt, confirmedForStaminaAt: 0, now: oneSecondLater), Is.False);
         Assert.That(WorkingSession.IsStaminaTabConfirmationPending(
-            staminaDetectedAt, confirmedForStaminaAt: 0, now: twoSecondsLater), Is.False);
+            refillFinishedAt, confirmedForStaminaAt: refillFinishedAt, now: oneSecondLater), Is.False);
+        Assert.That(WorkingSession.ShouldHandleMissingNavigationTab(
+            refillFinishedAt, confirmedForStaminaAt: 0, now: twoSecondsLater), Is.True);
     }
 
     [TestCase(true, true)]
@@ -1515,6 +1523,44 @@ public sealed class FishingBehaviorTests
             Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(80)));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task StaminaWorkerNotifiesKeyPressBeforePostKeyDelayOnlyOnSuccess(bool keyAccepted)
+    {
+        var sequence = 0L;
+        var sentAt = 0L;
+        var notifiedAt = 0L;
+        var postKeyDelay = TimeSpan.FromMilliseconds(150);
+        var observed = new TaskCompletionSource<(bool Completed, long FinishedAt)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var worker = new StaminaScanWorker(
+            () => CreateWorkerFrame(Interlocked.Increment(ref sequence)),
+            () => new StaminaVisionOptions(),
+            () => false,
+            pressStamina: (_, _) =>
+            {
+                sentAt = Stopwatch.GetTimestamp();
+                return keyAccepted;
+            },
+            detectStamina: (_, _) => true,
+            onDetected: completed => observed.TrySetResult((completed, Stopwatch.GetTimestamp())),
+            timing: new StaminaScanTiming(TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(120),
+                TimeSpan.FromMilliseconds(10), TimeSpan.Zero) { RefillPostKeyDelay = postKeyDelay },
+            onRefillKeyPressed: () => notifiedAt = Stopwatch.GetTimestamp());
+
+        var result = await observed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.That(result.Completed, Is.EqualTo(keyAccepted));
+        if (keyAccepted)
+        {
+            Assert.That(notifiedAt, Is.GreaterThanOrEqualTo(sentAt));
+            Assert.That(Stopwatch.GetElapsedTime(notifiedAt, result.FinishedAt), Is.GreaterThanOrEqualTo(postKeyDelay));
+        }
+        else
+        {
+            Assert.That(notifiedAt, Is.Zero);
+        }
+    }
+
     [Test]
     public async Task StaminaWorkerWaitsForMonitoringIntervalAfterRefill()
     {
@@ -1526,17 +1572,18 @@ public sealed class FishingBehaviorTests
             () => CreateWorkerFrame(Interlocked.Increment(ref sequence)),
             () => new StaminaVisionOptions(),
             () => false,
-            (_, _) =>
-            {
-                Interlocked.Exchange(ref refillFinishedAt, Stopwatch.GetTimestamp());
-                return true;
-            },
-            (_, _) =>
+            pressStamina: (_, _) => true,
+            detectStamina: (_, _) =>
             {
                 var finishedAt = Interlocked.Read(ref refillFinishedAt);
                 if (finishedAt != 0)
                     nextDetection.TrySetResult(Stopwatch.GetElapsedTime(finishedAt));
                 return true;
+            },
+            onDetected: completed =>
+            {
+                if (completed)
+                    Interlocked.CompareExchange(ref refillFinishedAt, Stopwatch.GetTimestamp(), 0);
             },
             timing: new StaminaScanTiming(
                 monitoringInterval,
