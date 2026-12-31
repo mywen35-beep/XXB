@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -91,11 +90,8 @@ internal sealed class FriendlyDailyScreenshotPicker : Window
             return;
         }
 
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(new CroppedBitmap(source, new Int32Rect(left, top, width, height))));
-        using var bytes = new MemoryStream();
-        encoder.Save(bytes);
-        Png = bytes.ToArray();
+        var crop = new CroppedBitmap(source, new Int32Rect(left, top, width, height));
+        Png = FriendlyDailyImageSearch.EncodeScreenshot(crop, source.PixelWidth, source.PixelHeight);
         DialogResult = true;
     }
 

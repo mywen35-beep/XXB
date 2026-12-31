@@ -40,6 +40,8 @@ public sealed class RecognitionHistoryTests
     [TestCase("赤紅", "赤魟")]
     [TestCase("黄脚立1", "黄脚立")]
     [TestCase("红鲜", "红鲑")]
+    [TestCase("翡翠玫斑马鱼", "翡翠斑马鱼")]
+    [TestCase("彩石磅螃皱", "彩石鳑鲏")]
     public void Corrects_explicit_aliases_and_merges_existing_counts_using_bundled_catalog(
         string reading, string expected)
     {

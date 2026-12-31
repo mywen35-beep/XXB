@@ -30,7 +30,8 @@ internal sealed class FishingImageSearch : IDisposable
     private readonly int minimumScalePercent;
     private readonly int maximumScalePercent;
 
-    public FishingImageSearch(byte[] encoded, ImageSearchOptions options, bool useAlpha = true)
+    public FishingImageSearch(byte[] encoded, ImageSearchOptions options, bool useAlpha = true,
+        int? preferredScalePercent = null)
     {
         similarity = Math.Clamp(options.Similarity, 0, 100);
         minimumScalePercent = Math.Clamp(options.MinimumScalePercent,
@@ -52,11 +53,16 @@ internal sealed class FishingImageSearch : IDisposable
             var lowerBoundaryPercent = Math.Max(ScaleStepPercent,
                 (minimumScalePercent - 1) / ScaleStepPercent * ScaleStepPercent);
             var upperBoundaryPercent = (maximumScalePercent / ScaleStepPercent + 1) * ScaleStepPercent;
+            var preferredScales = preferredScalePercent is { } preferred
+                ? Enumerable.Range(preferred - 2, 5)
+                    .Where(percent => percent >= minimumScalePercent && percent <= maximumScalePercent)
+                : Enumerable.Empty<int>();
             var scalePercents = Enumerable.Range(minimumScalePercent,
                     maximumScalePercent - minimumScalePercent + 1)
                 .Where(percent => percent % ScaleStepPercent == 0)
                 .Append(minimumScalePercent)
                 .Append(maximumScalePercent)
+                .Concat(preferredScales)
                 // Keep the original-size fast probe even when the configured range excludes 100%.
                 .Append(100)
                 .Append(lowerBoundaryPercent)
@@ -146,6 +152,14 @@ internal sealed class FishingImageSearch : IDisposable
             var native = created.First(item => Math.Abs(item.Scale - 1) < 1e-7);
             if (!coarseSources.Contains(native))
                 coarseSources.Insert(0, native);
+            if (preferredScalePercent is { } preferredPercent)
+            {
+                // The preferred dimensions can deduplicate to a nearby scale on small templates.
+                var preferredSource = created.Where(item => IsScaleInRange(item.Scale))
+                    .MinBy(item => Math.Abs(item.Scale * 100 - preferredPercent));
+                if (preferredSource is not null && !coarseSources.Contains(preferredSource))
+                    coarseSources.Add(preferredSource);
+            }
 
             foreach (var variant in coarseSources)
                 if (Downsample(variant, CoarseScale) is { } coarseVariant)

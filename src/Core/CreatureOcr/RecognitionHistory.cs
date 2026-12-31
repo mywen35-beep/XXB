@@ -33,7 +33,8 @@ public sealed class RecognitionHistory(IReadOnlyDictionary<string, string> catal
         ["马口鱼帐"] = "马口鱼", ["阴明影钝鲈"] = "阴影钝鲈", ["花啾"] = "花鳅",
         ["彩石酵磅颤"] = "彩石鳑鲏", ["红纹鱼联"] = "红纹刺鳅",
         ["醍鱼"] = "鳀鱼", ["赤紅"] = "赤魟", ["黄脚立1"] = "黄脚立",
-        ["鱼鳄雀鳝"] = "鳄雀鳝", ["红鲜"] = "红鲑"
+        ["鱼鳄雀鳝"] = "鳄雀鳝", ["红鲜"] = "红鲑",
+        ["翡翠玫斑马鱼"] = "翡翠斑马鱼", ["彩石磅螃皱"] = "彩石鳑鲏"
     };
     private static readonly IReadOnlyDictionary<char, string> Confusions = new Dictionary<char, string>
     {

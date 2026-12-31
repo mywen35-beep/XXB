@@ -42,6 +42,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
     private const ushort ScanF = 0x21;
     private const int PierExitMaximumMisses = 5;
     private const int PierScrollNotchCount = 5;
+    private const int PierRescueFallbackClickCount = 3;
     private const double PierScrollReferenceX = 450;
     private const double PierScrollReferenceY = 680;
     private static readonly TimeSpan FramePollInterval = TimeSpan.FromMilliseconds(20);
@@ -131,9 +132,11 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         try
         {
             Report("正在准备识别图片");
-            using var houseSearch = new FishingImageSearch(
-                File.ReadAllBytes(HouseFamilyAutomationCatalog.AssetPath("家装.png")),
-                new ImageSearchOptions());
+            var isLocationReset = family is null;
+            var housePath = HouseFamilyAutomationCatalog.AssetPath("家装.png");
+            var promptPath = HouseFamilyAutomationCatalog.AssetPath("F.png");
+            using var houseSearch = isLocationReset ? null : new FishingImageSearch(
+                File.ReadAllBytes(housePath), new ImageSearchOptions());
 
             if (family == HouseFamilyAutomationCatalog.PierDestination)
             {
@@ -148,7 +151,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
                     new ImageSearchOptions());
 
                 if (await RunPierAutomationAsync(
-                        houseSearch, exitSearch, rescueSearch, entranceSearch, afterSequence, cancellationToken)
+                        houseSearch!, exitSearch, rescueSearch, entranceSearch, afterSequence, cancellationToken)
                     .ConfigureAwait(false))
                     Report("已完成");
                 return;
@@ -156,13 +159,15 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
 
             using var familySearch = family is null ? null : new FishingImageSearch(
                 File.ReadAllBytes(HouseFamilyAutomationCatalog.FamilyAssetPath(family)), new ImageSearchOptions());
-            using var fSearch = new FishingImageSearch(
-                File.ReadAllBytes(HouseFamilyAutomationCatalog.AssetPath("F.png")),
-                new ImageSearchOptions());
+            using var fSearch = isLocationReset ? null : new FishingImageSearch(
+                File.ReadAllBytes(promptPath), new ImageSearchOptions());
+            using var resetHouse = isLocationReset ? FriendlyDailyImageSearch.BuiltIn(housePath, 80) : null;
+            using var resetPrompt = isLocationReset ? FriendlyDailyImageSearch.BuiltIn(promptPath, 80) : null;
 
             Report("正在搜索家装");
             var (houseFrame, houseHit) = await FindMatchAsync(
-                houseSearch, HouseDecorationRegion, "正在搜索家装", afterSequence,
+                resetHouse is not null ? resetHouse.Find : houseSearch!.Find,
+                HouseDecorationRegion, "正在搜索家装", afterSequence,
                 sendEscapeOnMiss: true, holdS: false, cancellationToken).ConfigureAwait(false);
             var clickedHouse = await ClickMatchAsync(
                 houseFrame, houseHit, "等待目标窗口前台", cancellationToken).ConfigureAwait(false);
@@ -173,13 +178,12 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
                 Report($"正在搜索{family}");
                 var familyFrame = await WaitForNextFrameAsync(clickedHouse.Sequence, cancellationToken).ConfigureAwait(false);
                 var (matchedFamilyFrame, familyHit) = await FindMatchAsync(
-                    familySearch, FamilyRegion, $"正在搜索{family}", familyFrame.Sequence,
+                    familySearch.Find, FamilyRegion, $"正在搜索{family}", familyFrame.Sequence,
                     sendEscapeOnMiss: false, holdS: false, cancellationToken).ConfigureAwait(false);
                 clickedSelection = await ClickMatchAsync(
                     matchedFamilyFrame, familyHit, "等待目标窗口前台", cancellationToken).ConfigureAwait(false);
             }
 
-            var isLocationReset = family is null;
             var clickedFirstPoint = await ClickTransferPointAsync(clickedSelection, 1740, 1000,
                 FamilySelectionDelay, "第一个", isLocationReset, cancellationToken).ConfigureAwait(false);
             var clickedSecondPoint = await ClickTransferPointAsync(clickedFirstPoint, 1152, 680,
@@ -189,7 +193,8 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
             var fStartFrame = await WaitForNextFrameAsync(clickedSecondPoint.Sequence, cancellationToken)
                 .ConfigureAwait(false);
             var (fFrame, _) = await FindMatchAsync(
-                fSearch, FRegion, "按住 S 搜索 F", fStartFrame.Sequence,
+                resetPrompt is not null ? resetPrompt.Find : fSearch!.Find,
+                FRegion, "按住 S 搜索 F", fStartFrame.Sequence,
                 sendEscapeOnMiss: false, holdS: true, cancellationToken).ConfigureAwait(false);
 
             ReleaseKey(ScanS);
@@ -335,7 +340,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
         {
             Report("正在搜索家装");
             var (houseFrame, _) = await FindMatchAsync(
-                houseSearch, HouseDecorationRegion, "正在搜索家装", afterSequence,
+                houseSearch.Find, HouseDecorationRegion, "正在搜索家装", afterSequence,
                 sendEscapeOnMiss: true, holdS: false, cancellationToken).ConfigureAwait(false);
             var scrolledHouse = await ScrollDownAtReferencePointAsync(
                 houseFrame, PierScrollReferenceX, PierScrollReferenceY,
@@ -347,7 +352,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
             {
                 Report("正在搜索脱离");
                 (exitFrame, exitHit) = await FindMatchAsync(
-                    exitSearch, WindowRegion.Full, "正在搜索脱离", scrolledHouse.Sequence,
+                    exitSearch.Find, WindowRegion.Full, "正在搜索脱离", scrolledHouse.Sequence,
                     sendEscapeOnMiss: false, holdS: false, cancellationToken,
                     timeout: PierExitSearchTimeout).ConfigureAwait(false);
             }
@@ -364,7 +369,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
             {
                 Report("正在重新确认脱离");
                 (exitFrame, exitHit) = await FindMatchAsync(
-                    exitSearch, WindowRegion.Full, "正在重新确认脱离", exitFrame.Sequence,
+                    exitSearch.Find, WindowRegion.Full, "正在重新确认脱离", exitFrame.Sequence,
                     sendEscapeOnMiss: false, holdS: false, cancellationToken,
                     timeout: PierExitSearchTimeout).ConfigureAwait(false);
             }
@@ -383,12 +388,15 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
 
             Report("正在搜索救援");
             var (rescueFrame, rescueHit) = await FindMatchAsync(
-                rescueSearch, PierDialogRegion, "正在搜索救援", clickedExit.Sequence,
+                rescueSearch.Find, PierDialogRegion, "正在搜索救援", clickedExit.Sequence,
                 sendEscapeOnMiss: false, holdS: false, cancellationToken,
                 onMissAsync: async (frame, searchToken) =>
                 {
-                    await ClickPointAsync(
-                        frame, 1376, 564, "等待目标窗口前台", searchToken).ConfigureAwait(false);
+                    for (var click = 0; click < PierRescueFallbackClickCount; click++)
+                    {
+                        frame = await ClickPointAsync(
+                            frame, 1376, 564, "等待目标窗口前台", searchToken).ConfigureAwait(false);
+                    }
                     await Task.Delay(PierDialogRetryInterval, searchToken).ConfigureAwait(false);
                 }).ConfigureAwait(false);
 
@@ -404,7 +412,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
 
             Report("正在搜索入口");
             var (entranceFrame, entranceHit) = await FindMatchAsync(
-                entranceSearch, PierDialogRegion, "正在搜索入口", secondRescueClick.Sequence,
+                entranceSearch.Find, PierDialogRegion, "正在搜索入口", secondRescueClick.Sequence,
                 sendEscapeOnMiss: false, holdS: false, cancellationToken,
                 onMissAsync: async (frame, searchToken) =>
                 {
@@ -429,7 +437,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
     }
 
     private async Task<(CapturedFrame Frame, ImageSearchHit Hit)> FindMatchAsync(
-        FishingImageSearch search,
+        Func<Mat, WindowRegion, CapturedFrame, CancellationToken, ImageSearchHit?> find,
         WindowRegion region,
         string stage,
         long afterSequence,
@@ -475,7 +483,7 @@ internal sealed class HouseFamilyAutomationWorker : IDisposable
 
                 using var image = FishingVision.NativeImage(frame);
                 ThrowIfSearchTimedOut();
-                var hit = search.Find(image, region, frame, searchToken);
+                var hit = find(image, region, frame, searchToken);
                 ThrowIfSearchTimedOut();
                 if (hit is { } match)
                     return (frame, match);

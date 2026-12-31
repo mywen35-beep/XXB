@@ -115,7 +115,7 @@ internal sealed record FriendlyDailyTiming
     public TimeSpan SpecialResourceCheck { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan SpecialClickInterval { get; init; } = TimeSpan.FromMilliseconds(300);
     public TimeSpan TrafficQuizConfirmDelay { get; init; } = TimeSpan.FromMilliseconds(700);
-    public TimeSpan KnowledgeQuizAnswerInterval { get; init; } = TimeSpan.FromMilliseconds(2000);
+    public TimeSpan KnowledgeQuizAnswerInterval { get; init; } = TimeSpan.FromSeconds(4);
     public TimeSpan ExpeditionScreenshotSearch { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ExpeditionScreenshotConfirmation { get; init; } = TimeSpan.FromMilliseconds(500);
     public TimeSpan FramePoll { get; init; } = TimeSpan.FromMilliseconds(25);
@@ -132,7 +132,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     private enum MenuChoice { Chat, Gift, DollExchange, StoneGuess, TrafficQuiz, Expedition, HatPurchase, KnowledgeQuiz }
 
     private static readonly string[] TrafficQuizKeywords =
-        ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向", "决斗", "工作中", "哈佩诺"];
+        ["氛围灯", "代驾", "车顶", "拍下来", "挤", "砸向", "决斗", "工作中", "哈佩诺", "暴力", "撞开"];
     private static readonly FriendlyDailyPoint[] KnowledgeQuizAnswers = [new(1540, 600), new(1540, 700), new(1540, 810)];
 
     private readonly FriendlyDailyTiming timing = timing ?? new();
@@ -879,25 +879,31 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
 
     private async Task RunKnowledgeQuizAsync(string name, string step, CancellationToken ct)
     {
+        const int clicksPerAnswer = 3;
         using var keys = BeginKeys(name, ct, watchPromptReturn: true);
         var earliestAnswer = 0L;
         for (var i = 0; i < KnowledgeQuizAnswers.Length; i++)
         {
             phase($"{name}：{step} · 尝试 {(char)('A' + i)} 答案");
+            var answerClicks = 0;
             while (true)
             {
                 var scan = await keys.NextAsync(ct);
                 if (keys.PromptReturned)
                     return;
                 var frame = scan.Frame;
-                if (frame.CapturedContentTimestamp >= earliestAnswer && game.HasKnowledgeQuizQuestion(frame, ct) &&
-                    await TryActAsync(frame, FriendlyDailyAction.Click, KnowledgeQuizAnswers[i], ct))
+                if (answerClicks == 0 &&
+                    (frame.CapturedContentTimestamp < earliestAnswer || !game.HasKnowledgeQuizQuestion(frame, ct)))
+                {
+                    await AdvanceDialogueFrameAsync(scan, ct, IsKnowledgeQuizDialogueOption);
+                    continue;
+                }
+                if (await TryActAsync(frame, FriendlyDailyAction.Click, KnowledgeQuizAnswers[i], ct,
+                        settle: answerClicks == clicksPerAnswer - 1) && ++answerClicks == clicksPerAnswer)
                 {
                     earliestAnswer = After(timing.KnowledgeQuizAnswerInterval);
                     break;
                 }
-                if (scan.SpaceVisible)
-                    await scan.SendAsync(FriendlyDailyAction.Space, ct);
             }
         }
 
@@ -909,11 +915,14 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 var scan = await keys.NextAsync(token);
                 if (keys.PromptReturned)
                     return true;
-                if (scan.SpaceVisible)
-                    await scan.SendAsync(FriendlyDailyAction.Space, token);
+                await AdvanceDialogueFrameAsync(scan, token, IsKnowledgeQuizDialogueOption);
             }
         }, ct);
     }
+
+    private static bool IsKnowledgeQuizDialogueOption(FriendlyDailyText text) =>
+        !FriendlyDailyGame.KnowledgeQuizQuestionArea.Contains(text.Center.X, text.Center.Y) ||
+        !FriendlyDailyGame.MatchesKnowledgeQuizQuestion(text.Text);
 
     private async Task SelectTrafficQuizAnswerAsync(string name, string step, CancellationToken ct)
     {
@@ -1004,14 +1013,17 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                     await TryActAsync(frame, FriendlyDailyAction.Click, closePoint, ct))
                     return outcome;
             }
-            if (scan.SpaceVisible)
+            if (stoneGuess)
+                await AdvanceDialogueFrameAsync(scan, ct);
+            else if (scan.SpaceVisible)
                 await scan.SendAsync(FriendlyDailyAction.Space, ct);
         }
 
         if (stoneGuess)
         {
             phase($"{name}：猜石开石");
-            await ClickAfterIntervalAsync(name, step, keys, new(770, 615), timing.SpecialClickInterval, ct);
+            await ClickAfterIntervalAsync(name, step, keys, new(770, 615), timing.SpecialClickInterval, ct,
+                advanceDialogue: true);
             if (!keys.PromptReturned)
                 await OpenStoneResultAsync(name, step, keys, ct);
         }
@@ -1025,7 +1037,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
     }
 
     private Task ClickAfterIntervalAsync(string name, string step, KeyWindow keys, FriendlyDailyPoint point,
-        TimeSpan interval, CancellationToken ct)
+        TimeSpan interval, CancellationToken ct, bool advanceDialogue = false)
     {
         var readyAt = After(interval);
         return WithinAsync(timing.InputWait, $"{name}：无法在目标窗口执行{step}", async token =>
@@ -1036,7 +1048,9 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 if (keys.PromptReturned || (scan.Frame.CapturedContentTimestamp >= readyAt &&
                     await TryActAsync(scan.Frame, FriendlyDailyAction.Click, point, token)))
                     return true;
-                if (scan.SpaceVisible)
+                if (advanceDialogue)
+                    await AdvanceDialogueFrameAsync(scan, token);
+                else if (scan.SpaceVisible)
                     await scan.SendAsync(FriendlyDailyAction.Space, token);
             }
         }, ct);
@@ -1078,8 +1092,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
             }
             if (clicks == 0)
                 target = null;
-            if (scan.SpaceVisible)
-                await scan.SendAsync(FriendlyDailyAction.Space, ct);
+            await AdvanceDialogueFrameAsync(scan, ct);
         }
 
         phase($"{name}：推进{step}对话 · 等待友邻提示返回");
@@ -1090,12 +1103,7 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
                 var scan = await keys.NextAsync(token);
                 if (keys.PromptReturned)
                     return true;
-                if (!scan.SpaceVisible)
-                    continue;
-                if (First(game.ReadText(scan.Frame, prompt: false, token)) is { } text)
-                    await TryActAsync(scan.Frame, FriendlyDailyAction.Click, text.Center, token);
-                else
-                    await scan.SendAsync(FriendlyDailyAction.Space, token);
+                await AdvanceDialogueFrameAsync(scan, token);
             }
         }, ct);
     }
@@ -1123,15 +1131,24 @@ internal sealed class FriendlyDailyWorker(IFriendlyDailyGame game, Action<string
         {
             while (scan.SpaceVisible)
             {
-                var frame = scan.Frame;
-                if (First(game.ReadText(frame, prompt: false, token)) is { } text)
-                    await TryActAsync(frame, FriendlyDailyAction.Click, text.Center, token);
-                else
-                    await scan.SendAsync(FriendlyDailyAction.Space, token);
+                await AdvanceDialogueFrameAsync(scan, token);
                 scan = await keys.NextAsync(token);
             }
             return true;
         }, ct);
+    }
+
+    private async Task AdvanceDialogueFrameAsync(KeyFrame scan, CancellationToken ct,
+        Func<FriendlyDailyText, bool>? isDialogueOption = null)
+    {
+        if (!scan.SpaceVisible)
+            return;
+
+        var options = game.ReadText(scan.Frame, prompt: false, ct);
+        if (First(isDialogueOption is null ? options : options.Where(isDialogueOption)) is { } text)
+            await TryActAsync(scan.Frame, FriendlyDailyAction.Click, text.Center, ct);
+        else
+            await scan.SendAsync(FriendlyDailyAction.Space, ct);
     }
 
     private async Task<int?> RunExpeditionAsync(string name, string step, CancellationToken ct)

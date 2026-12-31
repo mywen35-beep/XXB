@@ -1,7 +1,6 @@
 using System.IO;
 using OpenCvSharp;
 using XXB.Core.Abstractions;
-using XXB.Core.Fishing;
 using XXB.Windows.Inference;
 
 namespace XXB.Desktop.Session;
@@ -15,16 +14,10 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
     internal static readonly WindowRegion HouseMarkerArea = WindowRegion.FromEdges(500, 300, 1300, 800);
     internal static readonly WindowRegion ChatCheckArea = WindowRegion.FromEdges(1634, 648, 1678, 693);
     internal static readonly WindowRegion GiftCheckArea = WindowRegion.FromEdges(1643, 705, 1678, 733);
-    private static readonly ImageSearchOptions MapImageOptions = new(Similarity: 85)
-    {
-        MinimumScalePercent = 70,
-        MaximumScalePercent = 115
-    };
-
     private readonly FriendlyDailyGame game;
-    private readonly FishingImageSearch escape;
-    private readonly FishingImageSearch? houseMarker;
-    private readonly Dictionary<string, FishingImageSearch> portraits = new(StringComparer.Ordinal);
+    private readonly FriendlyDailyImageSearch escape;
+    private readonly FriendlyDailyImageSearch? houseMarker;
+    private readonly Dictionary<string, FriendlyDailyImageSearch> portraits = new(StringComparer.Ordinal);
     private readonly Mat? checkMask;
     private readonly List<IDisposable> resources = [];
 
@@ -72,25 +65,21 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
 
     public CapturedFrame? LatestFrame => game.LatestFrame;
 
-    internal static FishingImageSearch CreateEscapeSearch(string assets) =>
-        new(File.ReadAllBytes(Path.Combine(assets, "map-esc.png")), MapImageOptions);
+    internal static FriendlyDailyImageSearch CreateEscapeSearch(string assets) =>
+        FriendlyDailyImageSearch.BuiltIn(Path.Combine(assets, "map-esc.png"), 85);
 
-    internal static FishingImageSearch CreatePortraitSearch(string assets, string name) =>
-        new(File.ReadAllBytes(name == FriendlyDailyNeighbor.KnowledgeQuizNeighbor
+    internal static FriendlyDailyImageSearch CreatePortraitSearch(string assets, string name) =>
+        FriendlyDailyImageSearch.BuiltIn(name == FriendlyDailyNeighbor.KnowledgeQuizNeighbor
             ? Path.Combine(assets, "moersi-portrait.png")
-            : HouseFamilyAutomationCatalog.FamilyAssetPath(name)), MapImageOptions);
+            : HouseFamilyAutomationCatalog.FamilyAssetPath(name), 85);
 
-    internal static FishingImageSearch CreateHouseMarkerSearch(string assets) =>
-        new(File.ReadAllBytes(Path.Combine(assets, "map-house.png")), new ImageSearchOptions(Similarity: 90)
-        {
-            MinimumScalePercent = 50,
-            MaximumScalePercent = 125
-        });
+    internal static FriendlyDailyImageSearch CreateHouseMarkerSearch(string assets) =>
+        FriendlyDailyImageSearch.BuiltIn(Path.Combine(assets, "map-house.png"), 90);
 
     public bool HasHouseMarker(CapturedFrame frame, CancellationToken ct) =>
         houseMarker is not null && HasHouseMarker(frame, houseMarker, ct);
 
-    internal static bool HasHouseMarker(CapturedFrame frame, FishingImageSearch search, CancellationToken ct)
+    internal static bool HasHouseMarker(CapturedFrame frame, FriendlyDailyImageSearch search, CancellationToken ct)
     {
         using var native = FishingVision.NativeImage(frame);
         return search.Find(native, HouseMarkerArea, frame, ct).HasValue;
@@ -105,7 +94,7 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
     internal FriendlyDailyPreludeRoute ReadPreludeRoute(CapturedFrame frame, CancellationToken ct) =>
         ReadPreludeRoute(frame, escape, ct);
 
-    internal static FriendlyDailyPreludeRoute ReadPreludeRoute(CapturedFrame frame, FishingImageSearch escape,
+    internal static FriendlyDailyPreludeRoute ReadPreludeRoute(CapturedFrame frame, FriendlyDailyImageSearch escape,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -115,7 +104,7 @@ internal sealed class FriendlyDailyReviewGame : IFriendlyDailyReviewGame, IDispo
             ? FriendlyDailyPreludeRoute.ResetWaypoint : FriendlyDailyPreludeRoute.Interact;
     }
 
-    private static bool HasEscapeHint(CapturedFrame frame, FishingImageSearch escape,
+    private static bool HasEscapeHint(CapturedFrame frame, FriendlyDailyImageSearch escape,
         WindowRegion area, CancellationToken ct)
     {
         using var native = FishingVision.NativeImage(frame);

@@ -54,17 +54,17 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
     private readonly List<IDisposable> resources = [];
     private readonly HsvOcr dialogueOcr;
     private readonly HsvOcr promptOcr;
-    private readonly FishingImageSearch heart;
-    private readonly FishingImageSearch fullHeart;
-    private readonly FishingImageSearch dialogue;
+    private readonly FriendlyDailyImageSearch heart;
+    private readonly FriendlyDailyImageSearch fullHeart;
+    private readonly FriendlyDailyImageSearch dialogue;
     private readonly WindowRegion dialogueRegion;
-    private readonly FishingImageSearch giftListClose;
-    private readonly FishingImageSearch? navigationSpace;
-    private readonly FishingImageSearch? dollExchangeClose;
-    private readonly FishingImageSearch? specialResourceMissing;
-    private readonly FishingImageSearch? stoneResult;
-    private readonly FishingImageSearch[]? expeditionScreenshots;
-    private readonly Dictionary<string, FishingImageSearch> gifts = new(StringComparer.Ordinal);
+    private readonly FriendlyDailyImageSearch giftListClose;
+    private readonly FriendlyDailyImageSearch? navigationSpace;
+    private readonly FriendlyDailyImageSearch? dollExchangeClose;
+    private readonly FriendlyDailyImageSearch? specialResourceMissing;
+    private readonly FriendlyDailyImageSearch? stoneResult;
+    private readonly FriendlyDailyImageSearch[]? expeditionScreenshots;
+    private readonly Dictionary<string, FriendlyDailyImageSearch> gifts = new(StringComparer.Ordinal);
     private (nint Window, uint Process)? target;
 
     public FriendlyDailyGame(Func<CapturedFrame?> latest, Func<bool> safeMode,
@@ -77,13 +77,12 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         this.dialogueRegion = dialogueRegion ?? ReelDefaults.NewCatchDialogueRegion;
         var assets = Path.Combine(AppContext.BaseDirectory, "assets");
         var friendlyAssets = Path.Combine(assets, "friendly-daily");
-        var heartOptions = new ImageSearchOptions(Similarity: 75);
         try
         {
-            heart = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "friendly-daily", "心瓶.png")), heartOptions));
-            fullHeart = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "friendly-daily", "满心瓶.png")), heartOptions));
-            dialogue = Own(new FishingImageSearch(File.ReadAllBytes(Path.Combine(assets, "templates", "new_catch_dialogue.png")),
-                ReelDefaults.ImageSearch(FishingImageSlot.NewCatchDialogue)));
+            heart = Own(FriendlyDailyImageSearch.BuiltIn(Path.Combine(friendlyAssets, "心瓶.png"), 75));
+            fullHeart = Own(FriendlyDailyImageSearch.BuiltIn(Path.Combine(friendlyAssets, "满心瓶.png"), 75));
+            dialogue = Own(FriendlyDailyImageSearch.BuiltIn(Path.Combine(assets, "templates", "new_catch_dialogue.png"),
+                ReelDefaults.ImageSearch(FishingImageSlot.NewCatchDialogue).Similarity));
             giftListClose = Own(CreateGiftListCloseSearch(friendlyAssets));
             if (navigate)
                 navigationSpace = Own(CreateNavigationSpaceSearch(friendlyAssets));
@@ -95,22 +94,10 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
                 stoneResult = Own(CreateSpecialSearch(friendlyAssets, FriendlyDailyImage.StoneResult));
             if (expeditionTemplates is not null)
                 expeditionScreenshots = expeditionTemplates.Select((image, index) =>
-                {
-                    try { return Own(CreateScreenshotSearch(image)); }
-                    catch (Exception error) when (error is InvalidDataException or OpenCVException)
-                    {
-                        var label = FriendlyDailyExpeditionScreenshots.GetLabel(index + 1);
-                        throw new InvalidDataException($"萨飞里：{label}截图无法匹配，请重新截图。", error);
-                    }
-                }).ToArray();
+                    Own(CreateScreenshotSearch(image, $"萨飞里：{FriendlyDailyExpeditionScreenshots.GetLabel(index + 1)}")))
+                    .ToArray();
             foreach (var (name, image) in giftTemplates)
-            {
-                try { gifts.Add(name, Own(CreateScreenshotSearch(image))); }
-                catch (Exception error) when (error is InvalidDataException or OpenCVException)
-                {
-                    throw new InvalidDataException($"{name}：礼物截图无法匹配，请重新截图。", error);
-                }
-            }
+                gifts.Add(name, Own(CreateScreenshotSearch(image, $"{name}：礼物")));
             var model = Path.Combine(assets, "ocr");
             dialogueOcr = Own(new HsvOcr(model));
             promptOcr = Own(new HsvOcr(model));
@@ -129,19 +116,16 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
         }
     }
 
-    internal static FishingImageSearch CreateScreenshotSearch(byte[] image) =>
-        new(image, new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 95, MaximumScalePercent = 105 },
-            useAlpha: false);
+    internal static FriendlyDailyImageSearch CreateScreenshotSearch(byte[] image, string? label = null) =>
+        FriendlyDailyImageSearch.Screenshot(image, label);
 
-    internal static FishingImageSearch CreateGiftListCloseSearch(string directory) =>
-        new(File.ReadAllBytes(Path.Combine(directory, "gift-list-close.png")),
-            new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 70, MaximumScalePercent = 125 });
+    internal static FriendlyDailyImageSearch CreateGiftListCloseSearch(string directory) =>
+        FriendlyDailyImageSearch.BuiltIn(Path.Combine(directory, "gift-list-close.png"), 90);
 
-    internal static FishingImageSearch CreateNavigationSpaceSearch(string directory) =>
-        new(File.ReadAllBytes(Path.Combine(directory, "navigation-space.png")),
-            new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 50, MaximumScalePercent = 125 });
+    internal static FriendlyDailyImageSearch CreateNavigationSpaceSearch(string directory) =>
+        FriendlyDailyImageSearch.BuiltIn(Path.Combine(directory, "navigation-space.png"), 90);
 
-    internal static FishingImageSearch CreateSpecialSearch(string directory, FriendlyDailyImage image)
+    internal static FriendlyDailyImageSearch CreateSpecialSearch(string directory, FriendlyDailyImage image)
     {
         var file = image switch
         {
@@ -150,8 +134,7 @@ internal sealed class FriendlyDailyGame : IFriendlyDailyGame, IDisposable
             FriendlyDailyImage.StoneResult => "stone-result.png",
             _ => throw new ArgumentOutOfRangeException(nameof(image))
         };
-        return new(File.ReadAllBytes(Path.Combine(directory, file)),
-            new ImageSearchOptions(Similarity: 90) { MinimumScalePercent = 50, MaximumScalePercent = 125 });
+        return FriendlyDailyImageSearch.BuiltIn(Path.Combine(directory, file), 90);
     }
 
     public CapturedFrame? LatestFrame =>

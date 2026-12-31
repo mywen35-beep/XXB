@@ -1647,12 +1647,13 @@ public sealed class FriendlyDailyTests
         Assert.That(report.GetRows().Single().Special, Does.Contain("未完成"));
     }
 
-    [TestCase("好运", 2, false)]
-    [TestCase("猜石", 0, false)]
-    [TestCase("好运猜石", 0, true)]
-    [TestCase("换玩偶", 0, false)]
+    [TestCase("好运", 2, false, false)]
+    [TestCase("猜石", 0, false, false)]
+    [TestCase("猜石", 0, false, true)]
+    [TestCase("好运猜石", 0, true, false)]
+    [TestCase("换玩偶", 0, false, false)]
     public async Task StoneGuessHandlesShortageNormalFlowAndChatFallback(
-        string menuText, int missingStoneHits, bool textFirst)
+        string menuText, int missingStoneHits, bool textFirst, bool withDialogueChoices)
     {
         const string name = "热贝尔";
         FriendlyDailyNeighbor[] neighbors = [new(name, Special: true)];
@@ -1664,7 +1665,9 @@ public sealed class FriendlyDailyTests
         {
             SpecialMenuText = menuText,
             IsStoneMissing = () => ++missingReads <= missingStoneHits,
-            ShowDialogueMarker = scene => scene is Scene.DollExchange or Scene.StoneReveal or Scene.Dialogue,
+            ShowDialogueMarker = scene => scene is Scene.DollExchange or Scene.StoneReveal or Scene.Dialogue ||
+                (withDialogueChoices && scene == Scene.StoneResult),
+            ShowSpecialDialogueChoices = withDialogueChoices,
             StoneRevealBeforeResult = textFirst,
             RejectSecondStoneClickOnce = true,
             DialogueSpacesRequired = 2
@@ -1692,7 +1695,8 @@ public sealed class FriendlyDailyTests
         }
 
         Assert.That(menu.Point, Is.EqualTo(new FriendlyDailyPoint(1420, 260)));
-        var panel = inputs.Where(x => x.At == Scene.DollExchange && x.Action == FriendlyDailyAction.Click).ToArray();
+        var panel = inputs.Where(x => x.At == Scene.DollExchange && x.Action == FriendlyDailyAction.Click &&
+            x.Point != Game.SpecialDialogueTop).ToArray();
         if (missingStoneHits > 0)
         {
             Assert.That(panel.Select(x => x.Point), Is.EqualTo(new[] { new FriendlyDailyPoint(1832, 35) }));
@@ -1710,12 +1714,20 @@ public sealed class FriendlyDailyTests
         Assert.That(Stopwatch.GetElapsedTime(panel[0].Time, panel[1].Time), Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(300)));
         Assert.That(inputs.Any(x => x.At == Scene.DollExchange && x.Action == FriendlyDailyAction.Space &&
             x.Time > panel[0].Time && x.Time < panel[1].Time), Is.True);
+        if (withDialogueChoices)
+        {
+            var choices = inputs.Where(x => x.Action == FriendlyDailyAction.Click && x.Point == Game.SpecialDialogueTop).ToArray();
+            Assert.That(choices.Select(x => x.At), Is.EqualTo(new[]
+                { Scene.DollIntro, Scene.DollExchange, Scene.DollExchange, Scene.StoneResult, Scene.StoneReveal }));
+            Assert.That(choices[1].Time, Is.LessThan(panel[0].Time));
+            Assert.That(choices[2].Time, Is.InRange(panel[0].Time, panel[1].Time));
+        }
         Assert.That(game.StoneIntroPromptReads, Is.Positive);
         Assert.That(game.StoneFinishPromptReads, Is.EqualTo(3));
         Assert.That(game.StoneResultSearches, Has.Count.EqualTo(textFirst ? 1 : 3));
         Assert.That(game.StoneRevealSearches.Take(game.StoneResultSearches.Count), Is.EqualTo(game.StoneResultSearches));
         var stoneClicks = inputs.Where(x => x.At is Scene.StoneResult or Scene.StoneReveal &&
-            x.Action == FriendlyDailyAction.Click).Select(x => x.Point);
+            x.Action == FriendlyDailyAction.Click && x.Point != Game.SpecialDialogueTop).Select(x => x.Point);
         var textClicks = Enumerable.Repeat(Game.StoneRevealPoint, 3);
         Assert.That(stoneClicks, Is.EqualTo(textFirst ? textClicks :
             Enumerable.Repeat(new FriendlyDailyPoint(930, 240), 3).Concat(textClicks)));
@@ -1796,6 +1808,8 @@ public sealed class FriendlyDailyTests
     [TestCase("交通", "来一场决斗")]
     [TestCase("交通", "我正在工作中")]
     [TestCase("交通", "问问哈佩诺")]
+    [TestCase("交通", "不要使用暴力")]
+    [TestCase("交通", "把它撞开")]
     [TestCase("问答", null)]
     [TestCase("换玩偶", null)]
     public async Task TrafficQuizUsesSharedPreludeAndSelectsOneMatchingAnswerOrFallsBack(string menuText, string? singleAnswer)
@@ -1937,15 +1951,22 @@ public sealed class FriendlyDailyTests
         Assert.That(report.GetRows().Single().Special, Is.EqualTo("买帽子\n开启 · 未完成"));
     }
 
-    [TestCase("试试知识挑战")]
-    [TestCase("参加问答")]
-    public async Task KnowledgeQuizSkipsHeartAndUsesThreeFreshQuestionsWhileAdvancingDialogue(string menuText)
+    [TestCase("试试知识挑战", false, false)]
+    [TestCase("参加问答", true, false)]
+    [TestCase("参加问答", true, true)]
+    public async Task KnowledgeQuizSkipsHeartAndTripleClicksEachAnswerWhileAdvancingDialogue(string menuText,
+        bool withDialogueChoices, bool rejectSecondClick)
     {
         const string name = "墨尔斯";
         FriendlyDailyNeighbor[] neighbors = [new(name, Chat: true, Gift: true, Special: true)];
         var report = new FriendlyDailyRunReport(neighbors);
         var completed = new List<string>();
-        var game = new Game([name]) { SpecialMenuText = menuText };
+        var game = new Game([name])
+        {
+            SpecialMenuText = menuText,
+            ShowSpecialDialogueChoices = withDialogueChoices,
+            RejectSecondKnowledgeQuizClickOnce = rejectSecondClick
+        };
         var timing = Fast with
         {
             KnowledgeQuizAnswerInterval = TimeSpan.FromMilliseconds(90),
@@ -1963,19 +1984,40 @@ public sealed class FriendlyDailyTests
         Assert.That(inputs.Any(input => input is { At: Scene.KnowledgeQuizIntro, Action: FriendlyDailyAction.Space }), Is.True);
         Assert.That(inputs.Single(input => input is { At: Scene.Menu, Action: FriendlyDailyAction.Click }).Point,
             Is.EqualTo(new FriendlyDailyPoint(1420, 260)));
-        var clicks = inputs.Where(input => input is { At: Scene.KnowledgeQuiz, Action: FriendlyDailyAction.Click }).ToArray();
-        Assert.That(clicks.Select(input => input.Point), Is.EqualTo(new FriendlyDailyPoint[] { new(1540, 600), new(1540, 700), new(1540, 810) }));
+        var clicks = inputs.Where(input => input is { At: Scene.KnowledgeQuiz, Action: FriendlyDailyAction.Click } &&
+            input.Point != Game.SpecialDialogueTop).ToArray();
+        FriendlyDailyPoint[] answerPoints = [new(1540, 600), new(1540, 700), new(1540, 810)];
+        Assert.That(clicks.Select(input => input.Point),
+            Is.EqualTo(answerPoints.SelectMany(point => Enumerable.Repeat(point, 3))));
+        Assert.That(game.KnowledgeQuizClickRejected, Is.EqualTo(rejectSecondClick));
+        var clickGroups = clicks.Chunk(3).ToArray();
+        foreach (var group in clickGroups)
+        {
+            Assert.That(inputs.Where(input => input.Time >= group[0].Time && input.Time <= group[^1].Time),
+                Is.EqualTo(group));
+            Assert.That(game.KnowledgeQuizReads.Any(read => read.Time > group[0].Time && read.Time < group[^1].Time),
+                Is.False);
+        }
         var questions = game.KnowledgeQuizReads.Where(read => read.Visible).ToArray();
         Assert.That(questions.Select(read => read.Step), Is.EqualTo(new[] { 0, 1, 2 }));
-        for (var i = 1; i < clicks.Length; i++)
+        for (var i = 1; i < clickGroups.Length; i++)
         {
-            Assert.That(Stopwatch.GetElapsedTime(clicks[i - 1].Time, questions[i].Time),
+            var previousAnswerTime = clickGroups[i - 1][^1].Time;
+            Assert.That(Stopwatch.GetElapsedTime(previousAnswerTime, questions[i].Time),
                 Is.GreaterThanOrEqualTo(timing.KnowledgeQuizAnswerInterval));
-            Assert.That(inputs.Any(input => input.Action == FriendlyDailyAction.Space &&
-                input.Time > clicks[i - 1].Time && input.Time < questions[i].Time), Is.True);
+            Assert.That(inputs.Any(input => (withDialogueChoices
+                    ? input.Action == FriendlyDailyAction.Click && input.Point == Game.SpecialDialogueTop
+                    : input.Action == FriendlyDailyAction.Space) &&
+                input.Time > previousAnswerTime && input.Time < questions[i].Time), Is.True);
         }
+        var dialogueClicks = inputs.Where(input => input.Point == Game.SpecialDialogueTop).ToArray();
+        Assert.That(dialogueClicks.Select(input => input.At), Is.EqualTo(withDialogueChoices
+            ? new[] { Scene.KnowledgeQuiz, Scene.KnowledgeQuiz, Scene.KnowledgeQuiz, Scene.KnowledgeQuizFinish }
+            : Array.Empty<Scene>()));
+        if (withDialogueChoices)
+            Assert.That(dialogueClicks[0].Time, Is.LessThan(clicks[0].Time));
         Assert.That(inputs.Count(input => input is { At: Scene.KnowledgeQuizFinish, Action: FriendlyDailyAction.Space }),
-            Is.EqualTo(2));
+            Is.EqualTo(withDialogueChoices ? 1 : 2));
         Assert.That(report.GetRows().Single(),
             Is.EqualTo(new FriendlyDailyResultRow(name, "不适用", "不适用", "知识问答\n开启 · 本次完成")));
     }
@@ -2000,8 +2042,9 @@ public sealed class FriendlyDailyTests
         await worker.RunAsync(neighbors, stop.Token);
 
         Assert.That(game.Inputs.Where(input => input.At == Scene.KnowledgeQuiz).Select(input => input.Action),
-            Is.EqualTo(Enumerable.Repeat(new[] { FriendlyDailyAction.Space, FriendlyDailyAction.Click }, answersBeforeReturn)
-                .SelectMany(actions => actions).Append(FriendlyDailyAction.Space)));
+            Is.EqualTo(Enumerable.Repeat(new[]
+                { FriendlyDailyAction.Space, FriendlyDailyAction.Click, FriendlyDailyAction.Click, FriendlyDailyAction.Click },
+                answersBeforeReturn).SelectMany(actions => actions).Append(FriendlyDailyAction.Space)));
         Assert.That(completed, Is.EqualTo(new[] { name }));
         Assert.That(report.GetRows().Single().Special, Is.EqualTo("知识问答\n开启 · 本次完成"));
     }
@@ -2028,7 +2071,7 @@ public sealed class FriendlyDailyTests
 
         Assert.That(error!.Message, Does.Contain("未再次识别到友邻提示"));
         Assert.That(game.Inputs.Count(input => input is { At: Scene.KnowledgeQuiz, Action: FriendlyDailyAction.Click }),
-            Is.EqualTo(3));
+            Is.EqualTo(9));
         Assert.That(completed, Is.Empty);
         Assert.That(report.GetRows().Single().Special, Is.EqualTo("知识问答\n开启 · 未完成"));
     }
@@ -2067,7 +2110,7 @@ public sealed class FriendlyDailyTests
     public void KnowledgeQuizQuestionMatchesAnySingleGlyphButNotPunctuation()
     {
         Assert.That(FriendlyDailyGame.KnowledgeQuizQuestionArea, Is.EqualTo(WindowRegion.FromEdges(1460, 200, 1630, 250)));
-        Assert.That(new FriendlyDailyTiming().KnowledgeQuizAnswerInterval, Is.EqualTo(TimeSpan.FromSeconds(2)));
+        Assert.That(new FriendlyDailyTiming().KnowledgeQuizAnswerInterval, Is.EqualTo(TimeSpan.FromSeconds(4)));
         foreach (var text in new[] { "猜", "它", "是", "谁" })
             Assert.That(FriendlyDailyGame.MatchesKnowledgeQuizQuestion(text), Is.True);
         Assert.That(FriendlyDailyGame.MatchesKnowledgeQuizQuestion("问答？"), Is.False);
@@ -2693,6 +2736,7 @@ public sealed class FriendlyDailyTests
         private int expeditionCloseSearches;
         private int knowledgeQuizStep;
         private int knowledgeQuizSpaces;
+        private int knowledgeQuizAnswerClicks;
         private bool rejectedStoneResultClick;
         private bool rejectedStoneRevealClick;
         private int houseEntryPresses;
@@ -2701,10 +2745,13 @@ public sealed class FriendlyDailyTests
         public bool GiftMenu { get; init; }
         public string? SpecialMenuText { get; init; }
         public bool SpecialMenuOpensDialogue { get; init; }
+        public bool ShowSpecialDialogueChoices { get; init; }
         public Func<int, IReadOnlyList<FriendlyDailyText>>? TrafficQuizAnswers { get; init; }
         public bool KeepKnowledgeQuizPromptVisible { get; init; }
         public bool SuppressKnowledgeQuizPromptReturn { get; init; }
         public int? KnowledgeQuizPromptReturnsAfterAnswers { get; init; }
+        public bool RejectSecondKnowledgeQuizClickOnce { get; init; }
+        public bool KnowledgeQuizClickRejected { get; private set; }
         public Func<int, bool>? IsExpeditionScreenshotVisible { get; init; }
         public Func<CapturedFrame, bool>? IsDollCardMissing { get; init; }
         public Func<bool>? IsStoneMissing { get; init; }
@@ -2760,6 +2807,7 @@ public sealed class FriendlyDailyTests
         public int StoneIntroPromptReads { get; private set; }
         public int StoneFinishPromptReads { get; private set; }
         internal static FriendlyDailyPoint StoneRevealPoint => new(991, 651);
+        internal static FriendlyDailyPoint SpecialDialogueTop => new(1450, 300);
         public int TrafficQuizReads { get; private set; }
         public ConcurrentQueue<(int Slot, long FrameTime, bool Visible)> ExpeditionSearches { get; } = [];
         public ConcurrentQueue<(int Step, long Time, bool Visible)> KnowledgeQuizReads { get; } = [];
@@ -2834,6 +2882,20 @@ public sealed class FriendlyDailyTests
             }
 
             var at = (Scene)frame.Width;
+            if (ShowSpecialDialogueChoices)
+            {
+                FriendlyDailyText[] choices = [new("下面", 350, new(1350, 350)), new("继续", 300, SpecialDialogueTop)];
+                if (at is Scene.KnowledgeQuiz or Scene.KnowledgeQuizFinish)
+                {
+                    var title = new FriendlyDailyText("猜猜它是谁？", 210, new(1540, 225));
+                    return knowledgeQuizSpaces == 0 ? [title, .. choices] : [title];
+                }
+                if (at == Scene.DollIntro ||
+                    (at is Scene.DollExchange or Scene.StoneResult or Scene.StoneReveal &&
+                     Inputs.Count(input => input.At == at && input.Point == SpecialDialogueTop) <=
+                     Inputs.Count(input => input.At == at && input.Point == new FriendlyDailyPoint(150, 250))))
+                    return choices;
+            }
             if (at is Scene.Prelude or Scene.Heart)
                 FirstPreludeText.TryAdd(at, Stopwatch.GetTimestamp());
             return at switch
@@ -3000,6 +3062,14 @@ public sealed class FriendlyDailyTests
                     preludeRetryRejected = true;
                     return Task.FromResult(false);
                 }
+                var knowledgeQuizAnswer = scene == Scene.KnowledgeQuiz && action == FriendlyDailyAction.Click &&
+                    point != SpecialDialogueTop;
+                if (knowledgeQuizAnswer && knowledgeQuizAnswerClicks == 1 &&
+                    RejectSecondKnowledgeQuizClickOnce && !KnowledgeQuizClickRejected)
+                {
+                    KnowledgeQuizClickRejected = true;
+                    return Task.FromResult(false);
+                }
                 Inputs.Enqueue(new(scene, names[index], action, point, Stopwatch.GetTimestamp()));
                 if (HasHouseEntrance && index == 0 && HouseEntryCount == 0 &&
                     scene == Scene.Prompt && action == FriendlyDailyAction.Interact)
@@ -3015,12 +3085,17 @@ public sealed class FriendlyDailyTests
                     dialogueSpaces++;
                 if (scene == Scene.StoneReveal && action == FriendlyDailyAction.Space)
                     stoneRevealSpaces++;
-                if (scene is Scene.KnowledgeQuiz or Scene.KnowledgeQuizFinish && action == FriendlyDailyAction.Space)
+                if (scene is Scene.KnowledgeQuiz or Scene.KnowledgeQuizFinish &&
+                    (action == FriendlyDailyAction.Space || (action == FriendlyDailyAction.Click && point == SpecialDialogueTop)))
                     knowledgeQuizSpaces++;
-                if (scene == Scene.KnowledgeQuiz && action == FriendlyDailyAction.Click)
+                if (knowledgeQuizAnswer)
                 {
-                    knowledgeQuizStep++;
                     knowledgeQuizSpaces = 0;
+                    if (++knowledgeQuizAnswerClicks == 3)
+                    {
+                        knowledgeQuizAnswerClicks = 0;
+                        knowledgeQuizStep++;
+                    }
                 }
                 if (scene == Scene.Expedition && action == FriendlyDailyAction.Click && point == new FriendlyDailyPoint(1140, 825))
                     expeditionSlot++;
@@ -3060,6 +3135,7 @@ public sealed class FriendlyDailyTests
                     (Scene.Menu, FriendlyDailyAction.Click) when point.Y == 260 && !SpecialMenuOpensDialogue => Scene.DollIntro,
                     (Scene.Menu, FriendlyDailyAction.Click) => Scene.Dialogue,
                     (Scene.DollIntro, FriendlyDailyAction.Space) => Scene.DollExchange,
+                    (Scene.DollIntro, FriendlyDailyAction.Click) when point == SpecialDialogueTop => Scene.DollExchange,
                     (Scene.DollExchange, FriendlyDailyAction.Click) when point.X == 1832 => CompleteDialogue(),
                     (Scene.DollExchange, FriendlyDailyAction.Click) when point.X == 1738 => Scene.Dialogue,
                     (Scene.DollExchange, FriendlyDailyAction.Click) when StonePromptReturnsAfterFirstClick &&
